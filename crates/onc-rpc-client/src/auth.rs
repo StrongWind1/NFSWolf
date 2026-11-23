@@ -496,7 +496,7 @@ mod tests {
 
     /// RFC 5531 Appendix A: `unsigned int gids<16>`.
     #[test]
-    fn max_aux_gids_matches_rfc_5531_sec_14() {
+    fn max_aux_gids_matches_rfc_5531_appendix_a() {
         assert_eq!(MAX_AUX_GIDS, 16);
     }
 

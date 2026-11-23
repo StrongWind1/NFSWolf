@@ -34,12 +34,6 @@ pub const DH_BASE: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 /// Hex: `d4a0ba0250b6fd2ec626e7efd637df76c716e22d0944b88b`
 pub const DH_MODULUS: [u8; 24] = [0xd4, 0xa0, 0xba, 0x02, 0x50, 0xb6, 0xfd, 0x2e, 0xc6, 0x26, 0xe7, 0xef, 0xd6, 0x37, 0xdf, 0x76, 0xc7, 0x16, 0xe2, 0x2d, 0x09, 0x44, 0xb8, 0x8b];
 
-/// AUTH_DH timestamps count from midnight March 1, 1970, not the Unix
-/// epoch (Jan 1, 1970).  The offset is 59 days (RFC 1057 S9.3.4).
-///
-/// January (31) + February (28, 1970 is not a leap year) = 59 days.
-const AUTH_DH_EPOCH_OFFSET: u64 = 59 * 24 * 3600; // 5_097_600 seconds
-
 /// Default window (credential lifetime) in seconds (RFC 1057 S9.3.4).
 const DEFAULT_WINDOW: u32 = 300;
 
@@ -339,10 +333,13 @@ pub fn dh_common_key(server_pubkey: &[u8; 24], our_secret: &[u8; 24]) -> [u8; 8]
 
 // --- Timestamps ---
 
-/// Current time in the AUTH_DH epoch (seconds since midnight March 1, 1970).
+/// Current time as an AUTH_DH timestamp: seconds and microseconds since
+/// midnight, January 1, 1970 (RFC 2695 sec. 2.4.1).
 ///
-/// Returns `(seconds, microseconds)`.  The DH epoch is 59 days after the
-/// Unix epoch, so we subtract 5,097,600 seconds from the Unix timestamp.
+/// RFC 1057 sec. 9.3.4 says March 1, 1970, but the deployed implementation
+/// that RFC 2695 documents (Sun's, and glibc's `auth_des`) takes the time
+/// from `gettimeofday`, so it counts from the Unix epoch. A timestamp 59 days
+/// behind falls outside any credential window and the server rejects it.
 ///
 /// # Panics
 ///
@@ -353,9 +350,7 @@ pub fn dh_common_key(server_pubkey: &[u8; 24], our_secret: &[u8; 24]) -> [u8; 8]
 #[must_use]
 pub fn current_dh_timestamp() -> (u32, u32) {
     let unix = SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock is before the Unix epoch");
-    let secs = unix.as_secs().wrapping_sub(AUTH_DH_EPOCH_OFFSET);
-    let usecs = unix.subsec_micros();
-    (secs as u32, usecs)
+    (unix.as_secs() as u32, unix.subsec_micros())
 }
 
 // --- AUTH_DH Session ---
@@ -788,8 +783,11 @@ mod tests {
     }
 
     #[test]
-    fn auth_dh_epoch_offset_is_59_days() {
-        assert_eq!(AUTH_DH_EPOCH_OFFSET, 5_097_600, "59 days * 86400 seconds/day");
+    fn dh_timestamp_counts_from_the_unix_epoch() {
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let (secs, _) = current_dh_timestamp();
+        // Same clock, read twice: within a second or two, never 59 days behind.
+        assert!(u64::from(secs).abs_diff(unix) <= 2, "dh={secs} unix={unix}");
     }
 
     // --- Full session ---

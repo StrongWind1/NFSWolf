@@ -73,7 +73,7 @@ assert_eq!((args.file_id, args.name.as_ref()), (7, &b"etc"[..]));
 | `pack_string()` / `unpack_string()` | XDR string helpers with padding |
 | `write_pad()` / `skip_pad()` | Padding write/skip helpers |
 | `string_packed_size()` | Compute the padded wire size of a string |
-| `PREALLOC_CAP` | Maximum speculative reservation (1 MiB of bytes, or 1 Mi elements) |
+| `PREALLOC_CAP` | Maximum speculative reservation (1 MiB) |
 
 ## Codec coverage
 
@@ -88,7 +88,7 @@ Every length and count on the wire is chosen by the peer. A four-byte header cla
 | `Vec::with_capacity(len)` then `read_exact` | `read_bytes(input, len)` |
 | `Vec::with_capacity(count)` for an array | `vec_with_capacity(count)` |
 
-`read_bytes` reserves at most `PREALLOC_CAP` bytes (1 MiB) and `vec_with_capacity` at most `PREALLOC_CAP` elements, regardless of what was declared, and both grow only as real data arrives. Honest inputs decode identically -- only the speculative reservation is bounded.
+`read_bytes` and `vec_with_capacity` each reserve at most `PREALLOC_CAP` bytes (1 MiB; for `vec_with_capacity` that is 1 MiB divided by the element size), regardless of what was declared, and both grow only as real data arrives. Honest inputs decode identically -- only the speculative reservation is bounded.
 
 ## Crate position
 

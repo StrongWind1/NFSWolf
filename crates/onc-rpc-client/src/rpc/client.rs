@@ -35,12 +35,14 @@ pub struct RpcClient<IO> {
     /// AUTH_SYS has nothing to verify and always sends AUTH_NONE here
     /// (RFC 5531 Appendix A); the field matters for AUTH_DH and RPCSEC_GSS.
     pub verifier: opaque_auth<'static>,
-    /// Reply verifier from the most recent successful call.
+    /// Reply verifier from the most recent successful call; `None` when it was
+    /// an empty AUTH_NONE verifier.
     ///
     /// When the server returns a reply verifier with flavor AUTH_SHORT (2),
     /// the body is an opaque session token that can be replayed as a
-    /// credential on subsequent calls (RFC 1057 S9.2). This field captures
-    /// the reply verifier so callers can detect and extract SHORT tokens.
+    /// credential on subsequent calls (RFC 1057 S9.2). A server that supports
+    /// RPC-with-TLS answers an AUTH_TLS NULL probe with an AUTH_NONE verifier
+    /// whose body is "STARTTLS" (RFC 9289 sec. 4.1); that is kept too.
     pub reply_verf: Option<opaque_auth<'static>>,
 }
 
@@ -176,8 +178,10 @@ where
             let pos = cursor.position();
             return Err(RpcError::NotFullyParsed { buf: cursor.into_inner(), pos });
         }
-        // Surface the reply verifier -- AUTH_SHORT tokens live here.
-        let verf = if reply_verf.flavor == crate::rpc::auth_flavor::AUTH_NULL { None } else { Some(reply_verf) };
+        // Surface the reply verifier -- AUTH_SHORT tokens live here, and so
+        // does the AUTH_NONE "STARTTLS" token that answers an AUTH_TLS probe
+        // (RFC 9289 sec. 4.1). Only an empty AUTH_NONE verifier carries nothing.
+        let verf = if reply_verf.flavor == crate::rpc::auth_flavor::AUTH_NULL && reply_verf.body.as_ref().is_empty() { None } else { Some(reply_verf) };
         Ok((final_value, verf))
     }
 
@@ -239,6 +243,38 @@ mod tests {
         let err = rpc.call::<Void, Void>(100_003, 3, 0, &Void).await.expect_err("oversized reply must fail");
         assert!(matches!(err, RpcError::FragmentedReply), "got {err:?}");
         assert!(!err.is_connection_reusable(), "unread fragment data is still in the socket");
+    }
+
+    /// An accepted, successful reply to a Void call, carrying `verf_flavor`
+    /// and `verf_body` as its verifier, for XID 7.
+    fn accepted_reply(verf_flavor: u32, verf_body: &[u8]) -> Vec<u8> {
+        let mut msg = Vec::new();
+        for word in [7u32, 1, 0, verf_flavor, u32::try_from(verf_body.len()).unwrap()] {
+            msg.extend_from_slice(&word.to_be_bytes());
+        }
+        msg.extend_from_slice(verf_body);
+        msg.resize(msg.len().next_multiple_of(4), 0);
+        msg.extend_from_slice(&0u32.to_be_bytes()); // accept_stat SUCCESS
+        let mut out = (0x8000_0000u32 | u32::try_from(msg.len()).unwrap()).to_be_bytes().to_vec();
+        out.extend_from_slice(&msg);
+        out
+    }
+
+    /// The RFC 9289 STARTTLS token rides in an AUTH_NONE reply verifier; an
+    /// empty AUTH_NONE verifier is still reported as no verifier.
+    #[tokio::test]
+    async fn starttls_reply_verifier_is_kept() {
+        let mut rpc = client(accepted_reply(0, b"STARTTLS"));
+        rpc.xid = 7;
+        let Void = rpc.call::<Void, Void>(100_003, 3, 0, &Void).await.unwrap();
+        let verf = rpc.reply_verf.as_ref().expect("STARTTLS verifier kept");
+        assert_eq!(verf.flavor, crate::rpc::auth_flavor::AUTH_NULL);
+        assert_eq!(verf.body.as_ref(), b"STARTTLS");
+
+        let mut rpc = client(accepted_reply(0, b""));
+        rpc.xid = 7;
+        let Void = rpc.call::<Void, Void>(100_003, 3, 0, &Void).await.unwrap();
+        assert!(rpc.reply_verf.is_none());
     }
 
     /// Every request is flushed before the client waits for the reply.

@@ -552,6 +552,17 @@ mod tests {
         assert!(err.is_err());
     }
 
+    #[test]
+    fn vec_with_capacity_bounds_bytes_not_elements() {
+        // A large element type must not turn the cap into PREALLOC_CAP elements.
+        let big: Vec<[u8; 512]> = crate::util::vec_with_capacity(usize::MAX);
+        assert!(big.capacity() * 512 <= crate::util::PREALLOC_CAP);
+        let small: Vec<u8> = crate::util::vec_with_capacity(usize::MAX);
+        assert!(small.capacity() <= crate::util::PREALLOC_CAP);
+        let zst: Vec<()> = crate::util::vec_with_capacity(10);
+        assert!(zst.capacity() >= 10);
+    }
+
     // --- Golden vector: Vec<u32> (RFC 4506 sec 4.13) ---
 
     #[test]

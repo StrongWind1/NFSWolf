@@ -49,7 +49,7 @@ pub(crate) fn zero_padding(len: usize) -> &'static [u8] {
 /// real bytes arrive, so a forged length cannot amplify a small reply into a
 /// large allocation. Honest inputs decode identically -- this bounds only the
 /// speculative reservation.
-pub const PREALLOC_CAP: usize = 1 << 20; // 1 MiB / ~1M elements
+pub const PREALLOC_CAP: usize = 1 << 20; // 1 MiB
 
 /// Reads exactly `len` bytes without trusting `len` for pre-allocation.
 ///
@@ -64,13 +64,17 @@ pub fn read_bytes(input: &mut impl Read, len: usize) -> super::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Reserves capacity for a declared element count, bounded by [`PREALLOC_CAP`].
+/// Reserves capacity for a declared element count, bounded to [`PREALLOC_CAP`]
+/// bytes.
 ///
 /// The count-prefixed-array equivalent of [`read_bytes`]: use it instead of
-/// `Vec::with_capacity(count)` whenever `count` came off the wire.
+/// `Vec::with_capacity(count)` whenever `count` came off the wire. The bound is
+/// in bytes, not elements, so a forged count reserves at most 1 MiB however
+/// large `T` is (a decoded COMPOUND result is hundreds of bytes per element).
 #[must_use]
 pub fn vec_with_capacity<T>(count: usize) -> Vec<T> {
-    Vec::with_capacity(count.min(PREALLOC_CAP))
+    let max_elems = PREALLOC_CAP / size_of::<T>().max(1);
+    Vec::with_capacity(count.min(max_elems))
 }
 
 /// Writes 1, 2, or 3 zero bytes to reach a 4-byte boundary.

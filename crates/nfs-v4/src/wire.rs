@@ -2376,6 +2376,9 @@ impl Fattr4Decoded {
             && self.time_access.is_none()
             && self.time_metadata.is_none()
             && self.time_modify.is_none()
+            && self.space_avail.is_none()
+            && self.space_free.is_none()
+            && self.space_total.is_none()
             && self.sec_label.is_none()
     }
 }
@@ -5526,8 +5529,8 @@ mod tests {
     #[test]
     fn wire_constants_match_rfc7530() {
         assert_eq!(NFS4_FHSIZE, 128, "RFC 7530 S4: max file handle size is 128 bytes");
-        assert_eq!(NFS4_VERIFIER_SIZE, 8, "RFC 7530 S2.2.3: verifier is 8 bytes");
-        assert_eq!(NFS4_OTHER_SIZE, 12, "RFC 7530 S2.2.11: stateid other field is 12 bytes");
+        assert_eq!(NFS4_VERIFIER_SIZE, 8, "RFC 7530 S2.1: verifier is 8 bytes");
+        assert_eq!(NFS4_OTHER_SIZE, 12, "RFC 7530 S2.2.16: stateid other field is 12 bytes");
         assert_eq!(NFS4_OPAQUE_LIMIT, 1024, "RFC 7530 S2.2: opaque limit is 1024 bytes");
     }
 
@@ -7664,6 +7667,15 @@ mod tests {
         assert_eq!(decoded.filehandle.as_deref(), Some(&[0xAB, 0xCD, 0xEF][..]));
         assert_eq!(decoded.fileid, Some(42));
         assert!(!decoded.is_empty());
+    }
+
+    /// A READDIR entry whose only decoded attributes are space counters still
+    /// carries attributes; `is_empty` must not discard it.
+    #[test]
+    fn space_only_attrs_are_not_empty() {
+        for decoded in [Fattr4Decoded { space_avail: Some(1), ..Default::default() }, Fattr4Decoded { space_free: Some(1), ..Default::default() }, Fattr4Decoded { space_total: Some(1), ..Default::default() }] {
+            assert!(!decoded.is_empty());
+        }
     }
 
     // --- Forged element counts must not size an allocation ---

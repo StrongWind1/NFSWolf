@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use crate::state::next_seqid_after;
 use crate::wire::{CompoundRes, OpenOwner4};
 
 /// NFSv4.0 client session state.
@@ -91,7 +92,7 @@ impl Nfs4Session {
     /// `NFS4ERR_BAD_SEQID`.
     #[deprecated(note = "advances even when the server does not; send current_seqid() and call record_outcome() with the reply")]
     pub fn next_seqid(&self) -> u32 {
-        self.seqid.fetch_add(1, Ordering::Relaxed)
+        self.advance_seqid()
     }
 
     /// The seqid to send on the next open-owner operation (OPEN, OPEN_CONFIRM,
@@ -112,7 +113,19 @@ impl Nfs4Session {
     /// seqid gets its cached reply rather than an error.
     pub fn record_outcome(&self, res: &CompoundRes, op_index: usize) {
         if res.seqid_consumed(op_index) {
-            _ = self.seqid.fetch_add(1, Ordering::Relaxed);
+            _ = self.advance_seqid();
+        }
+    }
+
+    /// Step the open-owner seqid, wrapping past `u32::MAX` to one; returns the
+    /// value it had before.
+    fn advance_seqid(&self) -> u32 {
+        let mut cur = self.seqid.load(Ordering::Relaxed);
+        loop {
+            match self.seqid.compare_exchange_weak(cur, next_seqid_after(cur), Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(prev) => return prev,
+                Err(actual) => cur = actual,
+            }
         }
     }
 
@@ -148,6 +161,14 @@ mod tests {
             results.push(ResOp { op_code: 18, status, data: ResOpData::None });
         }
         CompoundRes { status: op_status.unwrap_or(70), tag: String::new(), results }
+    }
+
+    #[test]
+    fn record_outcome_wraps_to_one() {
+        let sess = Nfs4Session::new(1, [0; 8], b"test");
+        sess.seqid.store(u32::MAX, Ordering::Relaxed);
+        sess.record_outcome(&reply(Some(0)), 1);
+        assert_eq!(sess.current_seqid(), 1, "RFC 7530 sec. 9.1.3: one, not zero, follows u32::MAX");
     }
 
     #[test]

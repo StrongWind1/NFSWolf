@@ -7,6 +7,12 @@
 
 use crate::wire::{CompoundRes, LockOwner4, LockType4, OpenDelegation4, Stateid4};
 
+/// The seqid that follows `seqid`. Past `u32::MAX` the next value is one,
+/// not zero (RFC 7530 sec. 9.1.3).
+pub(crate) const fn next_seqid_after(seqid: u32) -> u32 {
+    if seqid == u32::MAX { 1 } else { seqid + 1 }
+}
+
 /// State for an opened file (OPEN result + subsequent mutations).
 #[derive(Debug, Clone)]
 pub struct OpenState {
@@ -67,7 +73,7 @@ impl LockState {
     /// `res` consumed its seqid (see [`CompoundRes::seqid_consumed`]).
     pub fn record_outcome(&mut self, res: &CompoundRes, op_index: usize) {
         if res.seqid_consumed(op_index) {
-            self.seqid = self.seqid.wrapping_add(1);
+            self.seqid = next_seqid_after(self.seqid);
         }
     }
 }
@@ -87,6 +93,13 @@ pub struct LockRange {
 mod tests {
     use super::*;
     use crate::wire::NFS4_OTHER_SIZE;
+
+    #[test]
+    fn seqid_wraps_to_one_not_zero() {
+        assert_eq!(next_seqid_after(1), 2);
+        assert_eq!(next_seqid_after(u32::MAX - 1), u32::MAX);
+        assert_eq!(next_seqid_after(u32::MAX), 1);
+    }
 
     #[test]
     fn open_state_accessors() {
