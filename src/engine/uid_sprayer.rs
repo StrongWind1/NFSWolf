@@ -31,7 +31,18 @@ pub(crate) struct SprayResult {
     /// Raw ACCESS bits returned by the server (bitmask of access_bits::*).
     /// Callers filter this to find the access types they care about.
     pub access: u32,
+    /// Whether a real read as this identity worked -- a one-byte READ of a
+    /// file, or one READDIRPLUS page of a directory. ACCESS is advisory
+    /// (RFC 1813 sec. 3.3.4), so only this proves the hit. `None` when the
+    /// hit was not checked (past [`MAX_CONFIRMED_HITS`], or ACCESS granted no
+    /// read bit to check).
+    pub read_confirmed: Option<bool>,
 }
+
+/// How many hits get a confirming READ or READDIRPLUS. A wide sweep against a
+/// permissive export can grant every identity; confirming them all would
+/// double the sweep's traffic for no new information.
+pub(crate) const MAX_CONFIRMED_HITS: usize = 64;
 
 /// Configuration for UID spraying.
 #[derive(Debug)]
@@ -103,6 +114,7 @@ impl UidSprayer {
         let mut results = Vec::new();
         let nfs_fh = fh.to_nfs_fh3();
         let args = ACCESS3args { object: nfs_fh, access: access_bits::ALL };
+        let machinename = self.nfs3.machinename().to_owned();
 
         // Check out a single connection for the entire spray.  All credential
         // changes are applied inline; no additional MOUNT calls are made.
@@ -134,7 +146,8 @@ impl UidSprayer {
                 // that accepts the TCP connection and then stops answering
                 // would otherwise wedge the loop forever on a single await,
                 // holding the pool's admission permit with it.
-                let call = conn.call_as::<_, nfs_v3::wire::ACCESS3res>(crate::proto::auth::AuthSys::with_groups(uid, gid, &config.auxiliary_gids, "nfswolf").to_opaque_auth(crate::proto::auth::next_stamp()), nfs_v3::PROGRAM, nfs_v3::VERSION, nfs_v3::wire::NFS_PROGRAM::NFSPROC3_ACCESS as u32, &args);
+                let call =
+                    conn.call_as::<_, nfs_v3::wire::ACCESS3res>(crate::proto::auth::AuthSys::with_groups(uid, gid, &config.auxiliary_gids, &machinename).to_opaque_auth(crate::proto::auth::next_stamp()), nfs_v3::PROGRAM, nfs_v3::VERSION, nfs_v3::wire::NFS_PROGRAM::NFSPROC3_ACCESS as u32, &args);
                 let Ok(outcome) = tokio::time::timeout(SPRAY_RPC_TIMEOUT, call).await else {
                     warn!(uid, gid, "spray: RPC timed out; abandoning the sweep");
                     conn.poison();
@@ -147,7 +160,7 @@ impl UidSprayer {
                             let granted = ok.access;
                             debug!(uid, gid, access = granted, "spray: access granted");
                             if granted & config.required_access != 0 {
-                                results.push(SprayResult { uid, gid, access: granted });
+                                results.push(SprayResult { uid, gid, access: granted, read_confirmed: None });
                             }
                         },
                         nfs_v3::wire::Nfs3Result::Err((stat, _)) => {
@@ -170,9 +183,30 @@ impl UidSprayer {
         }
 
         // Release the single spray connection (and its pool-admission permit)
-        // before returning, rather than at end-of-scope.
+        // before confirming the hits through the pool.
         drop(conn);
+        self.confirm_hits(&mut results, fh, &config.auxiliary_gids, &machinename).await;
         results
+    }
+
+    /// Prove each hit with the operation ACCESS only predicts (design rule 5):
+    /// READ one byte of a file, or read one READDIRPLUS page of a directory,
+    /// as the hit's identity.
+    async fn confirm_hits(&self, results: &mut [SprayResult], fh: &FileHandle, aux_gids: &[u32], machinename: &str) {
+        let Ok(attrs) = self.nfs3.attrs(fh).await else { return };
+        let is_dir = attrs.file_type == nfs_v3::FileType::Directory;
+        let read_bit = if is_dir { access_bits::READ | access_bits::LOOKUP } else { access_bits::READ };
+        for hit in results.iter_mut().filter(|h| h.access & read_bit != 0).take(MAX_CONFIRMED_HITS) {
+            if self.check_circuit().is_err() {
+                break;
+            }
+            self.stealth.wait().await;
+            let cred = crate::proto::auth::Credential::Sys(crate::proto::auth::AuthSys::with_groups(hit.uid, hit.gid, aux_gids, machinename));
+            let client = self.nfs3.with_credential(cred, hit.uid, hit.gid);
+            let ok = if is_dir { client.list_dir_page(fh, 0, nfs_v3::wire::cookieverf3::default()).await.is_ok() } else { client.read_at(fh, 0, 1).await.is_ok() };
+            debug!(uid = hit.uid, gid = hit.gid, ok, "spray: confirming read");
+            hit.read_confirmed = Some(ok);
+        }
     }
 
     /// Check the circuit breaker using the real server address from the client.

@@ -261,7 +261,7 @@ async fn writability_hint(client: &Nfs3Client, fh: &FileHandle) -> String {
         let attr_uid = ga.uid;
         let attr_group = ga.gid;
         if attr_uid != 0 {
-            let owner = client.with_credential(Credential::Sys(AuthSys::with_groups(attr_uid, attr_group, &[attr_group], "nfswolf")), attr_uid, attr_group);
+            let owner = client.with_credential(Credential::Sys(AuthSys::with_groups(attr_uid, attr_group, &[attr_group], client.machinename())), attr_uid, attr_group);
             if access_grants_write(&owner, fh).await {
                 return format!("writable as owner uid={attr_uid} (advisory)");
             }

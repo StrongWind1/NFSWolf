@@ -289,8 +289,16 @@ pub(crate) async fn acquire_and_test_handles(mount: &NfsMountClient, _nfs3: &Nfs
         tested.push(TestedHandle { variant, v3_ok: v3_ok_flag, v3_stale: v3_stale_flag, v2_ok: v2_ok_flag });
     }
 
-    // Unmount from both versions (best-effort, stealth).
-    drop(mount.unmount(addr, export).await);
+    // Unmount from both versions (best-effort, stealth): each MNT above that
+    // succeeded left an rmtab entry under its own version.
+    if v3_ok.is_some() {
+        stealth.wait().await;
+        drop(mount.unmount(addr, export).await);
+    }
+    if v1_ok.is_some() {
+        stealth.wait().await;
+        drop(mount.unmount_v1(addr, export).await);
+    }
 
     HandleProbeResult { tested, auth_flavors, v1_bypass, v3_error }
 }

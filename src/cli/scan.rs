@@ -89,13 +89,19 @@ pub(crate) struct ScanArgs {
 }
 
 impl ScanArgs {
-    /// Merge positional targets and file-based targets into one list.
-    pub(crate) fn all_target_specs(&self) -> Vec<String> {
+    /// Merge positional targets and the lines of `-f FILE` into one list.
+    ///
+    /// The file is read here, whatever its name: `parse_targets` only guesses
+    /// that a positional argument is a file when it ends in `.txt` or has no
+    /// `/`, which would send `-f /tmp/hosts.list` to DNS as a hostname. Blank
+    /// lines and `#` comments are skipped, as in the scanner's own loader.
+    pub(crate) fn all_target_specs(&self) -> anyhow::Result<Vec<String>> {
         let mut specs = self.targets.clone();
         if let Some(ref f) = self.targets_file {
-            specs.push(f.clone());
+            let content = std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("read targets file {f}: {e}"))?;
+            specs.extend(content.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned));
         }
-        specs
+        Ok(specs)
     }
 }
 
@@ -107,7 +113,7 @@ pub(crate) async fn run(args: ScanArgs, globals: &GlobalOpts) -> anyhow::Result<
     }
 
     let start = std::time::Instant::now();
-    let specs = args.all_target_specs();
+    let specs = args.all_target_specs()?;
     tracing::info!(count = specs.len(), "starting NFS scan");
 
     let targets = Scanner::parse_targets(&specs)?;
@@ -882,4 +888,25 @@ fn csv_field(value: &str) -> String {
     let guarded = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{value}") } else { value.to_owned() };
     let escaped = guarded.replace('"', "\"\"");
     format!("\"{escaped}\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+
+    /// `-f` reads the file whatever its name; a path with a `/` and no `.txt`
+    /// used to be resolved as a hostname instead.
+    #[test]
+    fn targets_file_is_read_whatever_its_name() {
+        let dir = std::env::temp_dir().join(format!("nfswolf-scan-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.list");
+        std::fs::write(&path, "# lab\n10.0.0.1\n\n  10.0.0.2  \n").unwrap();
+        let args = ScanArgs::try_parse_from(["scan", "-f", path.to_str().unwrap(), "10.0.0.3"]).unwrap();
+        let specs = args.all_target_specs().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(specs, ["10.0.0.3", "10.0.0.1", "10.0.0.2"]);
+    }
 }

@@ -147,7 +147,14 @@ pub(crate) async fn run(args: UidSprayArgs, globals: &GlobalOpts) -> anyhow::Res
         eprintln!("{}", crate::output::status_ok(&format!("{} credential(s) granted access", results.len())));
         for r in &results {
             let flags = access_summary(r.access);
-            eprintln!("    uid={} gid={} [{flags}]", r.uid, r.gid);
+            // ACCESS is advisory (RFC 1813 sec. 3.3.4); say which hits a real
+            // read proved.
+            let proof = match r.read_confirmed {
+                Some(true) => "  read confirmed",
+                Some(false) => "  read refused (ACCESS was advisory)",
+                None => "  (ACCESS only, not confirmed)",
+            };
+            eprintln!("    uid={} gid={} [{flags}]{proof}", r.uid, r.gid);
         }
     }
 
