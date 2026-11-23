@@ -4,7 +4,8 @@
  *   node tools/require-site.js [siteDir]        (default: ./site)
  *
  * The Nu HTML Checker exits 0 when the directory it is given does not exist, so
- * without this guard "no site" would read as "no problems". Run `make docs` first.
+ * without this guard "no site" would read as "no problems". Build the site first
+ * with `uv run --group docs mkdocs build --strict`.
  */
 
 "use strict";

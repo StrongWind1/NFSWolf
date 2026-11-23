@@ -10,7 +10,7 @@
 
 <!-- How did you verify the changes? -->
 
-- [ ] `make check-all` passes (fmt + lint + audit + test + doc + hygiene)
+- [ ] `make check-all` passes (fmt + lint + audit + check + test-matrix + doc + hygiene + machete)
 - [ ] New/changed behavior is covered by tests
 - [ ] Documentation updated (if applicable)
 

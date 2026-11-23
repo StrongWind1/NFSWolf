@@ -1,6 +1,6 @@
 # Clippy configuration -- strictest settings.
 #
-# Lint levels are declared in Cargo.toml [lints.*]. This file only tunes
+# Lint levels are declared in Cargo.toml [workspace.lints.*]. This file only tunes
 # per-lint thresholds and the small set of test-only relaxations that keep
 # test files readable without loosening production-code rules.
 

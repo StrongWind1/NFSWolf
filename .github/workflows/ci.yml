@@ -25,7 +25,8 @@
 #   clippy      -- the Rust linter. Part of the standard toolchain.
 #   MSRV        -- Minimum Supported Rust Version. This project requires 1.95.
 #   feature     -- a compile-time flag that turns optional code on/off.
-#                  nfswolf exposes one: `fuse` (Linux FUSE support).
+#                  nfswolf exposes two: `fuse` (Linux FUSE support, on by
+#                  default) and `auth-dh` (AUTH_DH sessions, opt-in).
 # =============================================================================
 
 name: CI
@@ -165,12 +166,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Default build: `fuse` feature enabled. This is what Linux users
-          # installing from source will get.
+          # Every feature enabled: the default `fuse` plus the opt-in
+          # `auth-dh`.
           - label: all-features
             flags: --all-features
           # Minimal build: no optional features. This mirrors the musl static
-          # binary shipped in releases for users who only need scan/analyze.
+          # binary shipped in releases, which has every subcommand but `mount`.
           - label: no-default-features
             flags: --no-default-features
           # Explicit fuse-only build: detects accidental cross-feature
@@ -346,7 +347,7 @@ jobs:
 
       - name: Install Rust 1.95 toolchain
         # --profile minimal skips extras like miri we don't need. rust-toolchain.toml
-        # uses stable (latest) for the primary jobs; here we install a second
+        # pins the exact toolchain for the primary jobs; here we install the MSRV
         # toolchain side-by-side and make it the default for this job only.
         run: |
           set -euo pipefail

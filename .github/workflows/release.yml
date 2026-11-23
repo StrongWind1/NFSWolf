@@ -152,8 +152,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # build-linux-arm -- arm64 Linux. Same shape as x86_64 but uses GitHub's
-  # native Apple-silicon-class arm64 runner, so we compile natively (no QEMU
-  # emulation). Produces static-musl + glibc+FUSE variants.
+  # native arm64 Linux runner, so we compile natively (no QEMU emulation).
+  # Produces static-musl + glibc+FUSE variants.
   # ---------------------------------------------------------------------------
   build-linux-arm:
     name: Build (Linux arm64)

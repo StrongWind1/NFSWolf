@@ -127,9 +127,9 @@ opt-level = 3
 lto = true
 # Single codegen unit forces cross-crate inlining; required for full LTO.
 codegen-units = 1
-# Unwind on panic so the scanner can isolate per-host failures via
-# tokio::spawn / JoinError::is_panic. A single bad target must not abort
-# a multi-thousand-host sweep.
+# Unwind on panic so the scanner can isolate per-host failures: a panicking
+# host task comes back from its tokio JoinSet as a JoinError. A single bad
+# target must not abort a multi-thousand-host sweep.
 panic = "unwind"
 # Catch overflows in release too; remove only if profiling proves the cost.
 overflow-checks = true
@@ -174,7 +174,7 @@ unconditional_panic = "forbid"
 # All unused-code lints (dead_code, unused_variables, unused_imports, etc.).
 unused = { level = "deny", priority = -1 }
 # --- Deny (per-project override) --------------------------------------------
-# Deny (not forbid) -- NFSWolf needs one #[allow] for libc::daemon in src/main.rs.
+# Deny (not forbid) -- NFSWolf needs one #[expect] for libc::daemon in src/main.rs.
 unsafe_code = "deny"
 # --- Deny (deny-by-default) -------------------------------------------------
 ambiguous_associated_items = "deny"
@@ -351,10 +351,10 @@ unnecessary_safety_doc = "warn"
 unused_result_ok = "warn"
 # No .unwrap() in library code -- force proper error propagation.
 unwrap_used = "warn"
-# --- Restriction lints promoted to deny (style) ------------------------------
+# --- Pedantic lint kept explicit at deny (style) ------------------------------
 # No glob imports -- explicit names make dependencies visible in diffs.
 wildcard_imports = "deny"
-# --- Pedantic group: promoted to warn ----------------------------------------
+# --- Nursery group: promoted to warn -----------------------------------------
 # Prefer Self over the concrete type name inside impl blocks.
 use_self = "warn"
 # --- Cargo group: override to allow -----------------------------------------

@@ -42,7 +42,7 @@ theme:
     - navigation.indexes
     - navigation.footer
     # Deviation from the shared baseline: this is a reference site with a
-    # seven-tab nav over 70+ pages, so the top-level sections become tabs
+    # four-tab nav over 140+ pages, so the top-level sections become tabs
     # rather than one very long sidebar.
     - navigation.tabs
     - navigation.tabs.sticky

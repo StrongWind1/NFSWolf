@@ -62,7 +62,7 @@ fmt-fix:
 
 # -- Linting ------------------------------------------------------------------
 
-# Lint levels are defined in Cargo.toml [lints.clippy] and clippy.toml.
+# Lint levels are defined in Cargo.toml [workspace.lints.*]; clippy.toml tunes thresholds.
 lint:
 	$(CARGO) clippy --workspace --all-targets --all-features
 
@@ -100,7 +100,8 @@ check:
 test:
 	$(CARGO) test --workspace --all-targets --all-features
 
-# Feature matrix: all-features / no-features (no fuse) / fuse only.
+# Feature matrix: all-features / no-features (no fuse) / fuse only (binary crate),
+# then the workspace doctests.
 test-matrix:
 	@echo "==> test-matrix: --all-features"
 	$(CARGO) test --workspace --all-targets --all-features
