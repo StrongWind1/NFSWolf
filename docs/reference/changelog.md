@@ -19,12 +19,14 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Fix NFSv4 open-owner and lock-owner seqid handling; the shell re-establishes a session the server refuses with `BAD_SEQID`, `STALE_CLIENTID` or `EXPIRED`
 - Fix NFSv4 whole-file helpers, the SETCLIENTID verifier, and the handles in `readdir_plus`
 - Fix NFSv2 `root()`, oversized RPC reply handling, credential restore on cancelled calls, and hex input parsing
-- Add `Unknown(u32)` to `auth_stat`, `auth_flavor`, `ftype3` and `mountstat3` so unlisted values decode
-- Fix circuit breaker window accounting and little-endian decoding of login records
+- Add `Unknown(u32)` to `auth_stat`, `auth_flavor`, `ftype3`, `mountstat3` and `nfs_v3::FileType` so unlisted values decode
+- Fix circuit breaker window accounting, stop counting a MOUNT refusal as a transport failure, and decode login records as little-endian
 - Honor `--rpc-port`, `--mount-port`, `--nfs-port` and `--privileged-port` on every portmapper query and pooled NFS connection; `analyze` honors `--nfs-port`, `--rpc-port`, `--skip-rpc`, `--skip-mountd` and `--timeout`; shell and mount version detection honor `--rpc-port`, `--skip-rpc` and `--timeout`
 - Send the `analyze` rquota lookup through `--proxy`
 - Present the global AUTH_SYS identity on `scan`'s MOUNT MNT instead of AUTH_NONE, and honor `--privileged-port` there
 - Show `verifier` in the shell help on NFSv4
+- Fix F-5.9 never firing on servers that speak NFSv4.1, where EXCHANGE_ID replaces the fingerprint the check keyed on
+- Correct the `shell --short-token` help, which pointed at an analyzer probe that does not exist
 - Give `--timeout` per-subcommand defaults: scan 3000 ms, analyze 5000 ms, shell/mount version detection 2000 ms
 - Make `--skip-rpc` mean no portmapper traffic in any subcommand (NFS on `--nfs-port` or 2049; MOUNT on `--mount-port` or the well-known ports 2049 and 20048)
 - Remove `analyze --v4-depth`, which was accepted but never used
@@ -33,11 +35,15 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Escalate shell LOOKUPs per path component, so `cd` and `cat` get through a directory the identity cannot search
 - Search UIDs and GIDs separately in the credential ladder: every rung claims the file's group, the operator's groups and the observed groups (up to 16)
 - Feed the owners seen in READDIRPLUS listings and LOOKUP replies to the ladder; show the supplementary groups in `id`
-- Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState`, `Fattr4Decoded` gains `filehandle`, `maxread` and `maxwrite`
+- Recognize AWS Storage Gateway File Gateway, NetApp ONTAP WAFL and Amazon EFS handles in `decode`; fingerprint ZFS on Linux knfsd and decode its `zfid_short_t` fileid
+- Analyze a flat-namespace NFSv4 server (Amazon EFS) as a single `/` export, and confirm NFSv4 directly when the portmapper reports no versions
+- Retitle F-5.10 "Non-Linux NFS server detected": NetApp ONTAP reports the same microsecond `time_delta` as Solaris
+- Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread` and `maxwrite`
 - Breaking (`nfs-v3`): `WriteAck` gains `verifier`
 - Add `#[xdr(other)]` open enums, `AsyncWrite::async_flush`, `Nfs4Client::transfer_limits`, capped NFSv3 listing and read helpers, and `TooLarge` errors in `nfs-v2` and `nfs-v4`
 - Deprecate `Nfs4Session::next_seqid`, `nfs_v3::CreateMode` and `nfs_v3::DirEntry`
 - Compile every crate README as a doctest and fix the examples, none of which compiled
+- Restructure the README, add a `clean` usage page, align the findings catalog with the analyzer, and make every docs page pass vnu and pa11y WCAG 2 AAA (checked in CI)
 - Remove four orphaned source files left over from the `nfs-mount` extraction
 
 ## v1.3.1 (2026-11-07)

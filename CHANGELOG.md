@@ -45,11 +45,15 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - **F-5.9 never fired on a server that speaks NFSv4.1** -- the execute-implies-read check looked for "Linux knfsd" in the implementation fingerprint, but EXCHANGE_ID takes over that fingerprint whenever the server speaks NFSv4.1, and Linux knfsd sends no implementation ID. The null-filename probe that identifies Linux knfsd now always runs, and F-5.9 keys on it.
 - **`shell --short-token` help** pointed at an analyzer probe that does not exist; it now says where a token comes from (a reply verifier in a packet capture).
 - **Crate README examples did not compile** -- they passed a raw `tokio::net::TcpStream` where the clients take `TokioIo`, and used wrong paths, constructors and field names. Every crate's `README.md` is now compiled as a doctest (`cargo test --doc`, run by `make test-matrix` and CI), so the examples stay correct.
+- **`analyze` found nothing to test on a flat-namespace NFSv4 server** -- when MOUNT returned no exports and the pseudo-FS walk found no fsid boundary below the root, as on Amazon EFS, every per-export check was skipped; with the portmapper closed, the server was not even seen to speak NFSv4. The analyzer now confirms NFSv4 with an RPC NULL on the NFS port when the portmapper reports no versions, and when the pseudo-root lists real entries and SECINFO succeeds on one of them, it analyzes the root as a single `/` export.
+- **F-5.10 called every microsecond `time_delta` a Solaris server**, though NetApp ONTAP reports the same granularity. The finding is now titled "Non-Linux NFS server detected" and names Solaris and ONTAP as known sources.
 
 ### Added
 
 - **Observed identities feed the credential ladder** -- the shell and FUSE mount count the owners of every READDIRPLUS entry and LOOKUP reply; the eight most common become ladder rungs, and their groups are claimed on every rung.
 - **`analyze --allow-write`** runs the squash probes; JSON results gain a `write_probes` field, and every report format says whether the probes ran.
+- **`decode` recognizes handles that are not Linux knfsd's** -- AWS Storage Gateway S3 File Gateway (16 bytes, marker byte 0x43: share index, version field and inode-equivalent), NetApp ONTAP WAFL (44 bytes with a repeated 16-byte file-identifier block: volume ID, flags and generation of the file and its parent) and Amazon EFS (128 opaque bytes). Each gets its own breakdown, OS fingerprint, entropy estimate and assessment; the escape constructors build none of them.
+- **`decode` recognizes ZFS on Linux knfsd** -- a UUID fsid whose high 8 bytes are zero (the 64-bit ZFS GUID) fingerprints as ZFS, the dataset GUID is printed, and the `zfid_short_t` fileid (`zf_len`, `zf_object`, `zf_gen`) is decoded, labelling root object 34 and the gen=0 wildcard.
 - The shell's `id`/`whoami` prints the supplementary groups sent with the credential.
 - `#[xdr(other)]` on one `u32` tuple variant of an `XdrCodec` enum makes it open: unlisted discriminants decode into that variant and pack back unchanged. Unit variants of data-carrying enums may give their discriminant as `= N`. Locals in the expanded code use mixed-site hygiene, and a malformed `#[xdr(...)]` attribute is reported as malformed rather than missing.
 - `AsyncWrite::async_flush` (default no-op, overridden by `TokioIo`), called after every request so a buffered stream cannot hold a request back.
@@ -68,6 +72,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - The six integration test binaries are one, `integration`, so the shared helpers are checked for dead code.
 - **`--timeout` has no single default** -- scan probes default to 3000 ms, analyze probes to 5000 ms, and shell and mount version detection to 2000 ms; an explicit value applies to all of them. Established NFS sessions keep their fixed 30 s per-call deadline.
 - **`--skip-rpc` now means no portmapper traffic in any subcommand**: NFS uses `--nfs-port` or 2049, and MOUNT uses `--mount-port` or probes the well-known mountd ports 2049 and 20048.
+- Documentation: the README follows the shared layout, the usage docs have a `clean` page, the findings catalog matches what the analyzer emits, and every page of the docs site passes vnu and pa11y WCAG 2 AAA, which CI now checks.
 
 ### Deprecated
 
