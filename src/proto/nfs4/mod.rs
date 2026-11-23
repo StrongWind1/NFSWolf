@@ -58,7 +58,7 @@ pub(crate) const DEFAULT_MACHINENAME: &str = "nfswolf";
 /// wrapper methods keeps the call sites reading the same as the v2/v3 paths.
 pub(crate) trait PooledNfs4 {
     /// Server this client talks to.
-    #[expect(dead_code, reason = "API parity with PooledNfs3; needed when v4 circuit breaker consumers land")]
+    #[expect(dead_code, reason = "API parity with PooledNfs3; no caller yet")]
     fn host(&self) -> std::net::SocketAddr;
     /// Identity calls are issued under.
     fn uid(&self) -> u32;

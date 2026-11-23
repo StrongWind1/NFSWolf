@@ -109,7 +109,7 @@ mod tests {
     fn stamps_are_unique_across_consecutive_encodes() {
         let a = next_stamp();
         let b = next_stamp();
-        assert_ne!(a, b, "a repeated stamp lets a server serve a cached reply to a different identity");
+        assert_ne!(a, b, "consecutive encodes must carry distinct stamps");
     }
 
     #[test]

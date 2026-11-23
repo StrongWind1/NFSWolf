@@ -264,9 +264,15 @@ fn print_result(r: &AnalysisResult) {
         .exports
         .iter()
         .map(|e| {
-            let clients = if e.allowed_hosts.is_empty() { "*".to_owned() } else { e.allowed_hosts.join(", ") };
+            let clients = if !e.hosts_known {
+                "(not listed: found via NFSv4)".to_owned()
+            } else if e.allowed_hosts.is_empty() {
+                "*".to_owned()
+            } else {
+                e.allowed_hosts.join(", ")
+            };
             let auth = e.auth_methods.join(", ");
-            let has_wildcard = e.allowed_hosts.is_empty() || e.allowed_hosts.iter().any(|h| h == "*");
+            let has_wildcard = e.hosts_known && (e.allowed_hosts.is_empty() || e.allowed_hosts.iter().any(|h| h == "*"));
             let has_gss = e.auth_methods.iter().any(|a| a.contains("GSS") || a.contains("krb"));
             let mut flags = Vec::new();
             if has_wildcard {

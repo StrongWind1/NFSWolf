@@ -49,7 +49,7 @@ impl Unpack for RawReply {
 ///
 /// Handles SOCKS5 proxy tunneling, stealth pacing, and AUTH_SYS credential
 /// construction. Returns a ready-to-use `RpcClient` for issuing calls.
-pub(crate) async fn connect_sideband(addr: SocketAddr, proxy: Option<&str>, stealth: &StealthConfig) -> anyhow::Result<RpcClient<TokioIo<TcpStream>>> {
+pub(crate) async fn connect_sideband(addr: SocketAddr, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig) -> anyhow::Result<RpcClient<TokioIo<TcpStream>>> {
     stealth.wait().await;
 
     let stream = if let Some(p) = proxy {
@@ -60,7 +60,7 @@ pub(crate) async fn connect_sideband(addr: SocketAddr, proxy: Option<&str>, stea
     };
 
     tracing::debug!(%addr, "sideband TCP connect");
-    let auth = crate::proto::auth::AuthSys::new(0, 0, "localhost").to_opaque_auth(crate::proto::auth::next_stamp());
+    let auth = crate::proto::auth::AuthSys::new(0, 0, hostname).to_opaque_auth(crate::proto::auth::next_stamp());
     Ok(RpcClient::new_with_auth(TokioIo::new(stream), auth, onc_rpc_client::rpc::opaque_auth::default()))
 }
 

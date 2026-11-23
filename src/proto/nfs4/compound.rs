@@ -90,7 +90,7 @@ impl Nfs4DirectClient {
     /// /etc/shadow without no_root_squash). `aux_gids` are the auxiliary groups
     /// only; the primary `gid` is prepended automatically and the set is
     /// retained for reconnects.
-    #[expect(dead_code, reason = "v4 shell with aux-GID support not yet wired up")]
+    #[expect(dead_code, reason = "no caller: the NFSv4 shell uses the pooled client")]
     pub(crate) async fn connect_with_groups_proxy(addr: SocketAddr, uid: u32, gid: u32, aux_gids: &[u32], hostname: &str, proxy: Option<&str>) -> anyhow::Result<Self> {
         use crate::proto::auth::AuthSys;
         let gids = aux_gids.to_vec();
@@ -118,7 +118,7 @@ impl Nfs4DirectClient {
     /// switch identity through the pooled `Nfs4Client` instead. The retained
     /// `aux_gids` are re-applied (with the possibly-changed primary `gid`) so
     /// the shadow-GID trick survives a mid-session identity change.
-    #[expect(dead_code, reason = "v4 shell identity-change path not yet wired up")]
+    #[expect(dead_code, reason = "no caller: the NFSv4 shell uses the pooled client")]
     pub(crate) async fn reconnect_with_auth(&mut self, uid: u32, gid: u32, hostname: &str) -> anyhow::Result<()> {
         use crate::proto::auth::AuthSys;
         let opaque = AuthSys::with_groups(uid, gid, &self.aux_gids, hostname).to_opaque_auth(crate::proto::auth::next_stamp());
@@ -188,7 +188,7 @@ impl Nfs4DirectClient {
     ///
     /// Like `lookup_fh` but uses PUTFH instead of PUTROOTFH, enabling
     /// relative path resolution from the current working directory.
-    #[expect(dead_code, reason = "used by escape --all v4 seed acquisition when Nfs4DirectClient is chosen over PooledTransport")]
+    #[expect(dead_code, reason = "no caller: escape takes its NFSv4 seeds through the pooled client")]
     pub(crate) async fn lookup_from_fh(&mut self, start_fh: &[u8], components: &[&str]) -> anyhow::Result<Vec<u8>> {
         if components.is_empty() {
             return Ok(start_fh.to_vec());
@@ -272,7 +272,7 @@ impl Nfs4DirectClient {
     ///
     /// Returns `(data, eof)`.  The anonymous stateid (all zeros, RFC 7530 S9.1.4.3)
     /// allows reading without a prior OPEN call on most servers.
-    #[expect(dead_code, reason = "v4 shell READ path not yet wired up")]
+    #[expect(dead_code, reason = "no caller: the NFSv4 shell uses the pooled client")]
     pub(crate) async fn read_chunk(&mut self, file_fh: &[u8], offset: u64, count: u32) -> anyhow::Result<(Vec<u8>, bool)> {
         let ops = vec![ArgOp::Putfh(file_fh.to_vec()), ArgOp::Read { stateid: Stateid4::ANONYMOUS.to_bytes(), offset, count }];
         let res = self.compound(ops).await?;

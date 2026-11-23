@@ -453,7 +453,7 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
         }
         let addr = SocketAddr::new(ip, port_info.port);
         job.stealth.wait().await;
-        let (v2, v3, v4, tcp_hint) = probe_nfs_versions_tcp(addr, probe_timeout, job.proxy.as_deref()).await;
+        let (v2, v3, v4, tcp_hint) = probe_nfs_versions_tcp(addr, probe_timeout, job.proxy.as_deref(), &job.stealth).await;
         port_info.v2 = v2;
         port_info.v3 = v3;
         port_info.v4 = v4;
@@ -603,6 +603,7 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
                             let fs = crate::engine::file_handle::FileHandleAnalyzer::fingerprint_fs(&mr.handle);
                             os_guess = Some(format!("{os:?}/{fs:?}"));
                         }
+                        job.stealth.wait().await;
                         drop(timeout(probe_timeout, mount_client.unmount(portmap_addr, &entry.path)).await);
                     } else {
                         // MOUNT v3 MNT failed -- try v1 MNT as fallback (F-1.6).
@@ -616,6 +617,7 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
                                 let fs = crate::engine::file_handle::FileHandleAnalyzer::fingerprint_fs(&mr.handle);
                                 os_guess = Some(format!("{os:?}/{fs:?}"));
                             }
+                            job.stealth.wait().await;
                             drop(timeout(probe_timeout, mount_client.unmount(portmap_addr, &entry.path)).await);
                         } else {
                             // Both direct MNT v3 and v1 failed -- try CALLIT relay through portmapper.
@@ -656,6 +658,7 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
                             let fs = crate::engine::file_handle::FileHandleAnalyzer::fingerprint_fs(&mr.handle);
                             os_guess = Some(format!("{os:?}/{fs:?}"));
                         }
+                        job.stealth.wait().await;
                         drop(timeout(probe_timeout, mount_client.unmount(portmap_addr, &entry.path)).await);
                     }
                 }
@@ -687,7 +690,8 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
         let v4_port = nfs_ports_info.iter().find(|p| p.v4).map_or(2049, |p| p.port);
         let v4_addr = SocketAddr::new(ip, v4_port);
         job.stealth.wait().await;
-        match timeout(probe_timeout, readdir_v4_pseudo_root(v4_addr, job.proxy.as_deref())).await {
+        let machinename = if let Credential::Sys(sys) = &job.credential { sys.machinename.as_str() } else { "localhost" };
+        match timeout(probe_timeout, readdir_v4_pseudo_root(v4_addr, job.proxy.as_deref(), machinename, &job.stealth)).await {
             Ok(Ok(entries)) => Some(entries),
             _ => None,
         }
@@ -716,8 +720,9 @@ async fn is_port_open(addr: SocketAddr, probe_timeout: Duration, proxy: Option<&
 ///
 /// Sends NULL v2, NULL v3, and COMPOUND(PUTROOTFH) for v4 sequentially over one
 /// TCP connection so only one connect is needed.  Returns `(v2, v3, v4, hint)`.
-/// The hint is the first PROG_MISMATCH version range seen, if any.
-async fn probe_nfs_versions_tcp(addr: SocketAddr, probe_timeout: Duration, proxy: Option<&str>) -> (bool, bool, bool, Option<VersionRange>) {
+/// The hint is the first PROG_MISMATCH version range seen, if any. The caller
+/// waits before the first call; `stealth` paces the second and third.
+async fn probe_nfs_versions_tcp(addr: SocketAddr, probe_timeout: Duration, proxy: Option<&str>, stealth: &StealthConfig) -> (bool, bool, bool, Option<VersionRange>) {
     let connect_result = if let Some(p) = proxy {
         let Ok(proxy_addr) = crate::proto::conn::parse_proxy_addr(p) else {
             return (false, false, false, None);
@@ -765,6 +770,7 @@ async fn probe_nfs_versions_tcp(addr: SocketAddr, probe_timeout: Duration, proxy
     };
 
     // NULL v3: program 100003, version 3, proc 0
+    stealth.wait().await;
     let Ok(v3) = classify(client.call::<Void, Void>(100_003, 3, 0, &Void).await, &mut hint) else {
         return (v2, false, false, hint);
     };
@@ -773,6 +779,7 @@ async fn probe_nfs_versions_tcp(addr: SocketAddr, probe_timeout: Duration, proxy
     // NotFullyParsed means v4 is supported but the reply had trailing bytes
     // we couldn't decode -- still a positive v4 confirmation.
     let v4_args = CompoundArgs { tag: String::new(), minorversion: 0, ops: vec![ArgOp::Putrootfh] };
+    stealth.wait().await;
     let v4 = match client.call::<CompoundArgs, CompoundRes>(100_003, 4, 1, &v4_args).await {
         Ok(_) | Err(RpcError::NotFullyParsed { .. }) => true,
         Err(RpcError::ProgMismatch { low, high }) => {
@@ -789,19 +796,35 @@ async fn probe_nfs_versions_tcp(addr: SocketAddr, probe_timeout: Duration, proxy
 
 /// Enumerate top-level NFSv4 pseudo-FS entries via COMPOUND([PUTROOTFH, READDIR]).
 ///
-/// Tries AUTH_SYS (uid=0) first since most servers require it for the pseudo-root.
-/// Falls back to AUTH_NONE if AUTH_SYS fails.
-async fn readdir_v4_pseudo_root(addr: SocketAddr, proxy: Option<&str>) -> anyhow::Result<Vec<V4ExportEntry>> {
+/// Tries AUTH_SYS (uid=0, with the operator's `--hostname` as machinename) first
+/// since most servers require it for the pseudo-root.
+/// Falls back to AUTH_NONE, on a new connection, if AUTH_SYS cannot connect or
+/// cannot list the pseudo-root. Every COMPOUND honours `stealth`.
+async fn readdir_v4_pseudo_root(addr: SocketAddr, proxy: Option<&str>, machinename: &str, stealth: &StealthConfig) -> anyhow::Result<Vec<V4ExportEntry>> {
     use crate::proto::nfs4::types::ResOpData;
 
+    async fn list_root(client: &mut Nfs4DirectClient) -> anyhow::Result<Vec<String>> {
+        let root_fh = client.get_root_fh().await?;
+        client.list_dir(&root_fh).await
+    }
+
     // AUTH_SYS with uid=0 (most servers require at least AUTH_SYS for READDIR)
-    let result = Nfs4DirectClient::connect_with_auth_proxy(addr, 0, 0, "localhost", proxy).await;
-    let mut client = match result {
-        Ok(c) => c,
-        Err(_) => Nfs4DirectClient::connect_proxy(addr, proxy).await?,
+    let sys = match Nfs4DirectClient::connect_with_auth_proxy(addr, 0, 0, machinename, proxy).await {
+        Ok(c) => {
+            let mut c = c.with_stealth(stealth.clone());
+            list_root(&mut c).await.map(|entries| (c, entries))
+        },
+        Err(e) => Err(e),
     };
-    let root_fh = client.get_root_fh().await?;
-    let entries = client.list_dir(&root_fh).await?;
+    let (mut client, entries) = match sys {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::debug!(%addr, error = %e, "NFSv4 pseudo-root under AUTH_SYS failed; retrying with AUTH_NONE");
+            let mut c = Nfs4DirectClient::connect_proxy(addr, proxy).await?.with_stealth(stealth.clone());
+            let entries = list_root(&mut c).await?;
+            (c, entries)
+        },
+    };
 
     // Probe SECINFO per entry to discover auth flavors (RFC 7530 S16.31).
     let mut v4_exports: Vec<V4ExportEntry> = Vec::with_capacity(entries.len());

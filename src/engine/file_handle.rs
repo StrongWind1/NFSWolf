@@ -161,7 +161,14 @@ impl FileHandleAnalyzer {
                 // Windows handles have non-zero trailing bytes; Linux NFSv2 pads with zeros.
                 let tail_nonzero = data.get(28..32).is_some_and(|s| s != [0u8, 0, 0, 0]);
                 let hmac_nonzero = data.get(22..32).is_some_and(|s| s.iter().any(|&b| b != 0));
-                if tail_nonzero || hmac_nonzero {
+                // With signing disabled the signature bytes are zero, so fall back
+                // on the layout (nfs-security-tooling wiki, "Windows"): bytes 0-7
+                // are the object's NTFS file ID and 8-15 the export root's, equal
+                // for the export root itself, and byte 20 is 0x50 for a
+                // directory. Solaris and FreeBSD 32-byte handles start with an
+                // fsid, so their first two 8-byte words do not repeat.
+                let unsigned_export_root = data.get(0..8).is_some_and(|s| s.iter().any(|&b| b != 0)) && data.get(0..8) == data.get(8..16) && data.get(20).copied() == Some(0x50);
+                if tail_nonzero || hmac_nonzero || unsigned_export_root {
                     return OsGuess::Windows;
                 }
             }
@@ -172,10 +179,14 @@ impl FileHandleAnalyzer {
             return OsGuess::Linux;
         }
 
-        // NetApp ONTAP (WAFL): 44-byte handles, bytes 0-3 = 00000000, and the
-        // 16-byte file-identifier block at bytes 4-19 is repeated at bytes 20-35.
-        // Confirmed on FSx for ONTAP (NetApp Release 9.19.1P4D1).
-        if data.len() == 44 && data.get(..4) == Some(&[0, 0, 0, 0]) && data.get(4..20) == data.get(20..36) {
+        // NetApp ONTAP (WAFL): 44-byte handles, bytes 0-3 = 00000000, then two
+        // 16-byte identifier blocks (volume ID, zero pad, flags, generation):
+        // the object at bytes 4-19 and its parent at 20-35, identical for a
+        // directory root. Confirmed on FSx for ONTAP (NetApp Release 9.19.1P4D1).
+        // Object and parent sit on the same volume, so the volume IDs match even
+        // when the blocks differ; the pad words and the last four bytes are zero.
+        let zero4 = Some(&[0u8, 0, 0, 0][..]);
+        if data.len() == 44 && data.get(..4) == zero4 && data.get(4..8) != zero4 && data.get(4..8) == data.get(20..24) && data.get(8..12) == zero4 && data.get(24..28) == zero4 && data.get(40..44) == zero4 {
             return OsGuess::NetAppOntap;
         }
 
@@ -276,7 +287,9 @@ impl FileHandleAnalyzer {
         // ZFS on Linux stores a 64-bit GUID in the low 8 bytes of the 16-byte UUID
         // field, leaving the high 8 bytes as zeros.  This pattern is reliable when
         // the low 8 bytes are non-zero (a real GUID) and no other FS type produces it.
-        if (fsid_type == 6 || fsid_type == 5) && data.len() >= 4 + 16 {
+        // Only FSID_UUID16 (6) carries the whole UUID at bytes 4-19; FSID_UUID8 (5)
+        // folds it into 8 bytes, so its bytes 12-19 are already the fileid.
+        if fsid_type == 6 && data.len() >= 4 + 16 {
             let uuid_start = 4;
             let low_nonzero = data.get(uuid_start..uuid_start + 8).is_some_and(|s| s.iter().any(|&b| b != 0));
             let high_zero = data.get(uuid_start + 8..uuid_start + 16).is_some_and(|s| s.iter().all(|&b| b == 0));
@@ -1516,6 +1529,45 @@ mod tests {
             0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, // UUID high (non-zero)
         ]);
         assert_ne!(FileHandleAnalyzer::fingerprint_fs(&fh), FsType::Zfs);
+    }
+
+    /// FSID_UUID8 (5) carries only 8 bytes of fsid, so bytes 12-19 belong to
+    /// the fileid; zeros there are not the ZFS high-GUID pattern.
+    #[test]
+    fn folded_uuid_fsid_is_not_read_as_zfs() {
+        let fh = FileHandle::from_bytes(&[
+            0x01, 0x00, 0x05, 0x01, // Linux knfsd, fsid_type=5, FILEID_INO32_GEN
+            0xfe, 0xb0, 0xdc, 0x81, 0x00, 0x60, 0x8e, 0x11, // folded UUID
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // inode 0, gen 0
+        ]);
+        assert_ne!(FileHandleAnalyzer::fingerprint_fs(&fh), FsType::Zfs);
+    }
+
+    /// An unsigned Windows NFSv3 export-root handle: the wiki example's layout
+    /// with the file ID repeated as the export root ID, the directory flag, and
+    /// a zeroed signature. It must fingerprint as Windows so F-2.3 can fire.
+    #[test]
+    fn unsigned_windows_export_root_is_windows() {
+        let fh = FileHandle::from_bytes(&hex_to_bytes(concat!("f716050000000900", "f716050000000900", "43", "17d63d", "5002", "00000000000000000000")));
+        assert_eq!(FileHandleAnalyzer::fingerprint_os(&fh), OsGuess::Windows);
+        assert_eq!(FileHandleAnalyzer::check_windows_signing(&fh), SigningStatus::Disabled);
+    }
+
+    /// A Solaris-style 32-byte handle (fsid, then length-prefixed fid data)
+    /// with zero padding must not be taken for an unsigned Windows handle.
+    #[test]
+    fn zero_padded_solaris_handle_is_not_windows() {
+        // fsid(8), fid_len=10, fid data(10), xfid_len=0, xfid data(10)
+        let fh = FileHandle::from_bytes(&hex_to_bytes(concat!("0480002800000002", "000a", "00000002000000000000", "0000", "00000000000000000000")));
+        assert_ne!(FileHandleAnalyzer::fingerprint_os(&fh), OsGuess::Windows);
+    }
+
+    /// A non-root ONTAP handle: object and parent blocks differ but share the
+    /// volume ID.
+    #[test]
+    fn fingerprint_ontap_non_root_handle() {
+        let fh = FileHandle::from_bytes(&hex_to_bytes("00000000d46a158000000000400000001234abcdd46a15800000000040000000c1da036b4000000000000000"));
+        assert_eq!(FileHandleAnalyzer::fingerprint_os(&fh), OsGuess::NetAppOntap);
     }
 
     // --- NetApp ONTAP (WAFL) fingerprinting ---

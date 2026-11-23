@@ -40,8 +40,14 @@ pub(crate) struct ExportEntry {
     pub path: String,
     /// Hostnames, IP addresses, subnets, or wildcards allowed to mount.
     ///
-    /// An empty list means the export is open to all (`*`).
+    /// An empty list means the export is open to all (`*`), but only when
+    /// `hosts_known` is set.
     pub allowed_hosts: Vec<String>,
+    /// Whether `allowed_hosts` came from a MOUNT EXPORT reply. An export
+    /// found through the NFSv4 pseudo-FS has no host list on the wire, so its
+    /// empty list says nothing about who may mount it.
+    #[serde(skip)]
+    pub hosts_known: bool,
     /// Authentication flavors from MNT response (RFC 1813 Appendix I).
     ///
     /// Populated by the scanner's MNT probe if the export is mountable.
@@ -576,7 +582,7 @@ const fn parse_flavor(raw: u32) -> AuthFlavor {
 fn export_entry_from(node: export_node<'_, '_>) -> ExportEntry {
     let path = bytes_to_string(node.ex_dir.0.as_ref());
     let allowed_hosts = node.ex_groups.into_inner().into_iter().map(|n| bytes_to_string(n.0.as_ref())).collect();
-    ExportEntry { path, allowed_hosts, auth_flavors: Vec::new(), handle_hex: String::new() }
+    ExportEntry { path, allowed_hosts, hosts_known: true, auth_flavors: Vec::new(), handle_hex: String::new() }
 }
 
 /// Decode XDR bytes to a UTF-8 string, replacing invalid bytes with `?`.

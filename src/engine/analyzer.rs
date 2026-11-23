@@ -78,11 +78,21 @@ impl AnalysisResult {
     }
 }
 
+/// `ExportAnalysis::hosts_known` for a JSON dump written before the field existed.
+const fn hosts_known_default() -> bool {
+    true
+}
+
 /// Analysis of a single export.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ExportAnalysis {
     pub path: String,
     pub allowed_hosts: Vec<String>,
+    /// Whether `allowed_hosts` came from MOUNT EXPORT; false for exports found
+    /// through the NFSv4 pseudo-FS. Older JSON dumps lack the field and were
+    /// all MOUNT-based, hence the default.
+    #[serde(default = "hosts_known_default")]
+    pub hosts_known: bool,
     pub auth_methods: Vec<String>,
     pub writable: bool,
     pub no_root_squash: Option<bool>,
@@ -347,7 +357,7 @@ impl Analyzer {
             run_nis_check(&self.portmap, addr, &mut findings).await;
             run_amplification_check(&self.portmap, addr, &mut findings).await;
         }
-        check_webnfs_public_handle(addr, nfs_port, &nfs_versions, &mut findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
+        check_webnfs_public_handle(addr, nfs_port, &nfs_versions, &mut findings, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
         check_auth_tls(addr, nfs_port, &mut findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
 
         // EXCHANGE_ID fingerprint: most authoritative source of server identity.
@@ -369,7 +379,7 @@ impl Analyzer {
         // NFSv4-only servers have no MOUNT protocol. Discover exports by
         // walking the pseudo-filesystem and detecting fsid boundaries.
         if exports.is_empty() {
-            exports = discover_v4_exports(addr, nfs_port, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
+            exports = discover_v4_exports(addr, nfs_port, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
         }
         // Flat-namespace servers (Amazon EFS, some appliances): the pseudo-root
         // IS the real filesystem — no fsid boundaries, no child exports.  When
@@ -377,7 +387,7 @@ impl Analyzer {
         // single "/" export so the per-export checks have something to test.
         if exports.is_empty()
             && nfs_versions.contains(&4)
-            && let Some(root_export) = probe_v4_flat_namespace(addr, nfs_port, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await
+            && let Some(root_export) = probe_v4_flat_namespace(addr, nfs_port, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await
         {
             tracing::info!("NFSv4 flat namespace detected -- treating root as a single export");
             exports.push(root_export);
@@ -444,7 +454,18 @@ impl Analyzer {
     /// Analyze a single export: mount it, run per-export checks, return the result.
     #[expect(clippy::cognitive_complexity, reason = "per-export check sequence is inherently sequential; splitting would scatter the analysis flow")]
     async fn analyze_export(&self, config: &AnalyzeConfig, addr: SocketAddr, entry: &ExportEntry, findings: &mut Vec<Finding>) -> ExportAnalysis {
-        let mut ea = ExportAnalysis { path: entry.path.clone(), allowed_hosts: entry.allowed_hosts.clone(), auth_methods: Vec::new(), writable: false, no_root_squash: None, escape_possible: false, file_handle: String::new(), file_access_tests: Vec::new(), nfs4_acls: Vec::new() };
+        let mut ea = ExportAnalysis {
+            path: entry.path.clone(),
+            allowed_hosts: entry.allowed_hosts.clone(),
+            hosts_known: entry.hosts_known,
+            auth_methods: Vec::new(),
+            writable: false,
+            no_root_squash: None,
+            escape_possible: false,
+            file_handle: String::new(),
+            file_access_tests: Vec::new(),
+            nfs4_acls: Vec::new(),
+        };
 
         // --skip-mountd: no MNT, so no NFSv3 handle; take the NFSv4 path that
         // NFSv3-less servers already use.
@@ -497,8 +518,8 @@ impl Analyzer {
         let nfs_port = self.net.nfs_port.unwrap_or(2049);
         check_auth_methods(&entry.path, &probe.auth_flavors, findings);
         // NFSv4 probes: SECINFO, per-path SECINFO, SEC_LABEL, xattrs, LOOKUPP, cross-export.
-        run_nfs4_export_checks(addr, nfs_port, &entry.path, findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
-        run_handle_checks(addr, nfs_port, &fh, &entry.path, findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
+        run_nfs4_export_checks(addr, nfs_port, &entry.path, findings, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
+        run_handle_checks(addr, nfs_port, &fh, &entry.path, findings, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
 
         // PATHCONF: case-insensitive detection (Windows/NTFS fingerprint) and
         // unrestricted chown detection (ownership hijacking).
@@ -528,7 +549,7 @@ impl Analyzer {
         check_auth_tooweak(&export_nfs3, &fh, &entry.path, findings).await;
 
         // RQUOTA UID enumeration (F-5.15).
-        check_rquota((!self.net.skip_rpc).then_some(&self.portmap), addr, &entry.path, findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
+        check_rquota((!self.net.skip_rpc).then_some(&self.portmap), addr, &entry.path, findings, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
 
         // Export escape check (F-2.x). Capture the confirmed escape handle so the
         // --test-read probes below can walk from the filesystem root.
@@ -615,7 +636,7 @@ impl Analyzer {
                         title: "Sensitive file readable via UID/GID credential",
                         desc: &format!(
                             "File {path} readable with spoofed AUTH_SYS credentials ({}). \
-                             AUTH_SYS credential spoofing (RFC 2623 S2.1) allows any client \
+                             AUTH_SYS credential spoofing (RFC 2623 S2.2.1) allows any client \
                              to claim any UID/GID.",
                             readable_creds.join(", ")
                         ),
@@ -642,7 +663,7 @@ impl Analyzer {
                     title: "Metadata disclosed on access denial",
                     desc: "The server returned file attributes (uid, gid, size, mode) in \
                            the post_op_attr of NFS3ERR_ACCES/NFS3ERR_PERM denial responses. \
-                           RFC 1813 sec. 3.3 encourages returning attribute data on failure; \
+                           RFC 1813 sec. 3.1 encourages returning attribute data on failure; \
                            Linux knfsd always does (fs/nfsd/nfs3xdr.c). This discloses \
                            ownership and size of files the caller cannot read, enabling \
                            targeted credential selection for the UID/GID that owns the file.",
@@ -671,7 +692,7 @@ impl Analyzer {
 
         let nfs_port = self.net.nfs_port.unwrap_or(2049);
         let nfs_addr = SocketAddr::new(addr.ip(), nfs_port);
-        let Ok(mut client) = Nfs4DirectClient::connect_with_auth_proxy(nfs_addr, 0, 0, "localhost", self.net.proxy.as_deref()).await else {
+        let Ok(mut client) = Nfs4DirectClient::connect_with_auth_proxy(nfs_addr, 0, 0, &self.hostname, self.net.proxy.as_deref()).await else {
             tracing::debug!(export = %entry.path, "NFSv4 fallback: connect failed");
             return;
         };
@@ -721,13 +742,13 @@ impl Analyzer {
         }
 
         // Checks that work with raw handles (no v3 client needed).
-        run_handle_checks(addr, nfs_port, &fh, &entry.path, findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
+        run_handle_checks(addr, nfs_port, &fh, &entry.path, findings, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
 
         // NFSv4-specific checks (SECINFO, LOOKUPP, cross-export).
-        run_nfs4_export_checks(addr, nfs_port, &entry.path, findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
+        run_nfs4_export_checks(addr, nfs_port, &entry.path, findings, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
 
         // Escape check via the unified engine (works with any handle format).
-        let escape_fh = check_escape_v4_handle(&fh, &entry.path, findings, nfs_addr, self.net.proxy.as_deref(), &self.stealth).await;
+        let escape_fh = check_escape_v4_handle(&fh, &entry.path, findings, nfs_addr, self.net.proxy.as_deref(), &self.hostname, &self.stealth).await;
         ea.escape_possible = escape_fh.is_some();
     }
 }
@@ -772,10 +793,10 @@ impl EscapeProbe for AnalyzerV4EscapeProbe {
 /// Wraps the handle in an `AnalyzerV4EscapeProbe` and delegates to
 /// `find_escape_root`. Used when NFSv3 MOUNT fails but NFSv4 LOOKUP
 /// acquired a handle.
-async fn check_escape_v4_handle(fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, addr: SocketAddr, proxy: Option<&str>, stealth: &StealthConfig) -> Option<FileHandle> {
+async fn check_escape_v4_handle(fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, addr: SocketAddr, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig) -> Option<FileHandle> {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
 
-    let Ok(mut client) = Nfs4DirectClient::connect_with_auth_proxy(addr, 0, 0, "localhost", proxy).await else { return None };
+    let Ok(mut client) = Nfs4DirectClient::connect_with_auth_proxy(addr, 0, 0, hostname, proxy).await else { return None };
     client = client.with_stealth(stealth.clone());
 
     let probe = AnalyzerV4EscapeProbe { client: tokio::sync::Mutex::new(client) };
@@ -853,9 +874,11 @@ fn is_world_accessible_host(host: &str) -> bool {
 ///
 /// An empty allowed_hosts list means the server uses `*` implicitly.
 /// Glob wildcards and broad CIDRs also flag as open -- see `is_world_accessible_host`.
+/// Exports whose host list was never seen (found through the NFSv4 pseudo-FS)
+/// are not judged.
 fn check_export_acls(exports: &[ExportEntry], findings: &mut Vec<Finding>) {
     for export in exports {
-        let is_open = export.allowed_hosts.is_empty() || export.allowed_hosts.iter().any(|h| is_world_accessible_host(h));
+        let is_open = export.hosts_known && (export.allowed_hosts.is_empty() || export.allowed_hosts.iter().any(|h| is_world_accessible_host(h)));
         if is_open {
             findings.push(make_finding(
                 &FindingSpec {
@@ -945,7 +968,7 @@ async fn check_insecure_port(mount: &NfsMountClient, addr: SocketAddr, export_pa
 /// anyone with execute permission. The behavior applies to every NFSv3 READ
 /// because NFSD_MAY_OWNER_OVERRIDE is added unconditionally.
 ///
-/// Emitted once per host at Info severity when the null-filename fingerprint
+/// Emitted once per host at Low severity when the null-filename fingerprint
 /// identifies the server as Linux knfsd.
 fn check_execute_implies_read(impl_fingerprint: Option<&str>, findings: &mut Vec<Finding>) {
     let is_linux_knfsd = impl_fingerprint.is_some_and(|fp| fp.contains("Linux knfsd"));
@@ -971,7 +994,7 @@ fn check_execute_implies_read(impl_fingerprint: Option<&str>, findings: &mut Vec
                           Remove execute permission from files that should not be readable.",
             export: None,
         },
-        Severity::Info,
+        Severity::Low,
     ));
 }
 
@@ -1036,7 +1059,7 @@ fn check_auth_methods(export_path: &str, auth_flavors: &[u32], findings: &mut Ve
                 id: "F-1.1",
                 title: "Export uses AUTH_SYS only (no Kerberos)",
                 desc: "AUTH_SYS authentication is trivially spoofable  --  the server cannot \
-                       verify the client's UID/GID claims (RFC 2623 S2.1).",
+                       verify the client's UID/GID claims (RFC 2623 S2.2.1).",
                 evidence: &format!("auth_flavors={auth_flavors:?}"),
                 remediation: "Enable sec=krb5p in /etc/exports and configure Kerberos.",
                 export: Some(export_path),
@@ -1237,7 +1260,7 @@ async fn run_amplification_check(portmap: &PortmapClient, addr: SocketAddr, find
 /// entirely -- no privileged port needed, no hostname check, no auth flavor
 /// negotiation. Typical on Solaris, some NetApp configurations, and embedded
 /// RTOS NFS servers (VxWorks).
-async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_versions: &[u32], findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_versions: &[u32], findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     use onc_rpc_client::rpc::opaque_auth;
     use onc_rpc_client::transport::direct::DirectTransport;
     use onc_rpc_client::transport::tokio::TokioIo;
@@ -1286,7 +1309,7 @@ async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_version
     if nfs_versions.contains(&2)
         && let Some(stream2) = tokio::time::timeout(timeout, connect_tcp(nfs_addr, proxy)).await.ok().and_then(Result::ok)
     {
-        let cred = AuthSys::new(0, 0, "localhost");
+        let cred = AuthSys::new(0, 0, hostname);
         let opaque = cred.to_opaque_auth(crate::proto::auth::next_stamp());
         let transport2 = DirectTransport::with_auth(TokioIo::new(stream2), opaque, opaque_auth::default());
         let client = nfs_v2::Nfs2Client::new(transport2);
@@ -1318,10 +1341,10 @@ async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_version
 /// Checks that work with any file handle (no v3 client or specific version needed).
 ///
 /// Shared between the v3 main path and the v4 fallback path.
-async fn run_handle_checks(addr: SocketAddr, nfs_port: u16, fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn run_handle_checks(addr: SocketAddr, nfs_port: u16, fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     check_windows_signing(fh, export_path, findings);
     check_handle_entropy(fh, export_path, findings);
-    check_nfs_acl(addr, nfs_port, fh, export_path, findings, proxy, stealth, timeout).await;
+    check_nfs_acl(addr, nfs_port, fh, export_path, findings, proxy, hostname, stealth, timeout).await;
 }
 
 /// Check Windows file handle signing status.
@@ -1388,14 +1411,14 @@ fn check_handle_entropy(fh: &FileHandle, export_path: &str, findings: &mut Vec<F
 /// `post_op_attr` from failure arms (`LOOKUP3resfail.dir_attributes`,
 /// `READ3resfail.file_attributes`) is captured. Linux knfsd populates these
 /// even on NFS3ERR_ACCES / NFS3ERR_PERM (fs/nfsd/nfs3xdr.c), disclosing uid,
-/// gid, size, and mode for files the caller cannot access (RFC 1813 sec. 3.3).
+/// gid, size, and mode for files the caller cannot access (RFC 1813 sec. 3.1).
 async fn probe_file_access(nfs3: &Nfs3Client, root_fh: &FileHandle, path: &str, uid: u32, gid: u32, via_escape: bool) -> (FileAccessTest, Vec<LeakedMetadata>) {
     let mut result = FileAccessTest { path: path.to_owned(), uid, gid, readable: false, preview: None, via_escape };
     let mut leaks: Vec<LeakedMetadata> = Vec::new();
 
     // Create a client with the specified credentials so the server sees
     // the correct uid/gid for permission checks.
-    let test_client = nfs3.with_credential(Credential::Sys(AuthSys::with_groups(uid, gid, &[gid], "nfswolf")), uid, gid);
+    let test_client = nfs3.with_credential(Credential::Sys(AuthSys::with_groups(uid, gid, &[gid], nfs3.machinename())), uid, gid);
 
     // Walk path components using raw LOOKUP to capture failure-arm metadata.
     let mut current = root_fh.clone();
@@ -1637,7 +1660,7 @@ async fn check_symlink_preconditions(nfs3: &Nfs3Client, root_fh: &FileHandle, ex
 /// F-7.5). F-4.1 is therefore emitted only when uid=0 lands as root AND the
 /// non-root probe did NOT also land as root.
 async fn check_no_root_squash(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_path: &str, squash_anon_uid: Option<u32>, findings: &mut Vec<Finding>) {
-    let root_client = nfs3.with_credential(Credential::Sys(AuthSys::with_groups(0, 0, &[], "nfswolf")), 0, 0);
+    let root_client = nfs3.with_credential(Credential::Sys(AuthSys::with_groups(0, 0, &[], nfs3.machinename())), 0, 0);
 
     let Ok(created) = root_client.create_file(dir_fh, PROBE_NAME, sattr3::default()).await else { return };
 
@@ -1689,7 +1712,7 @@ async fn check_no_root_squash(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_pat
 ///     the previous code computed but never reported.
 async fn check_squash_config(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) -> Option<u32> {
     const PROBE_UID: u32 = 99_999;
-    let probe_client = nfs3.with_credential(Credential::Sys(AuthSys::with_groups(PROBE_UID, PROBE_UID, &[], "nfswolf")), PROBE_UID, PROBE_UID);
+    let probe_client = nfs3.with_credential(Credential::Sys(AuthSys::with_groups(PROBE_UID, PROBE_UID, &[], nfs3.machinename())), PROBE_UID, PROBE_UID);
 
     let Ok(created) = probe_client.create_file(dir_fh, PROBE_NAME, sattr3::default()).await else { return None };
 
@@ -1780,9 +1803,9 @@ pub(crate) fn infer_squash_mode(observed_uid: u32, probe_uid: u32) -> SquashProb
 /// LOOKUPP escape, cross-export lateral access.
 ///
 /// Extracted from `analyze_export` to keep cognitive complexity below the threshold.
-async fn run_nfs4_export_checks(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn run_nfs4_export_checks(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     // NFSv4 SECINFO check: verify auth methods from the NFSv4 perspective (F-3.4).
-    check_nfs4_secinfo(addr, nfs_port, export_path, findings, proxy, stealth, timeout).await;
+    check_nfs4_secinfo(addr, nfs_port, export_path, findings, proxy, hostname, stealth, timeout).await;
     // NFSv4 per-path SECINFO: walk subdirectories and compare auth flavors to the root.
     check_nfs4_secinfo_per_path(addr, nfs_port, export_path, findings, proxy, stealth, timeout).await;
     // NFSv4 FATTR4_SEC_LABEL: read SELinux labels via GETATTR.
@@ -1790,9 +1813,9 @@ async fn run_nfs4_export_checks(addr: SocketAddr, nfs_port: u16, export_path: &s
     // NFSv4 named attributes (xattrs) via OPENATTR + READDIR.
     check_nfs4_xattrs(addr, nfs_port, export_path, findings, proxy, stealth, timeout).await;
     // NFSv4 LOOKUPP export escape (F-2.11).
-    check_nfs4_lookupp_escape(addr, nfs_port, export_path, findings, proxy, stealth, timeout).await;
+    check_nfs4_lookupp_escape(addr, nfs_port, export_path, findings, proxy, hostname, stealth, timeout).await;
     // NFSv4 cross-export lateral access via pseudo-root (F-2.12).
-    check_nfs4_cross_export(addr, nfs_port, export_path, findings, proxy, stealth, timeout).await;
+    check_nfs4_cross_export(addr, nfs_port, export_path, findings, proxy, hostname, stealth, timeout).await;
 }
 
 /// Emit findings for auth flavors discovered via SECINFO, SECINFO_NO_NAME, or
@@ -1920,7 +1943,7 @@ fn emit_secinfo_findings(entries: &[nfs_v4::SecInfoEntry], source: &str, export_
 /// 3. NFS4ERR_WRONGSEC oracle  --  last resort when both SECINFO ops fail
 ///
 /// Best-effort: silently returns on timeout or PROG_MISMATCH (NFSv3-only server).
-async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
     use crate::proto::nfs4::types::{CompoundBuilder, ResOpData};
     use crate::proto::sideband::export_components;
@@ -1960,7 +1983,7 @@ async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, 
     let connect_v41 = tokio::time::timeout(timeout, Nfs4DirectClient::connect_proxy(nfs4_addr, proxy)).await;
     let Ok(Ok(client_v41)) = connect_v41 else {
         // Connection failed; try WRONGSEC oracle as last resort.
-        wrongsec_flavor_oracle(nfs4_addr, export_path, &components, findings, proxy, stealth, timeout).await;
+        wrongsec_flavor_oracle(nfs4_addr, export_path, &components, findings, proxy, hostname, stealth, timeout).await;
         return;
     };
     let mut client_v41 = client_v41.with_stealth(stealth.clone());
@@ -1987,7 +2010,7 @@ async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, 
     // Both SECINFO and SECINFO_NO_NAME failed (e.g. permission denied on parent,
     // v4.0-only server rejecting v4.1 ops). Use the WRONGSEC error as a negative
     // auth flavor oracle: try each flavor and see which ones the server rejects.
-    wrongsec_flavor_oracle(nfs4_addr, export_path, &components, findings, proxy, stealth, timeout).await;
+    wrongsec_flavor_oracle(nfs4_addr, export_path, &components, findings, proxy, hostname, stealth, timeout).await;
 }
 
 /// Use NFS4ERR_WRONGSEC (status 10016) as a negative auth flavor oracle.
@@ -1997,7 +2020,7 @@ async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, 
 /// and attempting PUTROOTFH + LOOKUP(export components). The server returns
 /// NFS4ERR_WRONGSEC (10016, RFC 7530 S13.1.6) when the flavor is rejected,
 /// and success (or any other error) when the flavor is accepted for this export.
-async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, components: &[&str], findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, components: &[&str], findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
     use crate::proto::nfs4::types::CompoundBuilder;
 
@@ -2018,7 +2041,7 @@ async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, compon
             tokio::time::timeout(timeout, Nfs4DirectClient::connect_proxy(nfs4_addr, proxy)).await
         } else {
             // AUTH_SYS: connect with uid/gid credentials.
-            tokio::time::timeout(timeout, Nfs4DirectClient::connect_with_auth_proxy(nfs4_addr, uid, gid, "localhost", proxy)).await
+            tokio::time::timeout(timeout, Nfs4DirectClient::connect_with_auth_proxy(nfs4_addr, uid, gid, hostname, proxy)).await
         };
         let Ok(Ok(probe_client)) = connect_result else { continue };
         let mut probe_client = probe_client.with_stealth(stealth.clone());
@@ -2387,7 +2410,7 @@ async fn check_auth_tooweak(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path
                 id: "F-1.8",
                 title: "NFS operations reject AUTH_SYS (Kerberos enforced at NFS layer)",
                 desc: "MOUNT accepted AUTH_SYS and returned a valid handle, but the NFS \
-                           server rejected a GETATTR with AUTH_TOOWEAK (RFC 5531 S8.3). The \
+                           server rejected a GETATTR with AUTH_TOOWEAK (RFC 5531 S9). The \
                            server enforces stronger authentication (Kerberos) at the NFS \
                            operation level even though MOUNT does not. AUTH_SYS attacks \
                            (F-1.1 through F-1.7) will fail against this export.",
@@ -2447,15 +2470,13 @@ async fn check_auth_none_leak(addr: SocketAddr, nfs_port: u16, root_fh: &FileHan
 
 /// Probe whether the NFS server supports RPC-with-TLS (RFC 9289).
 ///
-/// Sends a NULL RPC with AUTH_TLS (flavor 7) credential and a verifier
-/// containing the ASCII string "STARTTLS". If the server responds with
-/// MSG_ACCEPTED and "STARTTLS" in the reply verifier, TLS is available.
-/// An accepted probe is reported as F-3.8; `check_plaintext_transport` does not
-/// use the result.
+/// Sends a NULL RPC with an empty AUTH_TLS (flavor 7) credential and an empty
+/// AUTH_NONE verifier. If the server responds with MSG_ACCEPTED and an AUTH_NONE
+/// reply verifier holding "STARTTLS", TLS is available and F-3.8 is reported;
+/// `check_plaintext_transport` does not use the result.
 async fn check_auth_tls(addr: SocketAddr, nfs_port: u16, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
-    use onc_rpc_client::RpcTransport as _;
+    use onc_rpc_client::RpcClient;
     use onc_rpc_client::rpc::{auth_flavor, opaque_auth};
-    use onc_rpc_client::transport::direct::DirectTransport;
     use onc_rpc_client::transport::tokio::TokioIo;
 
     stealth.wait().await;
@@ -2464,39 +2485,39 @@ async fn check_auth_tls(addr: SocketAddr, nfs_port: u16, findings: &mut Vec<Find
 
     let Ok(Ok(stream)) = tokio::time::timeout(timeout, connect_tcp(nfs_addr, proxy)).await else { return };
 
-    // Build a raw RPC CALL message with AUTH_TLS credential + STARTTLS verifier.
-    // RFC 9289 S4.1: verifier body is the 8-byte fixed-length opaque "STARTTLS".
-    // The opaque_auth XDR encoding adds the length prefix; we supply raw bytes only.
+    // RFC 9289 sec. 4.1: a NULL call whose credential is AUTH_TLS with an
+    // empty body, and whose verifier is an empty AUTH_NONE. A server that
+    // supports RPC-with-TLS accepts it and answers with an AUTH_NONE reply
+    // verifier whose body is the 8-byte token "STARTTLS". Any other answer,
+    // including a plain accepted NULL, means it does not.
     let cred = opaque_auth { flavor: auth_flavor::AUTH_TLS, body: Opaque::borrowed(&[]) };
-    let verf = opaque_auth { flavor: auth_flavor::AUTH_TLS, body: Opaque::borrowed(b"STARTTLS") };
-    let transport = DirectTransport::with_auth(TokioIo::new(stream), cred, verf);
-
-    // Send a NULL call to NFS program (100003, v3, proc 0).
-    let null_args = onc_xdr::Void;
-    let result: Result<onc_xdr::Void, _> = transport.call(100_003, 3, 0, &null_args).await;
-
-    if result.is_ok() {
-        // Server accepted the AUTH_TLS NULL  --  TLS negotiation is available.
-        findings.push(make_finding(
-            &FindingSpec {
-                id: "F-3.8",
-                title: "RPC-with-TLS supported (RFC 9289)",
-                desc: "The server accepted an AUTH_TLS NULL probe, indicating that \
-                       RPC-with-TLS is available for transport encryption. Note: TLS \
-                       encrypts the wire but AUTH_SYS inside TLS still allows credential \
-                       forging (RFC 9289 S6.3). Mutual TLS authentication is RECOMMENDED \
-                       but not required.",
-                evidence: "AUTH_TLS NULL accepted",
-                remediation: "Enable mutual TLS authentication to bind client identity \
-                              to the TLS certificate. Use RPCSEC_GSS(krb5p) for full \
-                              user-level authentication.",
-                export: None,
-            },
-            Severity::Info,
-        ));
+    let mut client = RpcClient::new_with_auth(TokioIo::new(stream), cred, opaque_auth::default());
+    let accepted: Result<Result<onc_xdr::Void, _>, _> = tokio::time::timeout(timeout, client.call(100_003, 3, 0, &onc_xdr::Void)).await;
+    if !matches!(accepted, Ok(Ok(_))) {
+        return;
     }
-    // Non-response or rejection: server does not support AUTH_TLS.
-    // The plaintext-transport finding (F-3.1) already handles this case.
+    let starttls = client.reply_verf.as_ref().is_some_and(|v| v.flavor == auth_flavor::AUTH_NULL && v.body.as_ref() == b"STARTTLS");
+    if !starttls {
+        return;
+    }
+
+    findings.push(make_finding(
+        &FindingSpec {
+            id: "F-3.8",
+            title: "RPC-with-TLS supported (RFC 9289)",
+            desc: "The server answered an AUTH_TLS NULL probe with the STARTTLS \
+                   verifier, so RPC-with-TLS is available for transport encryption. \
+                   Note: TLS encrypts the wire but AUTH_SYS inside TLS still allows \
+                   credential forging (RFC 9289 S6.3). Mutual TLS authentication is \
+                   RECOMMENDED but not required.",
+            evidence: "AUTH_TLS NULL accepted with the STARTTLS reply verifier",
+            remediation: "Enable mutual TLS authentication to bind client identity \
+                          to the TLS certificate. Use RPCSEC_GSS(krb5p) for full \
+                          user-level authentication.",
+            export: None,
+        },
+        Severity::Info,
+    ));
 }
 
 // --- PATHCONF fingerprint and security checks ---
@@ -2572,6 +2593,16 @@ async fn probe_exchange_id(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>,
 
     use crate::proto::nfs4::types::{CompoundArgs, CompoundBuilder, CompoundRes, NFS4_PROC_COMPOUND, NFS4_PROGRAM, NFS4_VERSION, ResOpData};
 
+    // eia_flags / eir_flags (RFC 5661 S18.35.1):
+    //   0x0000_0001 = EXCHGID4_FLAG_SUPP_MOVED_REFER
+    //   0x0000_0002 = EXCHGID4_FLAG_SUPP_MOVED_MIGR
+    //   0x0000_0100 = EXCHGID4_FLAG_BIND_PRINC_STATEID
+    //   0x0001_0000 = EXCHGID4_FLAG_USE_NON_PNFS
+    //   0x0002_0000 = EXCHGID4_FLAG_USE_PNFS_MDS
+    //   0x0004_0000 = EXCHGID4_FLAG_USE_PNFS_DS
+    const EXCHGID4_FLAG_USE_PNFS_MDS: u32 = 0x0002_0000;
+    const EXCHGID4_FLAG_USE_PNFS_DS: u32 = 0x0004_0000;
+
     stealth.wait().await;
 
     let nfs4_addr = SocketAddr::new(addr.ip(), nfs_port);
@@ -2603,16 +2634,8 @@ async fn probe_exchange_id(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>,
         return None;
     };
 
-    // Capability flags (RFC 5661 S18.35.3):
-    //   0x1  = EXCHGID4_FLAG_SUPP_MOVED_REFER
-    //   0x2  = EXCHGID4_FLAG_SUPP_MOVED_MIGR
-    //   0x4  = EXCHGID4_FLAG_BIND_PRINC_STATEID
-    //   0x10 = EXCHGID4_FLAG_USE_NON_PNFS
-    //   0x20 = EXCHGID4_FLAG_USE_PNFS_MDS
-    //   0x40 = EXCHGID4_FLAG_USE_PNFS_DS
-    // pNFS role flags (RFC 5661 S12.1): 0x20 = USE_PNFS_MDS, 0x40 = USE_PNFS_DS.
-    let is_pnfs_metadata = flags & 0x20 != 0;
-    let is_pnfs_data = flags & 0x40 != 0;
+    let is_pnfs_metadata = flags & EXCHGID4_FLAG_USE_PNFS_MDS != 0;
+    let is_pnfs_data = flags & EXCHGID4_FLAG_USE_PNFS_DS != 0;
 
     let mut extras = Vec::new();
     if is_pnfs_metadata {
@@ -2829,7 +2852,7 @@ async fn check_write_verifier(nfs3: &Nfs3Client, root_fh: &FileHandle, export_pa
 /// operator can target them (`--uid`, `uid-spray`); nothing feeds them to the
 /// credential ladder automatically. The `bsize` field leaks the filesystem
 /// block size.
-async fn check_rquota(portmap: Option<&PortmapClient>, addr: SocketAddr, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn check_rquota(portmap: Option<&PortmapClient>, addr: SocketAddr, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     // rquotad has no fixed port; without the portmapper (--skip-rpc) there is
     // nothing to probe. RQUOTA is program 100011 (RFC 1094 era, rquota.x).
     let Some(portmap) = portmap else { return };
@@ -2845,7 +2868,7 @@ async fn check_rquota(portmap: Option<&PortmapClient>, addr: SocketAddr, export_
     let mut block_size: Option<u32> = None;
 
     for &uid in probe_uids {
-        let Ok(result) = tokio::time::timeout(timeout, crate::proto::rquota::getquota(rquota_addr, export_path, uid, proxy, stealth)).await else {
+        let Ok(result) = tokio::time::timeout(timeout, crate::proto::rquota::getquota(rquota_addr, export_path, uid, proxy, hostname, stealth)).await else {
             continue;
         };
         let Ok(result) = result else { continue };
@@ -2867,7 +2890,7 @@ async fn check_rquota(portmap: Option<&PortmapClient>, addr: SocketAddr, export_
     if v2_available {
         let gid_candidates: &[u32] = &[0, 100, 1000, 65534];
         for &gid in gid_candidates {
-            let Ok(result) = tokio::time::timeout(timeout, crate::proto::rquota::getquota_v2(rquota_addr, export_path, gid, 1, proxy, stealth)).await else {
+            let Ok(result) = tokio::time::timeout(timeout, crate::proto::rquota::getquota_v2(rquota_addr, export_path, gid, 1, proxy, hostname, stealth)).await else {
                 continue;
             };
             let Ok(result) = result else { continue };
@@ -2971,9 +2994,9 @@ async fn check_null_filename_fingerprint(nfs3: &Nfs3Client, root_fh: &FileHandle
 /// Probes the NFS_ACL sideband protocol (program 100227 v3, GETACL proc 1)
 /// on the NFS port. If the server returns named USER or GROUP ACL entries,
 /// those UIDs/GIDs have access paths invisible to mode-bit analysis.
-async fn check_nfs_acl(addr: SocketAddr, nfs_port: u16, export_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn check_nfs_acl(addr: SocketAddr, nfs_port: u16, export_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     let nfs_addr = SocketAddr::new(addr.ip(), nfs_port);
-    let Ok(result) = tokio::time::timeout(timeout, crate::proto::nfs_acl::getacl3(nfs_addr, export_fh.as_bytes(), proxy, stealth)).await else {
+    let Ok(result) = tokio::time::timeout(timeout, crate::proto::nfs_acl::getacl3(nfs_addr, export_fh.as_bytes(), proxy, hostname, stealth)).await else {
         tracing::debug!(export = export_path, "NFS_ACL GETACL timed out");
         return;
     };
@@ -3034,12 +3057,12 @@ async fn check_nfs_acl(addr: SocketAddr, nfs_port: u16, export_fh: &FileHandle, 
 /// request at the boundary. A successful traversal of 1+ levels proves the
 /// export is a subdirectory AND the server does not enforce export boundaries
 /// on LOOKUPP.
-async fn check_nfs4_lookupp_escape(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+async fn check_nfs4_lookupp_escape(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::types::{ArgOp, ResOpData};
 
     const MAX_DEPTH: usize = 64;
 
-    let Some(mut client) = connect_nfs4_root(addr, nfs_port, proxy, stealth, timeout).await else { return };
+    let Some(mut client) = connect_nfs4_root(addr, nfs_port, proxy, hostname, stealth, timeout).await else { return };
 
     let components = crate::proto::sideband::export_components(export_path);
     let export_fh = if components.is_empty() {
@@ -3104,14 +3127,19 @@ async fn check_nfs4_lookupp_escape(addr: SocketAddr, nfs_port: u16, export_path:
 
 /// F-2.12: cross-export lateral access via NFSv4 pseudo-root.
 ///
-/// After LOOKUPP to the pseudo-root (the shared parent above all exports), a
-/// READDIR reveals sibling export names, and LOOKUP into any sibling grants
-/// access regardless of MOUNT-level IP ACLs. This bypasses MOUNT entirely
-/// because NFSv4 does not use MOUNT.
-async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
+/// Walking LOOKUPP from the export up to the pseudo-root, a READDIR at each
+/// level reveals the entries beside the export's own path -- other exports,
+/// or pseudo-directories leading to them -- and LOOKUP into any of them
+/// grants access regardless of MOUNT-level IP ACLs. This bypasses MOUNT
+/// entirely because NFSv4 does not use MOUNT.
+///
+/// Only a single-component export path checks the pseudo-root alone; for a
+/// deeper one every ancestor level is checked, so `/srv/nfs/private` is found
+/// from `/srv/nfs/public`.
+async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::types::{ArgOp, AttrRequest, ResOpData};
 
-    let Some(mut client) = connect_nfs4_root(addr, nfs_port, proxy, stealth, timeout).await else { return };
+    let Some(mut client) = connect_nfs4_root(addr, nfs_port, proxy, hostname, stealth, timeout).await else { return };
 
     // Navigate to the export, then LOOKUPP to the pseudo-root parent.
     let components = crate::proto::sideband::export_components(export_path);
@@ -3129,57 +3157,50 @@ async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &
         fh
     };
 
-    // Walk up to the pseudo-root parent. The deepest non-export component
-    // is the shared pseudo-directory.
+    // Walk up one LOOKUPP at a time to the pseudo-root. At each level the
+    // parent lists the export's own path component plus any siblings; only
+    // the siblings are other exports (or pseudo-directories leading to them).
+    // Excluding the export's own component per level keeps its ancestors --
+    // "srv" above /srv/nfs/public -- from being reported as siblings.
     let mut current_fh = export_fh;
-    for _ in 0..components.len() {
+    let mut entries_seen = 0usize;
+    let mut reachable: Vec<String> = Vec::new();
+    for depth in (0..components.len()).rev() {
         let ops = vec![ArgOp::Putfh(current_fh.clone()), ArgOp::Lookupp, ArgOp::Getfh];
-        let Ok(res) = client.compound(ops).await else { return };
+        let Ok(res) = client.compound(ops).await else { break };
         if res.status != 0 {
-            return;
+            break;
         }
-        let Some(parent_fh) = res.results.iter().find_map(|op| if let ResOpData::Fh(fh) = &op.data { Some(fh.clone()) } else { None }) else { return };
+        let Some(parent_fh) = res.results.iter().find_map(|op| if let ResOpData::Fh(fh) = &op.data { Some(fh.clone()) } else { None }) else { break };
         if parent_fh == current_fh {
             break;
         }
-        current_fh = parent_fh;
-    }
 
-    // READDIR on the pseudo-root parent to discover sibling entries.
-    let ops = vec![ArgOp::Putfh(current_fh.clone()), ArgOp::Readdir { cookie: 0, cookieverf: 0, dircount: 4096, maxcount: 65536, attr_request: AttrRequest::empty() }];
-    let Ok(res) = client.compound(ops).await else { return };
-    if res.status != 0 {
-        return;
-    }
-    let siblings: Vec<String> = match res.results.get(1).map(|op| &op.data) {
-        Some(ResOpData::Readdir { entries, .. }) => entries.iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name.clone()).collect(),
-        _ => return,
-    };
-
-    // The export's own basename is always visible -- only interesting if there
-    // are OTHER entries (sibling exports or pseudo-directories).
-    let own_basename = components.last().unwrap_or(&"");
-    let other_siblings: Vec<&String> = siblings.iter().filter(|s| s.as_str() != *own_basename).collect();
-    if other_siblings.is_empty() {
-        return;
-    }
-
-    // Try to LOOKUP into each sibling to confirm access.
-    let mut reachable: Vec<String> = Vec::new();
-    for sibling in &other_siblings {
-        let ops = vec![ArgOp::Putfh(current_fh.clone()), ArgOp::Lookup((*sibling).clone()), ArgOp::Getfh];
-        if let Ok(res) = client.compound(ops).await
-            && res.status == 0
-        {
-            reachable.push((*sibling).clone());
+        let ops = vec![ArgOp::Putfh(parent_fh.clone()), ArgOp::Readdir { cookie: 0, cookieverf: 0, dircount: 4096, maxcount: 65536, attr_request: AttrRequest::empty() }];
+        let names: Vec<String> = match client.compound(ops).await {
+            Ok(res) if res.status == 0 => match res.results.get(1).map(|op| &op.data) {
+                Some(ResOpData::Readdir { entries, .. }) => entries.iter().map(|e| e.name.clone()).filter(|n| n != "." && n != "..").collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        for (name, path) in siblings_at_level(&components, depth, &names) {
+            entries_seen += 1;
+            let ops = vec![ArgOp::Putfh(parent_fh.clone()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh];
+            if let Ok(res) = client.compound(ops).await
+                && res.status == 0
+            {
+                reachable.push(path);
+            }
         }
+        current_fh = parent_fh;
     }
 
     if reachable.is_empty() {
         return;
     }
 
-    let evidence = format!("LOOKUPP from {} reached pseudo-root parent. READDIR found {} sibling entries. {} reachable via LOOKUP: {}", export_path, siblings.len(), reachable.len(), reachable.join(", "));
+    let evidence = format!("LOOKUPP from {export_path} walked toward the pseudo-root. READDIR found {entries_seen} entries outside the export's own path. {} reachable via LOOKUP: {}", reachable.len(), reachable.join(", "));
 
     findings.push(make_finding(
         &FindingSpec {
@@ -3305,10 +3326,24 @@ async fn connect_nfs4_anon(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>,
     connect.ok()?.ok().map(|c| c.with_stealth(stealth.clone()))
 }
 
+/// Entries of the directory at `depth` levels below the pseudo-root, on the way
+/// up from an export at `components`, that are not on the export's own path:
+/// `(name, full path)` for each. `depth` indexes the export's own component at
+/// that level, which is left out along with `.` and `..`.
+fn siblings_at_level<'a>(components: &[&str], depth: usize, names: &'a [String]) -> Vec<(&'a str, String)> {
+    let own = components.get(depth).copied().unwrap_or_default();
+    let prefix = components.get(..depth).unwrap_or_default().iter().fold(String::new(), |mut acc, c| {
+        acc.push('/');
+        acc.push_str(c);
+        acc
+    });
+    names.iter().map(String::as_str).filter(|n| *n != own && *n != "." && *n != "..").map(|n| (n, format!("{prefix}/{n}"))).collect()
+}
+
 /// Connect to the NFS port via NFSv4 with AUTH_SYS uid=0 (probe timeout).
-async fn connect_nfs4_root(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) -> Option<crate::proto::nfs4::compound::Nfs4DirectClient> {
+async fn connect_nfs4_root(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) -> Option<crate::proto::nfs4::compound::Nfs4DirectClient> {
     let nfs4_addr = SocketAddr::new(addr.ip(), nfs_port);
-    let connect = tokio::time::timeout(timeout, crate::proto::nfs4::compound::Nfs4DirectClient::connect_with_auth_proxy(nfs4_addr, 0, 0, "localhost", proxy)).await;
+    let connect = tokio::time::timeout(timeout, crate::proto::nfs4::compound::Nfs4DirectClient::connect_with_auth_proxy(nfs4_addr, 0, 0, hostname, proxy)).await;
     connect.ok()?.ok().map(|c| c.with_stealth(stealth.clone()))
 }
 
@@ -3318,10 +3353,16 @@ async fn connect_nfs4_root(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>,
 /// export has a different fsid from its pseudo-directory parent. This walks
 /// the tree from PUTROOTFH, comparing fsid at each level, and records the
 /// path where the fsid changes as an export mount point.
-async fn discover_v4_exports(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) -> Vec<ExportEntry> {
+async fn discover_v4_exports(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) -> Vec<ExportEntry> {
     use crate::proto::nfs4::types::{ArgOp, AttrRequest, ResOpData};
 
-    let Some(mut client) = connect_nfs4_root(addr, nfs_port, proxy, stealth, timeout).await else { return Vec::new() };
+    // Pseudo-FS directories nest no deeper than the deepest export path, so
+    // the depth cap only stops a server that loops; the visit budget bounds
+    // the RPC count on a namespace with many pseudo-directories.
+    const MAX_DEPTH: usize = 16;
+    const MAX_DIRS: usize = 256;
+
+    let Some(mut client) = connect_nfs4_root(addr, nfs_port, proxy, hostname, stealth, timeout).await else { return Vec::new() };
 
     // Get the pseudo-root's fsid as the baseline.
     let ops = vec![ArgOp::Putrootfh, ArgOp::Getattr(AttrRequest::fsid_only())];
@@ -3336,15 +3377,16 @@ async fn discover_v4_exports(addr: SocketAddr, nfs_port: u16, proxy: Option<&str
     let Ok(root_fh) = client.get_root_fh().await else { return Vec::new() };
 
     let mut exports = Vec::new();
-    // DFS stack: (parent_fh, parent_fsid, path_prefix)
-    let mut stack: Vec<(Vec<u8>, (u64, u64), String)> = vec![(root_fh, root_fsid, String::new())];
-    let mut depth = 0u32;
+    // DFS stack: (dir_fh, dir_fsid, path_prefix, depth below the pseudo-root)
+    let mut stack: Vec<(Vec<u8>, (u64, u64), String, usize)> = vec![(root_fh, root_fsid, String::new(), 0)];
+    let mut visited = 0usize;
 
-    while let Some((dir_fh, parent_fsid, prefix)) = stack.pop() {
-        if depth > 10 {
+    while let Some((dir_fh, parent_fsid, prefix, depth)) = stack.pop() {
+        if visited >= MAX_DIRS {
+            tracing::warn!(visited, "NFSv4 pseudo-FS walk stopped at its directory budget");
             break;
         }
-        depth += 1;
+        visited += 1;
 
         let Ok(entries) = client.list_dir(&dir_fh).await else { continue };
 
@@ -3369,11 +3411,11 @@ async fn discover_v4_exports(addr: SocketAddr, nfs_port: u16, proxy: Option<&str
                 (Some(fsid), Some(_)) if fsid != parent_fsid => {
                     // fsid changed -- this is a real export mount point.
                     tracing::info!(path = %child_path, "NFSv4 pseudo-FS: discovered export");
-                    exports.push(ExportEntry { path: child_path, allowed_hosts: vec!["*".to_owned()], auth_flavors: vec![1], handle_hex: String::new() });
+                    exports.push(ExportEntry { path: child_path, allowed_hosts: Vec::new(), hosts_known: false, auth_flavors: vec![1], handle_hex: String::new() });
                 },
-                (Some(_), Some(fh)) => {
+                (Some(_), Some(fh)) if depth + 1 < MAX_DEPTH => {
                     // Same fsid -- still in pseudo-FS, recurse deeper.
-                    stack.push((fh, parent_fsid, child_path));
+                    stack.push((fh, parent_fsid, child_path, depth + 1));
                 },
                 _ => {},
             }
@@ -3394,10 +3436,10 @@ async fn discover_v4_exports(addr: SocketAddr, nfs_port: u16, proxy: Option<&str
 /// contains entries and SECINFO succeeds, the server is a flat namespace and we
 /// return a synthetic export entry for "/" so the analyzer's per-export checks
 /// can run.
-async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) -> Option<ExportEntry> {
+async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) -> Option<ExportEntry> {
     use crate::proto::nfs4::types::ArgOp;
 
-    let mut client = connect_nfs4_root(addr, nfs_port, proxy, stealth, timeout).await?;
+    let mut client = connect_nfs4_root(addr, nfs_port, proxy, hostname, stealth, timeout).await?;
 
     // Try to list the pseudo-root.  On a flat-namespace server this returns
     // real directory entries (files, subdirectories); on a pure pseudo-FS it
@@ -3422,8 +3464,45 @@ async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<
 
     if secinfo_ok {
         tracing::info!(entries = real_entries.len(), "NFSv4 flat namespace: root has real content");
-        Some(ExportEntry { path: "/".to_owned(), allowed_hosts: Vec::new(), auth_flavors: vec![1], handle_hex: String::new() })
+        Some(ExportEntry { path: "/".to_owned(), allowed_hosts: Vec::new(), hosts_known: false, auth_flavors: vec![1], handle_hex: String::new() })
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn export(path: &str, hosts: &[&str], hosts_known: bool) -> ExportEntry {
+        ExportEntry { path: path.to_owned(), allowed_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(), hosts_known, auth_flavors: Vec::new(), handle_hex: String::new() }
+    }
+
+    fn f71_paths(exports: &[ExportEntry]) -> Vec<String> {
+        let mut findings = Vec::new();
+        check_export_acls(exports, &mut findings);
+        findings.iter().filter(|f| f.id == "F-7.1").filter_map(|f| f.export.clone()).collect()
+    }
+
+    /// An export found through the NFSv4 pseudo-FS has no host list on the
+    /// wire; only a MOUNT EXPORT list that is empty or a wildcard is F-7.1.
+    /// Climbing from /srv/nfs/public, each level drops the export's own
+    /// component: the pseudo-root's "srv" is an ancestor, not a sibling.
+    #[test]
+    fn f212_siblings_exclude_the_exports_own_ancestors() {
+        let comps = ["srv", "nfs", "public"];
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let root = names(&[".", "..", "srv"]);
+        assert!(siblings_at_level(&comps, 0, &root).is_empty());
+        let nfs = names(&["public", "private"]);
+        assert_eq!(siblings_at_level(&comps, 2, &nfs), vec![("private", "/srv/nfs/private".to_owned())]);
+        let root2 = names(&["srv", "home"]);
+        assert_eq!(siblings_at_level(&comps, 0, &root2), vec![("home", "/home".to_owned())]);
+    }
+
+    #[test]
+    fn f71_needs_a_host_list_from_mount() {
+        let exports = [export("/v4only", &[], false), export("/open", &[], true), export("/star", &["*"], true), export("/lan", &["10.0.0.0/24"], true)];
+        assert_eq!(f71_paths(&exports), vec!["/open".to_owned(), "/star".to_owned()]);
     }
 }
