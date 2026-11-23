@@ -53,7 +53,7 @@ The analyzer accepts a single host or a file of hosts. Unlike [scan](scan.md), i
 
 ### Global flags affecting analyze
 
-These are set on the `nfswolf` command itself, before the `analyze` subcommand. See [Global Options](global-options.md) for the full list.
+These are global flags; they can be given before or after the `analyze` subcommand. See [Global Options](global-options.md) for the full list.
 
 | Flag | Effect on analyze |
 |------|-------------------|
@@ -110,8 +110,8 @@ The analyzer itself supports two output modes: console (default) and JSON. For o
     |  NFS Security Analysis: 10.129.40.115  |
     +========================================+
 
-      OS:  Linux  |  NFS:  v3, v4
-      Impl:  Linux knfsd (GARBAGE_ARGS on null-name LOOKUP)
+      OS:  Linux/Ext4  |  NFS:  NFSv3, NFSv4
+      Impl:  Linux knfsd (null-filename -> GARBAGE_ARGS)
       Timestamp:  2025-04-12T14:23:01Z
       Write probes:  run (test file created and removed as uid 0 and uid 99999)
 
@@ -131,11 +131,11 @@ The analyzer itself supports two output modes: console (default) and JSON. For o
       Findings: 3 critical, 2 high, 1 low/info
 
       [CRITICAL]  /srv/data  F-2.1  Export escape possible -- filesystem root accessible via crafted handle
-        Evidence: constructed ext4 root handle (inode 2) accepted; GETATTR returned a directory
+        Evidence: method=inode 2 gen=0 (ext2/3/4, JFS), inode=2, fs_type=Ext4, confidence=70%
       [CRITICAL]  /srv/data  F-4.1  no_root_squash detected  --  uid=0 credentials not remapped
-        Evidence: probe file created as uid=0 is owned by uid 0
+        Evidence: probe_file owned by uid=0
       [CRITICAL]  /srv/data  F-1.3  Sensitive file readable via UID/GID credential
-        Evidence: /etc/shadow readable as uid=0 gid=0 via escaped handle
+        Evidence: root:$6$rounds=65536$...
       [HIGH]      /srv/data  F-7.1  Export accessible to all hosts (world-accessible export)
       [HIGH]      /srv/data  F-1.1  Export uses AUTH_SYS only (no Kerberos)
       [INFO]      F-3.1  NFS traffic is unencrypted  --  no RPCSEC_GSS privacy advertised
@@ -156,9 +156,9 @@ The analyzer itself supports two output modes: console (default) and JSON. For o
           {
             "host": "10.129.40.115",
             "timestamp": "2025-04-12T14:23:01Z",
-            "os_guess": "Linux 5.x",
-            "impl_fingerprint": "Linux knfsd (GARBAGE_ARGS on null-name LOOKUP)",
-            "nfs_versions": ["v3", "v4"],
+            "os_guess": "Linux/Ext4",
+            "impl_fingerprint": "Linux knfsd (null-filename -> GARBAGE_ARGS)",
+            "nfs_versions": ["NFSv3", "NFSv4"],
             "exports": [
               {
                 "path": "/srv/data",
@@ -185,12 +185,13 @@ The analyzer itself supports two output modes: console (default) and JSON. For o
                 "id": "F-4.1",
                 "title": "no_root_squash detected  --  uid=0 credentials not remapped",
                 "severity": "critical",
-                "description": "UID 0 can create files owned by root...",
-                "evidence": "probe file created as uid=0 is owned by uid 0",
-                "remediation": "add root_squash to the export options...",
+                "description": "A file created with AUTH_SYS uid=0 is owned by root on the server...",
+                "evidence": "probe_file owned by uid=0",
+                "remediation": "Add root_squash to /etc/exports (it is the default; check for no_root_squash).",
                 "export": "/srv/data"
               }
-            ]
+            ],
+            "write_probes": true
           }
         ]
         ```
@@ -200,7 +201,7 @@ The analyzer itself supports two output modes: console (default) and JSON. For o
     These formats are produced by piping JSON through `nfswolf convert`:
 
     ```bash
-    # Self-contained HTML with embedded CSS and severity charts
+    # Self-contained HTML with embedded CSS and a findings table per host
     nfswolf convert -i results.json --format html -o report.html
 
     # GitHub-flavored Markdown for issues or wikis

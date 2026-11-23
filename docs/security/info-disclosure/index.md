@@ -17,8 +17,8 @@ These findings range from low-severity reconnaissance aids to high-severity harv
 | F-5.7 | Case-Insensitive Filesystem Detection | :material-information-outline:{ .low } Low | RFC 1813 sec 3.3.20 | `analyze` | [Detail](F-5.7-case-insensitive-fs.md) |
 | F-5.8 | Export Root Attributes via AUTH_NONE | :material-information-outline:{ .low } Low | RFC 2623 sec 2.3.2 | `analyze` | [Detail](F-5.8-auth-none-metadata-leak.md) |
 | F-5.9 | Execute-Only File Content Disclosure | :material-information-outline:{ .low } Low | Implementation-specific | `analyze` | [Detail](F-5.9-read-if-exec-content-disclosure.md) |
-| F-5.10 | Non-Linux NFS Server Detected (time_delta fingerprint) | :material-information-outline:{ .info } Info | RFC 1813 sec 3.3.20 | `analyze` | [Detail](F-5.10-solaris-time-delta-fingerprint.md) |
-| F-5.11 | Filesystem Lacks Link/Symlink Support | :material-information-outline:{ .info } Info | RFC 1813 sec 3.3.20 | `analyze` | [Detail](F-5.11-filesystem-lacks-link-symlink.md) |
+| F-5.10 | Non-Linux NFS Server Detected (time_delta fingerprint) | :material-information-outline:{ .info } Info | RFC 1813 sec 3.3.19 | `analyze` | [Detail](F-5.10-solaris-time-delta-fingerprint.md) |
+| F-5.11 | Filesystem Lacks Link/Symlink Support | :material-information-outline:{ .info } Info | RFC 1813 sec 3.3.19 | `analyze` | [Detail](F-5.11-filesystem-lacks-link-symlink.md) |
 | F-5.12 | Near Inode Exhaustion (DoS Risk) | :material-information:{ .medium } Medium | RFC 1813 sec 3.3.18 | `analyze` | [Detail](F-5.12-near-inode-exhaustion.md) |
 | F-5.13 | NFSv4 Named Attributes Exposed | :material-information-outline:{ .low } Low | RFC 7530 sec 5.3 | `analyze` | [Detail](F-5.13-nfsv4-named-attributes-exposed.md) |
 | F-5.14 | POSIX ACL Entries Expose Access | :material-information:{ .medium } Medium | NFS_ACL program 100227 | `analyze` | [Detail](F-5.14-posix-acl-entries.md) |
@@ -44,7 +44,7 @@ The portmapper DUMP procedure (RFC 1057 Appendix A) returns every registered RPC
 
 ### F-5.5: NFSv4 Pseudo-Filesystem Structure Leakage
 
-The NFSv4 pseudo-filesystem (RFC 7530 sec 7.3) connects all exports under a shared namespace. READDIR from the pseudo-root reveals the names and paths of all exports, including IP-restricted ones that the client is not authorized to access. The RFC says servers SHOULD hide these, but "SHOULD" is not "MUST."
+The NFSv4 pseudo-filesystem (RFC 7530 sec 7.3) connects all exports under a shared namespace. READDIR from the pseudo-root reveals the names and paths of all exports, including IP-restricted ones that the client is not authorized to access. RFC 7530 sec 7.8 lets a server hide them by applying an export's security policy to its ancestors, but does not require it.
 
 **Detection**: `nfswolf scan` performs PUTROOTFH + READDIR via `Nfs4DirectClient` to enumerate the pseudo-FS tree.
 
@@ -52,7 +52,7 @@ The NFSv4 pseudo-filesystem (RFC 7530 sec 7.3) connects all exports under a shar
 
 rquotad (program 100011) returns per-UID disk usage without authentication. GETQUOTA for a specific UID reveals whether that UID has disk activity (non-zero block and file counts), confirming UID existence on the server. The `bsize` field leaks the filesystem block size (ext4=4096, XFS=512, ZFS=1024), narrowing escape strategy.
 
-**Detection**: `nfswolf analyze` resolves rquotad via portmapper GETPORT, then probes UIDs 0, 1000, and 65534.
+**Detection**: `nfswolf analyze` resolves rquotad via portmapper GETPORT, then probes UIDs 0, 1000, and 65534 with GETQUOTA v1 and, when rquotad v2 is registered, GIDs 0, 100, 1000, and 65534 as group quotas.
 
 ## Credential and handle harvesting
 
@@ -74,7 +74,7 @@ NIS is discovered via the same portmapper scan that finds NFS. Its presence on a
 
 ### F-5.14: POSIX ACL Entries Expose Access Beyond Mode Bits
 
-The NFS_ACL sideband protocol (program 100227) returns POSIX ACL entries that grant access to specific UIDs/GIDs invisible to standard mode-bit analysis. Named USER and GROUP ACL entries reveal access paths that `ls -l` does not show, feeding the credential ladder for targeted escalation.
+The NFS_ACL sideband protocol (program 100227) returns POSIX ACL entries that grant access to specific UIDs/GIDs invisible to standard mode-bit analysis. Named USER and GROUP ACL entries reveal access paths that `ls -l` does not show, naming the UIDs and GIDs worth spoofing for targeted escalation.
 
 **Detection**: `nfswolf analyze` calls NFSACL_GETACL on the export root.
 
@@ -96,11 +96,11 @@ RFC 2623 sec 2.3.2 permits AUTH_NONE for GETATTR to support automounters. This l
 
 ### F-5.9: Execute-Only File Content Disclosure
 
-Linux knfsd's `nfsd_permission()` retries denied READ requests with `MAY_EXEC` when `NFSD_MAY_READ_IF_EXEC` is set. Files with execute permission but no read permission (mode 0111) are readable over NFS. Limited practical impact, as few files use execute-only permissions.
+Linux knfsd's `nfsd_permission()` retries denied READ requests with `MAY_EXEC` when `NFSD_MAY_OWNER_OVERRIDE` or `NFSD_MAY_READ_IF_EXEC` is set. Files with execute permission but no read permission (mode 0111) are readable over NFS. Limited practical impact, as few files use execute-only permissions.
 
 ### F-5.11: Filesystem Lacks Link/Symlink Support
 
-FSINFO `properties` field (RFC 1813 sec 3.3.20) reports whether the filesystem supports hard links (`FSF3_LINK`) and symbolic links (`FSF3_SYMLINK`). When absent, symlink escape (F-4.4) and hardlink attacks are inapplicable. Informational; narrows the effective attack surface.
+FSINFO `properties` field (RFC 1813 sec 3.3.19) reports whether the filesystem supports hard links (`FSF3_LINK`) and symbolic links (`FSF3_SYMLINK`). When absent, symlink escape (F-4.4) and hardlink attacks are inapplicable. Informational; narrows the effective attack surface.
 
 ### F-5.16: Silly-Rename Files Detected
 
@@ -108,9 +108,9 @@ Filenames matching `.nfs*` in directory listings indicate NFS silly-rename state
 
 ## Operational intelligence
 
-### F-5.10: Solaris NFS Server Detected (time_delta Fingerprint)
+### F-5.10: Non-Linux NFS Server Detected (time_delta Fingerprint)
 
-FSINFO `time_delta` of `{0, 1000}` (microsecond granularity) is characteristic of Solaris NFS servers. Linux knfsd uses nanosecond granularity (`{0, 1}`). This passive OS fingerprint adjusts the escape strategy because Solaris NFS file handle formats differ from Linux.
+FSINFO `time_delta` of `{0, 1000}` (microsecond granularity) identifies a non-Linux NFS server, such as Solaris or NetApp ONTAP. Linux knfsd uses nanosecond granularity (`{0, 1}`). This passive OS fingerprint adjusts the escape strategy because non-Linux file handle formats differ from the Linux knfsd layout.
 
 **Detection**: `nfswolf analyze` calls FSINFO on the export root and compares `time_delta` against known OS fingerprints.
 

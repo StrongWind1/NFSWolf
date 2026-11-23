@@ -113,7 +113,7 @@ Portmapper is itself an RPC service (program 100000) with no authentication. Any
 **Security properties:** None. Portmapper is unauthenticated, unencrypted, and reveals the full RPC service map to any querier.
 
 !!! info "nfswolf implementation"
-    The `onc-rpcbind` crate implements both portmapper v2 (`GETPORT`, `DUMP`) and rpcbind v3/v4 (`GETTIME`, `GETSTAT`). The scanner uses portmapper as the first phase of service discovery. See [Portmapper and rpcbind](protocols/portmapper.md) for the full protocol reference.
+    The `onc-rpcbind` crate implements both portmapper v2 (all six procedures, including `GETPORT` and `DUMP`) and rpcbind v3/v4 (every procedure, including `GETTIME` and `GETSTAT`). The scanner uses portmapper as the first phase of service discovery. See [Portmapper and rpcbind](protocols/portmapper.md) for the full protocol reference.
 
 ### Layer 4: MOUNT -- export access
 

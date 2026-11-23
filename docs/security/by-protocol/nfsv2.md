@@ -43,7 +43,7 @@ nfswolf's escape pipeline exploits this explicitly: the `gather_seeds` phase cal
 NFSv2 defines 18 procedures (RFC 1094 Section 2.2). Compared to v3's 22 procedures, the notable absences are:
 
 - **No READDIRPLUS.** Directory enumeration returns filenames and fileids only, not file handles or attributes. The attacker must LOOKUP each entry individually to obtain handles. This is slower but not a meaningful barrier.
-- **No FSINFO / FSSTAT.** No filesystem metadata queries. The attacker cannot check inode counts, filesystem capabilities, or link support via the NFS protocol itself.
+- **No FSINFO / FSSTAT.** STATFS reports only block sizes and counts. The attacker cannot check inode counts, filesystem capabilities, or link support via the NFS protocol itself.
 - **No ACCESS.** Permission checking must be done by attempting the actual operation (READ, WRITE, LOOKUP). This is noisier but arguably more accurate than the advisory ACCESS check in v3.
 - **No MKNOD.** Device node creation (F-4.3) requires v3. However, SUID binary creation (F-4.2) works fine via v2 CREATE with appropriate mode bits.
 - **No COMMIT.** All writes are synchronous. No write verifier for reboot detection (F-5.17).
@@ -52,7 +52,7 @@ These limitations make NFSv2 a less efficient attack platform, but they do not r
 
 ### V2 in the nfswolf shell
 
-nfswolf supports NFSv2 via `--nfs-version 2` or `--handle HEX` with v2 auto-detection. The `NfsShell<V2Ops>` implementation provides all 47 shell commands over NFSv2. Identity changes work differently in v2 than in v3/v4: because v2 connections carry a single credential bound at connect time, changing UID requires a full TCP reconnect (new socket, new AUTH_SYS credential, re-MOUNT). This is handled transparently by `V2Ops`.
+nfswolf supports NFSv2 via `--nfs-version 2` or `--handle HEX` with v2 auto-detection. The `NfsShell<V2Ops>` implementation provides the same 46 shell commands over NFSv2; `mknod` and `verifier` report that NFSv2 has no MKNOD procedure and no COMMIT. Identity changes work as on v3/v4: `V2Ops` swaps the AUTH_SYS credential on the session's pooled transport, which talks to the NFS port directly, so `uid`, `gid` and `su` never re-MOUNT.
 
 The auto-version detection in `resolve_version` probes v3 first, then v2, then v4. When v2 is the only available version, nfswolf automatically selects it and adapts all shell operations to the v2 procedure set. The credential ladder and escape algorithm work identically; only the wire encoding changes.
 

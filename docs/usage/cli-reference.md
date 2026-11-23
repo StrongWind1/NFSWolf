@@ -26,7 +26,7 @@ Global options inherited by every subcommand. They can be given before or after 
 | `--privileged-port` | bool | `false` | Bind from a privileged source port (<1024). Required by servers with the `secure` export option. Honored by every MOUNT call in every subcommand, `scan` included. Needs root or `CAP_NET_BIND_SERVICE`. |
 | `--proxy` | `HOST:PORT` | -- | Route all connections through a SOCKS5 proxy |
 | `-t`, `--timeout` | `MS` | per subcommand | Probe timeout in milliseconds. When omitted: 3000 for `scan` probes, 5000 for `analyze` probes, 2000 for NFS version detection in `shell` and `mount`. An explicit value applies to all of them. Calls on an established NFS session keep a fixed 30 s deadline that this flag does not change. |
-| `--nfs-port` | `PORT` | -- | Override the NFS port (skip portmapper GETPORT). Applies to every subcommand that opens an NFS connection, `analyze` included, and to every pooled NFS connection. |
+| `--nfs-port` | `PORT` | -- | Override the NFS port (skip portmapper GETPORT). Applies to every subcommand that opens an NFS connection, `analyze` included, and to every pooled NFS connection; `scan` adds it to the ports it probes instead. |
 | `--mount-port` | `PORT` | -- | Override the mount-daemon port (skip portmapper GETPORT). Applies to every MOUNT call in every subcommand, including those made inside pooled connections. |
 | `--rpc-port` | `PORT` | `111` | Override the portmapper/rpcbind port. Applies to every portmapper/rpcbind query: `scan` and `analyze` discovery, `shell`/`mount` version detection, and the MOUNT port lookups in `escape`, `brute-handle`, `uid-spray`, `clean`, `shell`, and `mount`. |
 
@@ -70,7 +70,7 @@ nfswolf scan [OPTIONS] [TARGETS...]
 | `-f`, `--file` | `FILE` | -- | File of targets, one per line. Lines starting with `#` and blank lines are skipped. |
 | `-c`, `--concurrency` | `N` | `256` | Maximum concurrent host scans |
 | `--scan-udp` | bool | `false` | Probe all ports over UDP in addition to TCP. Discovers UDP-accessible NFS and mountd. Mutually exclusive with `--proxy`. |
-| `--probe-port` | `PORT,...` | -- | Additional NFS port(s) to probe (comma-delimited). Added to portmapper-discovered ports and the 2049 fallback. |
+| `--probe-port` | `PORT,...` | -- | Additional NFS port(s) to probe (comma-delimited). Added to portmapper-discovered ports and port 2049, which is always probed. |
 | `--auto-escape` | bool | `false` | After discovery, automatically attempt an export escape (subtree_check bypass) against every discovered export. On success, prints a ready-to-run `nfswolf shell --handle` command. |
 | `--json` | `FILE` | -- | Write JSON results to FILE (machine-readable, UTF-8). Can be used simultaneously with `--csv`. |
 | `--csv` | `FILE` | -- | Write CSV results to FILE (one row per host, UTF-8). Can be used simultaneously with `--json`. |
@@ -91,7 +91,7 @@ nfswolf analyze [OPTIONS] [TARGET]
 |------|------|---------|-------------|
 | `TARGET` | positional | -- | Target NFS server: IP or hostname. Omit if using `-f`. Trailing `:/path` is accepted but the export portion is ignored (analyze enumerates exports itself). |
 | `-f`, `--file` | `FILE` | -- | File of targets, one per line. `--targets` is accepted as an alias. |
-| `--test-read` | `PATH` | `/etc/shadow` | Test if a remote file is readable after export escape. Tries multiple credentials (root, shadow GIDs, current uid). Can be specified multiple times. |
+| `--test-read` | `PATH` | `/etc/shadow` | Test if a remote file is readable after export escape. Tries every `--test-read-uids` x `--test-read-gids` pair (default: uid 0 with gids 0, 42, 15). Can be specified multiple times. |
 | `--test-read-gids` | `G1,G2,...` | `0,42,15` | GIDs to try when testing file readability (root, Debian shadow, SUSE shadow) |
 | `--test-read-uids` | `U1,U2,...` | `0` | UIDs to try when testing file readability |
 | `--allow-write` | bool | `false` | Run the squash probes, which create and remove a test file as uid 99999 and uid 0 (the only checks for F-1.2, F-4.1, F-7.5). Without it `analyze` never writes. |
@@ -141,7 +141,7 @@ nfswolf shell [OPTIONS] <TARGET>
 | `-c`, `--command` | `CMD` | -- | Run a single shell command then exit (non-interactive / scripting mode) |
 | `--nfs-version` | `2\|3\|4` | auto | NFS protocol version. Auto-detected (v3 -> v2 -> v4) when omitted. |
 | `--short-token` | `HEX` | -- | AUTH_SHORT session token (hex). Replays a server-issued opaque token as the RPC credential instead of AUTH_SYS. |
-| `--auth-dh-netname` | `NAME` | -- | AUTH_DH network name (e.g. `unix.0@domain`). Enables AUTH_DH authentication using 192-bit DH + 56-bit DES (RFC 1057 S9.3). Requires `--auth-dh-pubkey`. |
+| `--auth-dh-netname` | `NAME` | -- | AUTH_DH network name (e.g. `unix.0@domain`). Enables AUTH_DH authentication using 192-bit DH + 56-bit DES (RFC 1057 S9.3). Requires `--auth-dh-pubkey`, and a build with the `auth-dh` feature (without it the flag is accepted but the shell exits with an error). |
 | `--auth-dh-pubkey` | `HEX` | -- | Server's DH public key (48 hex chars = 192 bits). Obtain from the NIS `publickey.byname` map. |
 
 ---
@@ -164,7 +164,7 @@ nfswolf mount [OPTIONS] <TARGET> <MOUNTPOINT>
 | `--handle` | `HEX` | -- | Raw file handle in hex (for escaped mounts) |
 | `--nfs-version` | `2\|3\|4` | auto | NFS protocol version. Auto-detected when omitted. |
 | `--allow-write` | bool | `false` | Allow write operations (default: read-only) |
-| `--hide` | bool | `false` | Immediately unmount from server after capturing the handle (stealth). No effect with `--handle`. |
+| `--hide` | bool | `false` | Immediately unmount from server after capturing the handle (stealth). Rejected with `--handle`; no effect over NFSv4, which sends no MOUNT. |
 
 Unmount manually with `fusermount3 -u MOUNTPOINT` (Linux) or `umount MOUNTPOINT` (macOS). The FUSE handler runs as a daemon.
 
@@ -240,7 +240,7 @@ nfswolf clean [OPTIONS] <TARGET>
 Convert an `analyze --json` dump into a presentation format. Purely offline; no NFS server is contacted.
 
 ```
-nfswolf convert [OPTIONS]
+nfswolf convert [OPTIONS] --input <FILE>
 ```
 
 ### Options
@@ -249,10 +249,10 @@ nfswolf convert [OPTIONS]
 |------|------|---------|-------------|
 | `-i`, `--input` | `FILE` | required | JSON input file produced by `analyze --json` |
 | `--format` | enum | `html` | Output format: `console`, `html`, `json`, `txt`, `markdown`, `csv` |
-| `-o`, `--output` | `FILE` | -- | Output file path (omit for stdout with `--format console`) |
+| `-o`, `--output` | `FILE` | -- | Output file path (omit to write to stdout) |
 | `--title` | `TEXT` | `NFS Security Assessment` | Report title embedded in the output |
 
-Formats: `console` (ANSI terminal), `html` (self-contained with CSS/charts), `json` (re-export), `txt` (plain text), `markdown` (GFM), `csv` (one row per finding).
+Formats: `console` (ANSI terminal), `html` (self-contained with embedded CSS, a findings table per host), `json` (re-export), `txt` (plain text), `markdown` (GFM), `csv` (one row per finding).
 
 ---
 

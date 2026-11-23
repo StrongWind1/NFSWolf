@@ -184,12 +184,12 @@ onc-xdr           (Pack, Unpack, Opaque, List, BoundedList, Void)
 The `Pack` trait serializes a Rust value into an XDR byte stream. The `Unpack` trait deserializes. The `#[derive(XdrCodec)]` macro generates both implementations by encoding struct fields in declaration order and union variants by their discriminant -- exactly matching the XDR spec's mechanical rules.
 
 ```rust
-use onc_xdr::XdrCodec;
+use onc_xdr::{Opaque, XdrCodec};
 
 #[derive(XdrCodec)]
 struct LookupArgs {
-    dir: FileHandle,      // encoded first
-    name: String,         // encoded second, as XDR string (length + bytes + pad)
+    dir: Opaque<'static>,   // file handle, encoded first (length + bytes + pad)
+    name: Opaque<'static>,  // filename, encoded second (an XDR string has the same wire form)
 }
 ```
 

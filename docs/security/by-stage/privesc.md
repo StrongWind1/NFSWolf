@@ -13,8 +13,8 @@ The core enabler is `no_root_squash`: when the server does not remap `uid=0`, th
 | [F-1.2](../identity/F-1.2-root-squash-bypass.md) | Root Squash Bypass via Non-Root UID | High | `shell uid`, `analyze --allow-write` | Any non-zero UID is trusted; claim the file owner's UID to get full access |
 | [F-4.1](../privesc/F-4.1-no-root-squash.md) | no_root_squash Exploitation | Critical | `analyze --allow-write`, `shell uid 0` | uid=0 credentials accepted without remapping -- full root access over NFS |
 | [F-4.2](../privesc/F-4.2-suid-sgid-escalation.md) | SUID/SGID Binary Creation | High | `shell suid-scan` | Create setuid-root binaries over NFS; execute on the client or via cron on the server |
-| [F-4.3](../privesc/F-4.3-device-node-creation.md) | Device Node Creation via MKNOD | High | `shell` | Create character/block device nodes with arbitrary major/minor numbers |
-| [F-4.4](../privesc/F-4.4-symlink-escape.md) | Crontab/Symlink Injection | High | `shell symlink` | Plant symlinks or crontab entries that execute attacker-controlled code |
+| [F-4.3](../privesc/F-4.3-device-node-creation.md) | Device Node Creation via MKNOD | High | `shell mknod` | Create character/block device nodes with arbitrary major/minor numbers |
+| [F-4.4](../privesc/F-4.4-symlink-escape.md) | Symlink Escape | High | `analyze`, `shell symlink` | Plant symlinks or crontab entries that execute attacker-controlled code |
 | [F-1.5](../identity/F-1.5-credential-replay.md) | Credential Replay from Wire | High | -- | Captured AUTH_SYS credentials are replayable indefinitely (no nonce, timestamp, or sequence number) |
 | [F-4.6](../privesc/F-4.6-unrestricted-chown.md) | Unrestricted chown | High | `analyze` | When PATHCONF `chown_restricted=false`, any user can chown files to root |
 | [F-4.5](../privesc/F-4.5-selinux-label-bypass.md) | SELinux/MAC Label Bypass | Info | `analyze` | NFS root receives `CAP_MAC_OVERRIDE`, bypassing SELinux/AppArmor entirely; `analyze` reports when the export root exposes a SELinux label |
@@ -54,7 +54,7 @@ When PATHCONF reports `chown_restricted=false` (F-4.6), any user can change file
 
 ## The credential ladder
 
-nfswolf's credential ladder (`engine::credential::credential_ladder()`) automates privilege escalation at the authentication layer. When a file operation fails with `NFS3ERR_ACCES` or `NFS3ERR_PERM`, the ladder tries UIDs in order of likelihood:
+nfswolf's credential ladder (`engine::credential::identity_ladder()`) automates privilege escalation at the authentication layer. When a file operation fails with `NFS3ERR_ACCES` or `NFS3ERR_PERM`, the ladder tries UIDs in order of likelihood:
 
 1. **The caller with more groups** -- the operator's own UID and GID, claiming the file's group and the groups seen owning files.
 2. **File owner UID** -- extracted from the file's attributes. The owner always has access (RFC 1813 Section 4.4).
@@ -86,4 +86,4 @@ The ladder runs automatically in the shell, FUSE mount, and escape subcommands. 
 Only `sec=krb5` (without `sys` fallback) prevents all escalation paths. Every other defense is partial.
 
 !!! tip "nfswolf workflow"
-    `nfswolf analyze target:/export` probes for `no_root_squash` (squash probe), PATHCONF `chown_restricted`, and FSINFO link/symlink support. Inside the shell, `suid-scan` finds existing SUID/SGID binaries, `world-writable` finds directories where files can be planted, and the credential ladder escalates automatically on access denial.
+    `nfswolf analyze target --allow-write` probes for `no_root_squash` (the squash probe runs only with `--allow-write`), PATHCONF `chown_restricted`, and FSINFO link/symlink support. Inside the shell, `suid-scan` finds existing SUID/SGID binaries, `world-writable` finds directories where files can be planted, and the credential ladder escalates automatically on access denial.

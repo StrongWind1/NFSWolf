@@ -105,7 +105,7 @@ nfswolf shell 192.168.1.10:/srv -t 1000
 
 ### `--nfs-port <PORT>`
 
-Override the NFS service port, skipping the portmapper GETPORT. The default NFS port is 2049, but portmapper may report a different port. Applies to every subcommand that opens an NFS connection, `analyze` included, and to every pooled NFS connection. Use this when portmapper is firewalled or returns incorrect data.
+Override the NFS service port, skipping the portmapper GETPORT. The default NFS port is 2049, but portmapper may report a different port. Applies to every subcommand that opens an NFS connection, `analyze` included, and to every pooled NFS connection; `scan` adds it to the ports it probes instead of skipping anything. Use this when portmapper is firewalled or returns incorrect data.
 
 ```bash
 # NFS on a non-standard port
@@ -144,7 +144,7 @@ sudo nfswolf shell 10.0.0.1:/srv --privileged-port
 
 ### `--proxy <HOST:PORT>`
 
-Route all TCP connections through a SOCKS5 proxy. The proxy handles DNS resolution. Cannot be combined with `--scan-udp` (UDP cannot be tunneled through SOCKS5).
+Route all TCP connections through a SOCKS5 proxy (no-auth only). Hostnames are resolved locally and the proxy is given the IPv4 address; IPv6 targets cannot go through the proxy. Cannot be combined with `--scan-udp` (UDP cannot be tunneled through SOCKS5).
 
 ```bash
 # Through an SSH SOCKS proxy

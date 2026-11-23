@@ -151,7 +151,7 @@ Every finding in the catalog, sorted by ID. The **Detected By** column lists the
 | F-2.11 | [NFSv4 LOOKUPP Export Escape](access-control/F-2.11-nfsv4-lookupp-export-escape.md) | Critical | Access Control | `analyze` (LOOKUPP probe), `escape-root` (v4 shell), `cd ..` |
 | F-2.12 | [NFSv4 LOOKUPP Cross-Export Lateral](access-control/F-2.12-nfsv4-lookupp-cross-export-lateral.md) | High | Access Control | `analyze` (LOOKUPP + sibling LOOKUP), `cd ..` + `cd <sibling>`, `exports` |
 | F-3.1 | [Plaintext Wire Protocol](network/F-3.1-plaintext-wire-protocol.md) | Info | Network | `analyze` (no RPCSEC_GSS flavor advertised) |
-| F-3.2 | [Portmapper UDP Amplification](network/F-3.2-portmapper-amplification.md) | Medium | Network | `analyze` (UDP DUMP amplification) |
+| F-3.2 | [Portmapper UDP Amplification](network/F-3.2-portmapper-amplification.md) | Medium | Network | `analyze` (DUMP amplification estimate) |
 | F-3.3 | [IP Spoofing Against Host ACLs](network/F-3.3-ip-spoofing-host-trust.md) | High | Network | Not detected (requires network positioning) |
 | F-3.4 | [STRIPTLS Downgrade](network/F-3.4-striptls-downgrade.md) | High | Network | `analyze` (SECINFO: AUTH_SYS without Kerberos) |
 | F-3.5 | [pNFS Metadata Server Detected](network/F-3.5-pnfs-metadata-server-detected.md) | Info | Network | `analyze` (NFSv4.1 EXCHANGE_ID) |

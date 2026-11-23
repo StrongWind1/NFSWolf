@@ -23,7 +23,7 @@ sequenceDiagram
 
 1. The client sends a NULL RPC call on port 2049 with `auth_flavor = 7` (AUTH_TLS) and an AUTH_NONE verifier of zero length
 2. If the server supports TLS, it replies with an AUTH_NONE verifier containing the ASCII string `STARTTLS` (8 bytes), signaling the client to begin the TLS handshake
-3. If the server does not support TLS, it replies with AUTH_REJECTED, and the client falls back to plaintext
+3. If the server does not support TLS, its reply lacks the STARTTLS token (or it rejects the AUTH_TLS call), and the client falls back to plaintext
 4. After the TLS handshake completes, all subsequent RPC messages on this connection are encrypted
 5. The auth flavor inside the TLS tunnel can be anything: AUTH_SYS, AUTH_NONE, RPCSEC_GSS
 
@@ -233,5 +233,5 @@ The analyzer sends a NULL call to the NFS program with an AUTH_TLS credential an
 - [F-3.8: RPC-with-TLS](../../network/F-3.8-rpc-with-tls.md) -- AUTH_SYS remains forgeable inside TLS
 - [F-3.4: STRIPTLS downgrade](../../network/F-3.4-striptls-downgrade.md) -- downgrade attack against the AUTH_TLS handshake
 - [F-3.1: Plaintext wire protocol](../../network/F-3.1-plaintext-wire-protocol.md) -- what TLS fixes
-- [Hardening: export-options xprtsec](../configure/export-options.md#xprtsec) -- why `tls-required` matters
+- [Hardening: export-options xprtsec](../configure/export-options.md#xprtsec) -- why the export needs `xprtsec=tls` or `xprtsec=mtls`
 - [Hardening checklist](checklist.md) -- TLS in context of the full hardening path

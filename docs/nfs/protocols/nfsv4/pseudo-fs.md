@@ -45,7 +45,7 @@ This is the v4 equivalent of MOUNT MNT, except there is no access control at thi
 
 ### Identifying the pseudo-root
 
-Linux knfsd uses a well-known fsid for the pseudo-root: `39c6b5c1-3f24-4f4e-977c-7fe6546b8a25`. nfswolf detects the pseudo-root by checking the fsid from GETATTR against this UUID. When the fsid matches, the current directory is the pseudo-root, not a real export.
+Linux knfsd uses a well-known fsid for the pseudo-root: `39c6b5c1-3f24-4f4e-977c-7fe6546b8a25`. nfswolf does not match on that value. It recognizes a pseudo-root handle by its structure (fsid_type 1, fileid_type 0), and finds the exports below it by comparing each directory's GETATTR fsid with the pseudo-root's.
 
 Other NFS server implementations use different pseudo-root identifiers, but the general principle is the same: the pseudo-root has a unique fsid that differs from all real filesystems.
 
@@ -163,4 +163,4 @@ nfswolf interacts with the pseudo-FS in several contexts:
 | `escape` subcommand | PUTROOTFH + LOOKUP to acquire seed handles, LOOKUPP to walk upward |
 | Analyzer v4 fallback (`AnalyzerV4EscapeProbe`) | PUTROOTFH + LOOKUP to reach the export, then `find_escape_root()` over NFSv4 |
 | Analyzer | SECINFO per export path for auth flavor probing |
-| Pseudo-root detection | fsid check against `39c6b5c1-3f24-4f4e-977c-7fe6546b8a25` |
+| Pseudo-root detection | Handle structure (fsid_type 1, fileid_type 0); GETATTR fsid compared with the pseudo-root's to find export boundaries |

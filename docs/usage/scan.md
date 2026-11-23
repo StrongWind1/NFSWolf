@@ -36,7 +36,7 @@ Positional targets and `-f` can be combined. The scanner merges both lists and d
 |------|---------|-------------|
 | `-c`, `--concurrency <N>` | `256` | Maximum concurrent host scans. Each host runs through the full 3-phase pipeline independently. |
 | `--scan-udp` | off | Probe all ports over UDP in addition to TCP. Discovers UDP-accessible NFS and mountd services. Mutually exclusive with `--proxy` (UDP cannot be tunneled through SOCKS5). |
-| `--probe-port <PORT,...>` | -- | Additional NFS port(s) to probe, comma-delimited. Added to the set of portmapper-discovered NFS ports (does not replace portmapper discovery or the 2049 fallback). |
+| `--probe-port <PORT,...>` | -- | Additional NFS port(s) to probe, comma-delimited. Added to the set of portmapper-discovered NFS ports (does not replace portmapper discovery or port 2049, which is always probed). |
 | `--auto-escape` | off | After discovery, attempt an export escape ([subtree_check bypass](escape.md)) against every discovered export. On success, prints a ready-to-run `nfswolf shell --handle` command for the escaped filesystem root. |
 
 ### Output
@@ -48,7 +48,7 @@ Positional targets and `-f` can be combined. The scanner merges both lists and d
 
 ### Global flags affecting scan
 
-These are set on the `nfswolf` command itself, before the `scan` subcommand. See [Global Options](global-options.md) for the full list.
+These are global flags; they can be given before or after the `scan` subcommand. See [Global Options](global-options.md) for the full list.
 
 | Flag | Effect on scan |
 |------|---------------|
@@ -130,13 +130,13 @@ The default output is a summary table to stdout plus per-host detail sections. C
 
 ```
 [*] Scanning 3 host(s)...
-╭────────────┬───────────────┬──────────────┬──────────┬───────┬──────────┬───────┬──────────┬──────────────┬──────────────────┬────────────────────────────╮
-│ Hostname   │ IP            │ RPC Port 111 │ NFS Port │ NFSv3 │ v3 Expts │ NFSv4 │ v4 Expts │ OS           │ Mount Port       │ Clients                    │
-├────────────┼───────────────┼──────────────┼──────────┼───────┼──────────┼───────┼──────────┼──────────────┼──────────────────┼────────────────────────────┤
-│            │ 10.129.40.115 │ open         │ 2049/tcp │ yes   │ 3        │ yes   │ 3+       │ Linux 5.x    │ 43217/tcp (v1,v3)│ 2                          │
-│ nas.local  │ 10.129.40.120 │ open         │ 2049/tcp │ yes   │ 1        │ --    │ --       │ Linux 4.x    │ 38901/tcp (v1,v3)│ 0                          │
-│            │ 10.129.40.130 │ open         │ 2049/tcp │ --    │ --       │ yes   │ 2+       │ FreeBSD 13   │ --               │ --                         │
-╰────────────┴───────────────┴──────────────┴──────────┴───────┴──────────┴───────┴──────────┴──────────────┴──────────────────┴────────────────────────────╯
+╭───────────┬───────────────┬──────────────┬──────────┬───────┬────────────┬───────┬────────────┬────────────┬───────────────────┬─────────╮
+│ Hostname  │ IP            │ RPC Port 111 │ NFS Port │ NFSv3 │ v3 Exports │ NFSv4 │ v4 Exports │ OS         │ Mount Port        │ Clients │
+├───────────┼───────────────┼──────────────┼──────────┼───────┼────────────┼───────┼────────────┼────────────┼───────────────────┼─────────┤
+│           │ 10.129.40.115 │ open         │ 2049/tcp │ yes   │ 3          │ yes   │ 3+         │ Linux/Ext4 │ 43217/tcp (v1,v3) │ 2       │
+│ nas.local │ 10.129.40.120 │ open         │ 2049/tcp │ yes   │ 1          │ --    │ --         │ Linux/Xfs  │ 38901/tcp (v1,v3) │ 0       │
+│           │ 10.129.40.130 │ open         │ 2049/tcp │ --    │ --         │ yes   │ 2+         │ --         │ --                │ --      │
+╰───────────┴───────────────┴──────────────┴──────────┴───────┴────────────┴───────┴────────────┴────────────┴───────────────────┴─────────╯
 
 10.129.40.115
   RPC services:
@@ -146,20 +146,20 @@ The default output is a summary table to stdout plus per-host detail sections. C
     100021  nlockmgr      v1,3,4   33189/tcp+udp  ! lock manipulation, holder enumeration, grace-period DoS (AUTH_SYS)
     100227  nfs_acl       v3       2049/tcp  ! POSIX ACLs may grant access beyond mode bits (AUTH_SYS)
   Exports (v3, v4):
-    /srv/data                           *                       [AUTH_SYS]  fh=01000700030001...
-    /srv/backups                        10.129.40.0/24          [AUTH_SYS]  fh=01000700050001...
-    /home                               *(sec=krb5:krb5i:krb5p) [RPCSEC_GSS]
+    /srv/data                               *                       [AUTH_SYS] fh=0100070003000100...
+    /srv/backups                            10.129.40.0/24          [AUTH_SYS] fh=0100070005000100...
+    /home                                   *(sec=krb5:krb5i:krb5p) [RPCSEC_GSS]
   Clients: admin-ws.corp.local:/srv/data, dev-box:/srv/data
 
-nas.local (10.129.40.120)
+10.129.40.120 (nas.local)
   RPC services:
     100000  portmapper    v2       111/tcp
     100003  nfs           v3       2049/tcp
     100005  mountd        v1,3     38901/tcp
   Exports (v3):
-    /mnt/share                          *                       [AUTH_SYS]  fh=01000100070001...
+    /mnt/share                              *                       [AUTH_SYS] fh=0100010007000100...
 
-[*] Done in 1.8s  --  3 host(s) scanned, 3 with NFS
+[*] Done in 1.80s  --  3 host(s) scanned, 3 with NFS
 ```
 
 ### JSON output
@@ -187,6 +187,7 @@ With `--json results.json`, the scanner writes a structured JSON document contai
               "protocol": "tcp", "port": 2049, "security_note": null }
           ],
           "exports": {
+            "v2": null,
             "v3": [
               { "path": "/srv/data", "allowed": ["*"],
                 "auth_flavors": [1], "handle": "01000700030001..." }
@@ -198,8 +199,10 @@ With `--json results.json`, the scanner writes a structured JSON document contai
           "mounts": [
             { "hostname": "admin-ws.corp.local", "directory": "/srv/data" }
           ],
+          "mounts_available": true,
           "rdma_detected": false,
-          "os_guess": "Linux 5.x",
+          "os_guess": "Linux/Ext4",
+          "hint": null,
           "scan_duration_ms": 423
         }
       ]
@@ -217,8 +220,8 @@ When `--auto-escape` is set, the scanner runs a fast escape probe against every 
 Escapes run with bounded concurrency (capped at 32) and honour `--proxy`, `--delay`, and `--jitter`. On success, the scanner prints a ready-to-run shell command:
 
 ```
-[+] 10.129.40.115:/srv/data escaped  --  Ext4 inode 2 (NFSv3)
-    Root handle: 0100070003000100020000000000000028ce88680000000000000000
+[+] 10.129.40.115:/srv/data escaped  --  Ext4 inode 2  OS-ESCAPE
+  Root handle: 0100070003000100020000000000000028ce88680000000000000000
     nfswolf shell 10.129.40.115 --handle 0100070003000100020000000000000028ce88680000000000000000
 ```
 

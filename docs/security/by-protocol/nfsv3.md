@@ -21,7 +21,7 @@ NFSv3 (RFC 1813) is the most commonly deployed NFS version and the primary targe
 
 | Finding | Name | Notes |
 |---------|------|-------|
-| [F-1.1](../identity/F-1.1-uid-gid-spoofing.md) | UID/GID Spoofing | AUTH_SYS credentials are accepted without verification. The credential ladder (uid spray, owner-first, observed-identity ranking) is tuned for v3. |
+| [F-1.1](../identity/F-1.1-uid-gid-spoofing.md) | UID/GID Spoofing | AUTH_SYS credentials are accepted without verification. The credential ladder (the caller's UID with more groups, then the file owner, root, and the most common observed owners) runs the same way over v2, v3, and v4; `uid-spray` is the brute-force fallback. |
 | [F-1.2](../identity/F-1.2-root-squash-bypass.md) | Root Squash Bypass | root_squash only maps uid 0. Any non-zero UID is trusted. Claiming the file owner's UID bypasses all permission checks. |
 | [F-1.5](../identity/F-1.5-credential-replay.md) | Credential Replay | AUTH_SYS has no nonce, timestamp, or sequence number. Captured RPC messages can be replayed indefinitely. |
 | [F-1.6](../identity/F-1.6-nfsv2-downgrade.md) | NFSv2 Downgrade | Relevant to v3 because the downgrade FROM v3 TO v2 is the attack. A server with both v2 and v3 allows bypassing v3's security flavor requirements. |
@@ -82,7 +82,7 @@ NFSv3 (RFC 1813) is the most commonly deployed NFS version and the primary targe
 
 ### READDIRPLUS is the primary harvesting tool
 
-NFSv3's READDIRPLUS (procedure 17) is the single most powerful reconnaissance operation in the protocol. One call returns the file handle, full fattr3 attributes (uid, gid, mode, size, timestamps), and filename for every entry in a directory. This means a single RPC round-trip harvests bearer tokens for every file in a directory without triggering per-file access checks. The `shell ls` and `shell find` commands use READDIRPLUS internally. The credential ladder's `observed_identities()` function parses READDIRPLUS results to rank UIDs and GIDs by frequency for targeted escalation.
+NFSv3's READDIRPLUS (procedure 17) is the single most powerful reconnaissance operation in the protocol. One call returns the file handle, full fattr3 attributes (uid, gid, mode, size, timestamps), and filename for every entry in a directory. This means a single RPC round-trip harvests bearer tokens for every file in a directory without triggering per-file access checks. The `shell ls` and `shell find` commands use READDIRPLUS internally. The credential ladder's `ObservedIdentities` table counts the owners in READDIRPLUS entries and LOOKUP replies to rank UIDs and GIDs by frequency for targeted escalation.
 
 ### The STALE/BADHANDLE oracle
 

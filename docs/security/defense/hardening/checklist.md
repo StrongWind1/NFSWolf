@@ -145,11 +145,12 @@ Encrypts data in transit without Kerberos infrastructure. Mutual TLS (`mtls`) al
 After completing all applicable checklist items, run a full security audit:
 
 ```bash
-# Comprehensive analysis -- reports every remaining finding
-nfswolf analyze target
+# Full analysis; --allow-write adds the squash probes (F-1.2, F-4.1, F-7.5),
+# which create and remove a test file in each writable export
+nfswolf analyze --allow-write target
 
 # JSON output for tracking over time
 nfswolf analyze target --json > audit-$(date +%Y%m%d).json
 ```
 
-A fully hardened deployment (all Critical and High items) should produce zero Critical and zero High findings from `nfswolf analyze`. Medium-tier items reduce the remaining surface further.
+A fully hardened deployment (all Critical and High items) should produce zero Critical and zero High findings from `nfswolf analyze --allow-write`. Medium-tier items reduce the remaining surface further.

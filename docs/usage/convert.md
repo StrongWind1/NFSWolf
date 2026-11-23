@@ -1,6 +1,6 @@
 # Convert
 
-The `convert` subcommand renders a previously saved `analyze --json` dump into any supported presentation format. It is purely offline -- no NFS server is contacted. This avoids re-executing analysis checks (some of which write to the server, such as squash detection probes) and lets you produce multiple output formats from a single analysis run.
+The `convert` subcommand renders a previously saved `analyze --json` dump into any supported presentation format. It is purely offline -- no NFS server is contacted. This avoids re-executing analysis checks (with `--allow-write`, the squash detection probes write to the server) and lets you produce multiple output formats from a single analysis run.
 
 ## Usage
 
@@ -34,7 +34,7 @@ nfswolf convert -i results.json --format console
 
 | Format | Flag value | Description | Typical use |
 |--------|-----------|-------------|-------------|
-| HTML | `html` | Self-contained HTML with embedded CSS and severity charts | Stakeholder reports, offline viewing |
+| HTML | `html` | Self-contained HTML with embedded CSS and a findings table per host, severities as coloured badges | Stakeholder reports, offline viewing |
 | Markdown | `markdown` | GitHub-flavored Markdown tables and headings | GitHub issues, wikis, PR descriptions |
 | CSV | `csv` | One row per finding with severity, ID, and description columns | Spreadsheet import, SIEM ingestion, bulk analysis |
 | Text | `txt` | Plain text with no formatting or colors | Email attachments, logging, text-only terminals |
@@ -43,7 +43,7 @@ nfswolf convert -i results.json --format console
 
 ## Input format
 
-The input file must contain the JSON produced by `nfswolf analyze --json`. Both a single `AnalysisResult` object and an array of results (from multi-host scans) are accepted. The output report aggregates all hosts and findings from the input.
+The input file must contain the JSON produced by `nfswolf analyze --json`. Both a single `AnalysisResult` object and an array of results (what `analyze --json` writes, one element per host) are accepted. The output report aggregates all hosts and findings from the input.
 
 ## Flags reference
 

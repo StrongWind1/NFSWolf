@@ -228,7 +228,7 @@ nfswolf provides full NFSv2 support across the entire attack path.
 
 ### Shell
 
-`--nfs-version 2` enters an NFSv2 shell with all 47 commands via `NfsShell<V2Ops>`. The shell connects through MOUNT v1 MNT to obtain the root handle, then operates over NFSv2 on port 2049. `--handle HEX` bypasses MOUNT entirely for direct handle-based access.
+`--nfs-version 2` enters an NFSv2 shell via `NfsShell<V2Ops>` with every shell command except `mknod` and `verifier` (NFSv2 has no MKNOD procedure and no COMMIT). The shell connects through MOUNT v1 MNT to obtain the root handle, then operates over NFSv2 on port 2049. `--handle HEX` bypasses MOUNT entirely for direct handle-based access.
 
 Identity changes (`uid`, `gid`, `hostname`, `impersonate`, `su`) work the same way as on v3: `V2Ops` swaps the AUTH_SYS credential on the pooled client, and calls under the new identity draw connections from the session's shared connection pool, which keys connections by identity. There is no reconnect and no re-MOUNT, since the root handle is a bearer token that stays valid under any credential.
 
@@ -242,7 +242,7 @@ When `--nfs-version` is omitted, nfswolf probes v3 first, then v2, then v4. If a
 
 ### Credential escalation
 
-Credential escalation via `try_with_escalation()` is shared across v2, v3, and v4. On v2, as on v3, each rung of the ladder is a credential swap on the pooled client; connections for that identity come from the shared session pool. The credential ladder (`credential_ladder()` / `credential_ladder_with()`) applies the same evidence-driven strategy regardless of version.
+Credential escalation via `try_with_escalation()` is shared across v2, v3, and v4. On v2, as on v3, each rung of the ladder is a credential swap on the pooled client; connections for that identity come from the shared session pool. The credential ladder (`identity_ladder()`, built on `credential_ladder_with()`) applies the same evidence-driven strategy regardless of version.
 
 ---
 

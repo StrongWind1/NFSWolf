@@ -54,7 +54,7 @@ The MOUNT daemon does not run on a well-known port. Its port is registered in th
 
 ### MOUNT NULL probe for version detection
 
-MOUNT NULL (procedure 0) is a zero-cost version probe: it accepts any auth flavor, creates no mount list entry, and confirms whether the server supports v1 (NFSv2) or v3 (NFSv3). nfswolf uses it in the scanner's Phase 1 parallel port probing.
+MOUNT NULL (procedure 0) is a zero-cost version probe: it accepts any auth flavor, creates no mount list entry, and confirms whether the server supports v1 (NFSv2) or v3 (NFSv3). nfswolf's scanner does not send it: Phase 1 probes only the RPC and NFS ports, and when the portmapper yields no mountd port the scanner confirms mountd on ports 2049 and 20048 with MOUNT EXPORT.
 
 ### NFSv4 eliminates MOUNT
 

@@ -110,7 +110,7 @@ In practice, most RPC implementations send each message as a single fragment wit
 **UDP has no record marking.** Each UDP datagram carries exactly one complete RPC message. The datagram boundaries are the message boundaries.
 
 !!! tip "nfswolf implementation"
-    The `onc-rpc-client` crate's TCP transport reads the 4-byte RM header, assembles all fragments into a complete record, then XDR-decodes the RPC message. UDP uses the single-shot `call_rpc_udp()` helper in `src/proto/udp.rs`, which sends and receives one datagram per call with no record marking.
+    The `onc-rpc-client` crate's TCP transport reads the 4-byte RM header, assembles all fragments into a complete record, then XDR-decodes the RPC message. UDP uses the single-shot `call_rpc_udp()` helper in `onc_rpc_client::transport::udp` (re-exported by `src/proto/udp.rs`), which sends and receives one datagram per call with no record marking.
 
 ---
 
@@ -218,7 +218,7 @@ struct accepted_reply {
 | `SYSTEM_ERR` | 5 | Generic server-side failure (e.g., memory allocation). |
 
 !!! note "PROG_MISMATCH as a version oracle"
-    When nfswolf sends a NULL call with an unsupported version, the server replies with `PROG_MISMATCH` and includes the `low` and `high` version numbers it actually supports. This is how `resolve_version()` discovers which NFS versions a server implements without any prior knowledge.
+    When nfswolf sends a NULL call with an unsupported version, the server replies with `PROG_MISMATCH` and includes the `low` and `high` version numbers it actually supports. The `scan` subcommand reports that range in its Hint column; shell and mount version detection (`detect_nfs_version()`) treats a `PROG_MISMATCH` reply to its NULL probe as "this version is not spoken" and moves on to the next.
 
 ### Denied replies (`MSG_DENIED`)
 
@@ -311,4 +311,4 @@ A bearer token is a credential that grants access to whoever holds it, like a ph
 With AUTH_SYS and AUTH_NONE, the server does not authenticate itself to the client. The client has no way to verify that it is talking to the real NFS server and not an attacker performing a man-in-the-middle attack. Only RPCSEC_GSS provides mutual authentication through the GSS verifier exchange.
 
 !!! tip "nfswolf implementation"
-    The `onc-rpc-client` crate handles all of this: record marking in `transport/`, `AuthSys` construction in `auth/`, XID generation, and the `RpcTransport` trait that nfswolf's policy layer (`src/proto/transport.rs`) wraps with pooling, circuit breaking, stealth delays, and credential management. The library encodes wire formats; the tool implements the attack logic on top.
+    The `onc-rpc-client` crate handles all of this: record marking and XID generation in `rpc/`, `AuthSys` construction in `auth.rs`, and the `RpcTransport` trait that nfswolf's policy layer (`src/proto/transport.rs`) wraps with pooling, circuit breaking, stealth delays, and credential management. The library encodes wire formats; the tool implements the attack logic on top.

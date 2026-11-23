@@ -31,7 +31,7 @@ The twelve findings in this category exploit the bearer-token property of file h
 !!! critical
     The primary export breakout technique. Confirmed on ext2/3/4, XFS, BTRFS, ZFS, f2fs, JFS, NILFS2, ReiserFS, VFAT, NTFS3, UDF, bcachefs, SquashFS, EROFS, and ISO9660. Only tmpfs resists.
 
-File handles contain filesystem-specific data, typically fsid, inode number, and generation counter. The NFS RFCs do not require the server to confine access to the exported subtree. When `subtree_check` is disabled (the Linux default), any handle with a valid fsid resolves, regardless of whether its inode falls within the exported directory tree. nfswolf's escape engine fingerprints the handle structure, constructs a handle targeting inode 2 (the filesystem root on most Linux filesystems), and confirms the escape via READDIRPLUS.
+File handles contain filesystem-specific data, typically fsid, inode number, and generation counter. The NFS RFCs do not require the server to confine access to the exported subtree. When `subtree_check` is disabled (the Linux default), any handle with a valid fsid resolves, regardless of whether its inode falls within the exported directory tree. nfswolf's escape engine fingerprints the handle structure, constructs handles targeting the filesystem root (inode 2 on ext2/3/4, 128, 64 or 32 on XFS, subvolume roots on BTRFS, object 34 on ZFS, and so on), and confirms the escape with GETATTR and a LOOKUP of `..` that resolves back to the same directory.
 
 ### F-2.2: File Handle Guessing / Brute Force
 

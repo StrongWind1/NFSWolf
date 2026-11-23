@@ -166,4 +166,4 @@ NFSv4 defines recovery procedures for both client and server failures (RFC 7530 
 !!! danger "Grace period DoS (F-6.2)"
     An attacker can exploit the grace period by forcing the server to restart (or simulating a restart via SETCLIENTID state destruction), then issuing conflicting lock reclaims during the grace period to block legitimate clients from recovering their state.
 
-`OpenState` and `LockState` in the `nfs-v4` crate support reclaim operations, allowing nfswolf to recover state after server restarts when operating in persistent session mode.
+`Nfs4Client::re_establish` and `reclaim_open` in the `nfs-v4` crate support recovering state after a server restart. The nfswolf shell does not use them: it holds no long-lived state, and re-establishes a session the server refuses.

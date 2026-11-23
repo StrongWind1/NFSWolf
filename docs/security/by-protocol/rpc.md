@@ -14,7 +14,7 @@ ONC RPC (RFC 5531) and the portmapper (RFC 1057 Appendix A) form the transport l
 | [F-3.7](../network/F-3.7-auth-dh-obsolete.md) | AUTH_DH Advertised | Medium | AUTH_DH (flavor 3) is an RPC authentication mechanism defined in RFC 2695. It uses 192-bit Diffie-Hellman key exchange and 56-bit DES encryption -- both trivially breakable by modern standards. RFC 5531 Section 14 explicitly marks it as "obsolete and insecure." nfswolf detects AUTH_DH in both MOUNT auth_flavors and NFSv4 SECINFO responses. |
 | [F-3.8](../network/F-3.8-rpc-with-tls.md) | RPC-with-TLS Supported | Info | RFC 9289 adds optional TLS to ONC RPC via an AUTH_TLS STARTTLS handshake. Positive security indicator, but AUTH_SYS inside TLS still allows UID forgery (RFC 9289 Section 6.3). Mutual TLS is recommended but not required. nfswolf probes for AUTH_TLS support by sending a NULL RPC with `auth_flavor=7`. |
 | [F-3.9](../network/F-3.9-auth-short-session-credentials.md) | AUTH_SHORT Session Credentials | Low | AUTH_SHORT (flavor 2) allows servers to return abbreviated session tokens. Linux knfsd defines the constant but never issues or accepts AUTH_SHORT credentials. Relevant only for non-Linux NFS implementations (Solaris, NetApp). |
-| [F-5.4](../info-disclosure/F-5.4-rpc-service-enumeration.md) | RPC Service Enumeration | Low | PMAPPROC_DUMP returns program number, version, protocol, and port for every registered RPC service. No authentication required. Reveals the full service topology: NFS versions, MOUNT ports, NIS, NLM, NSM, rquotad, NFS_ACL, and any other registered programs. nfswolf's scanner uses DUMP as the first reconnaissance step. |
+| [F-5.4](../info-disclosure/F-5.4-rpc-service-enumeration.md) | RPC Service Enumeration | Low | PMAPPROC_DUMP returns program number, version, protocol, and port for every registered RPC service. No authentication required. Reveals the full service topology: NFS versions, MOUNT ports, NIS, NLM, NSM, rquotad, NFS_ACL, and any other registered programs. nfswolf's scanner runs DUMP first in its service-discovery phase. |
 | F-5.14 | POSIX ACL via NFS_ACL Sideband | Medium | The NFS_ACL program (100227) is registered in the portmapper and returns POSIX ACL entries that reveal access grants invisible to standard mode bits. This is an RPC sideband program, not part of the NFS protocol itself. |
 | F-5.15 | rquotad UID Oracle | Medium | The RQUOTA program (100011) is an RPC sideband service registered in the portmapper. GETQUOTA returns per-UID disk usage without authentication, confirming UID existence and leaking filesystem block size for escape strategy selection. |
 
@@ -22,7 +22,7 @@ ONC RPC (RFC 5531) and the portmapper (RFC 1057 Appendix A) form the transport l
 
 ### Portmapper as the first reconnaissance step
 
-The portmapper (program 100000) runs on the well-known port 111 and is a directory of all registered RPC services. nfswolf's scanner sends PMAPPROC_DUMP as its first operation against any target. The response reveals:
+The portmapper (program 100000) runs on the well-known port 111 and is a directory of all registered RPC services. nfswolf's scanner sends PMAPPROC_DUMP as soon as its port probe finds the portmapper reachable. The response reveals:
 
 - Which NFS versions are available (program 100003 versions 2, 3, 4)
 - Where the MOUNT daemon listens (program 100005, version + port + protocol)

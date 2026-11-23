@@ -24,7 +24,7 @@ On Linux knfsd, NFS_ACL shares port 2049 with NFS. The portmapper DUMP output co
 100227    3    TCP    2049    nfs_acl
 ```
 
-On Solaris, NFS_ACL may use a separate port. In either case, portmapper GETPORT resolves program 100227 to the correct port. If portmapper is firewalled, nfswolf falls back to probing port 2049 directly.
+On Solaris, NFS_ACL may use a separate port, which portmapper GETPORT for program 100227 resolves. nfswolf does not look the port up: it sends GETACL to the NFS port (2049, or `--nfs-port`).
 
 ### GETACL procedure
 

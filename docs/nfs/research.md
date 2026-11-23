@@ -8,7 +8,7 @@ The earliest security analysis comes from the protocol authors themselves. Sun M
 
 RFC 2623, "NFS Version 2 and Version 3 Security Issues and the NFS Protocol's Use of RPCSEC_GSS and Kerberos V5" (1999), remains the single most important security reference for NFS. It systematically catalogs the protocol's weaknesses:
 
-- **AUTH_SYS is fundamentally insecure** (Section 2.1): "AUTH_SYS is not a security flavor and SHOULD NOT be used in new deployments."
+- **AUTH_SYS is fundamentally insecure** (Section 2.2.1): the server takes the client's user ID, group ID and supplemental groups on each call "and uses them to check access", with no way to verify them.
 - **File handles are bearer tokens** (Section 2.6): possession grants access with no user binding, no MAC, no expiry.
 - **NFSv2 cannot negotiate security** (Section 2.7): a v2 client bypasses any v3/v4 Kerberos requirements because the v2 code path has no flavor negotiation mechanism.
 - **Privileged ports are security theater** (Section 2.1): "at best an inconvenience" to attackers.
@@ -114,7 +114,7 @@ The Linux kernel's own NFS server (knfsd) documentation is a critical primary so
 !!! warning "Defaults favor usability over security"
     The Linux NFS defaults (`sec=sys`, `root_squash`, `no_subtree_check`) create a configuration where any network-accessible client can claim any non-root identity and access any file on the same filesystem as the export. This is not a bug -- it is the documented default behavior, optimized for ease of deployment in trusted environments.
 
-The nfswolf repository includes a [3200-line kernel breakdown](../reference/kernel.md) mapping every security-relevant knfsd function to its file path, line number, and corresponding finding. Key sections cover the authentication chain (how `svc_authenticate` dispatches to flavor-specific handlers), the file handle architecture (`knfsd_fh` layout, `fh_verify` validation path), the export flag security matrix, and the GSS bypass catalog documenting code paths where Kerberos enforcement can be circumvented.
+The nfswolf maintainers keep a 3200-line kernel breakdown, summarized in the [Kernel Source Map](../reference/kernel.md), mapping every security-relevant knfsd function to its file path, line number, and corresponding finding. Key sections cover the authentication chain (how `svc_authenticate` dispatches to flavor-specific handlers), the file handle architecture (`knfsd_fh` layout, `fh_verify` validation path), the export flag security matrix, and the GSS bypass catalog documenting code paths where Kerberos enforcement can be circumvented.
 
 ### Linux kernel NFS source analysis
 
@@ -255,8 +255,8 @@ For researchers who want to trace nfswolf's findings back to their original sour
 | Export escape construction | Stony Brook FSL technical report, HVS Consulting wiki Section 5.1 | F-2.1, F-2.4, F-2.5 |
 | Kernel enforcement gaps | [Kernel Source Map](../reference/kernel.md), summarizing the local kernel breakdown (Sections 2.5, 6.1, 6.3, 6.4) | F-1.1, F-2.1, F-7.1 through F-7.7 |
 | Client-side privilege escalation | HVS Consulting wiki Sections 5.2.1-5.2.3, Pentestmonkey | F-4.1 through F-4.4 |
-| Wire protocol exposure | RFC 1813 Section 8, RFC 9289 | F-3.1 through F-3.8 |
-| NFSv4 security negotiation | RFC 7530 Section 2.6 (SECINFO) | F-1.7, F-5.7 |
+| Wire protocol exposure | RFC 1813 Section 8, RFC 9289 | F-3.1 through F-3.9 |
+| NFSv4 security negotiation | RFC 7530 Section 3.3 (SECINFO) | F-1.7, F-3.6 |
 
 ## Further reading
 

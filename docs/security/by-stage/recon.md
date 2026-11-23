@@ -21,7 +21,7 @@ NFS reconnaissance is uniquely productive because the protocol's sideband servic
 | [F-5.9](../info-disclosure/F-5.9-read-if-exec-content-disclosure.md) | Execute-Only File Content Disclosure | Low | `analyze` | Files with mode 0111 (execute-only) are readable via the READ_IF_EXEC fallback |
 | [F-5.10](../info-disclosure/F-5.10-solaris-time-delta-fingerprint.md) | Non-Linux NFS Server Detected (time_delta) | Info | `analyze` | FSINFO time_delta of {0, 1000} ns fingerprints non-Linux NFS servers |
 | [F-5.5](../info-disclosure/F-5.5-nfsv4-pseudo-fs-leakage.md) | NFSv4 Pseudo-Filesystem Structure Leakage | Low | `scan` | Export directory structure visible via PUTROOTFH + READDIR without MOUNT |
-| [F-5.3](../info-disclosure/F-5.3-nis-credential-extraction.md) | NIS Domain Detection | High | `scan`, `analyze` | NIS programs (100004/100007) in portmapper indicate credential stores |
+| [F-5.3](../info-disclosure/F-5.3-nis-credential-extraction.md) | NIS Credential Extraction | High | `scan`, `analyze` | NIS programs (100004/100007) in portmapper indicate credential stores |
 | [F-5.6](../info-disclosure/F-5.6-metadata-on-access-denial.md) | Metadata Disclosed on Access Denial | Low | `analyze` | uid, gid, mode, and size leaked in post_op_attr on NFS3ERR_ACCES/PERM responses |
 | [F-1.8](../identity/F-1.8-auth-tooweak-kerberos-enforced.md) | AUTH_TOOWEAK Oracle | Info | `analyze` | Definitively reveals whether an export requires Kerberos |
 | [F-3.9](../network/F-3.9-auth-short-session-credentials.md) | AUTH_SHORT Advertised | Low | `analyze` | AUTH_SHORT (flavor 2) in the MOUNT or SECINFO flavor list points to a server that issues replayable session tokens |
@@ -43,7 +43,7 @@ NFS reconnaissance spans four protocol layers, each contributing different intel
 
 **Portmapper (port 111).** The entry point. PMAPPROC_DUMP returns every registered RPC program with its version, transport protocol, and listening port. This single call reveals whether the server runs NFS (100003), mountd (100005), rquotad (100011), NFS_ACL (100227), NIS (100004/100007), and any other RPC services. The 1251-entry IANA registry maps program numbers to named services. UDP availability on port 111 also enables amplification measurement (F-3.2): a 68-byte request produces up to 1930 bytes of response.
 
-**MOUNT daemon.** Two procedures provide the bulk of the export intelligence. EXPORT returns every exported path with its access control list (IP addresses, hostnames, netgroups, wildcards). DUMP returns the list of currently mounted clients with their IPs, export paths, and mount timestamps. Together they reveal what is shared, who is allowed, and who is actively connected. Neither procedure requires authentication.
+**MOUNT daemon.** Two procedures provide the bulk of the export intelligence. EXPORT returns every exported path with its access control list (IP addresses, hostnames, netgroups, wildcards). DUMP returns the list of currently mounted clients with their hostnames or IPs and export paths. Together they reveal what is shared, who is allowed, and who is actively connected. Neither procedure requires authentication.
 
 **NFSv4 pseudo-filesystem.** For servers running NFSv4, the pseudo-FS exposes the structure of all exports from a single PUTROOTFH + READDIR sequence. This reveals export names even when the MOUNT daemon is firewalled or absent. The pseudo-root may disclose exports that are IP-restricted at the MOUNT level, because NFSv4 does not use MOUNT for namespace resolution.
 

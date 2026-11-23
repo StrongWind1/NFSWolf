@@ -58,20 +58,18 @@ When both `krb5` and `sys` appear in the `sec=` list, the server accepts either 
 
 `all_squash` maps every UID to the anonymous identity. When `anonuid=0`, the anonymous identity IS root. Every client, regardless of claimed UID, operates as root on the export. This is worse than `no_root_squash` because there is no way for any client to operate as a non-root user.
 
-## xprtsec=tls (default configuration)
+## TLS without xprtsec on the export
 
-NFS over TLS (RFC 9289) encrypts the transport layer. The kernel default for `ex_xprtsec_modes` is `NFSEXP_XPRTSEC_ALL` (`export.c:647`), which sets all three bits: `NFSEXP_XPRTSEC_NONE | NFSEXP_XPRTSEC_TLS | NFSEXP_XPRTSEC_MTLS`. Because `NFSEXP_XPRTSEC_NONE` is enabled by default, adding `xprtsec=tls` to an export does not remove plaintext acceptance -- the `check_xprtsec_policy()` function accepts the connection if ANY enabled mode matches. The attacker connects without TLS and the encryption provides no protection.
+NFS over TLS (RFC 9289) encrypts the transport layer. The kernel default for `ex_xprtsec_modes` is `NFSEXP_XPRTSEC_ALL` (`fs/nfsd/export.c`), which sets all three bits: `NFSEXP_XPRTSEC_NONE | NFSEXP_XPRTSEC_TLS | NFSEXP_XPRTSEC_MTLS`. The `check_xprtsec_policy()` function accepts the connection if ANY enabled mode matches, so an export with no `xprtsec=` option accepts plaintext even when every legitimate client mounts with `xprtsec=tls`. The attacker connects without TLS and the encryption provides no protection.
 
 ```bash title="/etc/exports — WRONG (plaintext still accepted)"
-/srv/nfs/data  *(rw,sync,xprtsec=tls)
+/srv/nfs/data  *(rw,sync)
 ```
 
-There is no `no_xprtsec=none` export option in the Linux kernel. To actually enforce TLS, set `tls-required = 1` in `/etc/nfs.conf`, which rejects plaintext connections at the server level:
+An `xprtsec=` option replaces the default: `xprtsec_parse()` clears `ex_xprtsec_modes` and sets only the listed modes. Listing `tls` and/or `mtls` without `none` makes the server refuse plaintext requests to the export:
 
-```ini title="/etc/nfs.conf — correct (plaintext rejected)"
-[nfsd]
-tls = 1
-tls-required = 1
+```bash title="/etc/exports — correct (plaintext rejected)"
+/srv/nfs/data  *(rw,sync,xprtsec=tls)
 ```
 
 !!! note "TLS does not authenticate"
@@ -116,7 +114,7 @@ A separate filesystem per export is the reliable fix. `subtree_check` is the fal
 | IP-based ACLs | Attacker on the allowed subnet bypasses this. UDP is spoofable. |
 | `sec=krb5:sys` | Attacker chooses AUTH_SYS and bypasses krb5 entirely. |
 | `all_squash,anonuid=0` | Maps everyone to root. Worse than `no_root_squash`. |
-| `xprtsec=tls` (default) | Default allows plaintext alongside TLS. Requires `tls-required = 1` in nfs.conf. |
+| TLS without `xprtsec=` on the export | Default allows plaintext alongside TLS. Set `xprtsec=tls` or `xprtsec=mtls` on the export. |
 | Client-side `nosuid,nodev` | Server cannot control client mount options. Attacker omits them. |
 | Hostname spoofing | knfsd uses TCP source IP, not `machinename`, for ACL decisions. |
 | Blocking port 111 only | NFSv4 needs only port 2049. No MOUNT protocol required. |

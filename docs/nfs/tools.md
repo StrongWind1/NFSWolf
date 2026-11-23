@@ -114,7 +114,7 @@ Nmap includes several NFS-specific NSE scripts that provide basic reconnaissance
 | `rpc-grind` | Brute-forces RPC program numbers | Noisy, slow |
 
 !!! tip "When to use nmap vs. nfswolf"
-    Nmap scripts are useful for initial port discovery during a broad network scan. Once NFS services are identified, nfswolf's `scan` subcommand provides deeper enumeration: portmapper amplification measurement, NIS detection, NFSv4 pseudo-FS mapping, version probing with PROG_MISMATCH extraction, and RDMA detection -- none of which the NSE scripts cover.
+    Nmap scripts are useful for initial port discovery during a broad network scan. Once NFS services are identified, nfswolf's `scan` subcommand provides deeper enumeration (NFSv4 pseudo-FS mapping with per-entry SECINFO, version probing with PROG_MISMATCH extraction, and RDMA detection), and `analyze` adds a portmapper amplification estimate and NIS detection -- none of which the NSE scripts cover.
 
 ## Capability comparison
 
@@ -148,8 +148,8 @@ No single tool before nfswolf covered the complete NFS attack path in one binary
 
 | Attack Phase | Best Prior Tool | What Was Missing |
 |-------------|-----------------|------------------|
-| Reconnaissance | nmap + RPCScan | Unified scan with portmap amplification, NIS detection, version probing (v2/v3/v4 with PROG_MISMATCH extraction), RDMA detection, TLS/STRIPTLS detection |
-| Analysis | nfs_analyze | Portmap amplification measurement, AUTH_TLS detection, AUTH_NONE metadata leak, AUTH_SHORT replay detection, AUTH_TOOWEAK oracle, PATHCONF analysis, full 62-finding catalog with RFC citations |
+| Reconnaissance | nmap + RPCScan | Unified scan with version probing (v2/v3/v4 with PROG_MISMATCH extraction), NFSv4 pseudo-FS and SECINFO mapping, RDMA detection |
+| Analysis | nfs_analyze | Portmap amplification estimate, NIS detection, AUTH_TLS detection, AUTH_NONE metadata leak, AUTH_SHORT replay detection, AUTH_TOOWEAK oracle, PATHCONF analysis, full 62-finding catalog with RFC citations |
 | Export Escape | nfs_analyze (handle construction) + nfscli (LOOKUP `..`) | Single `escape` subcommand covering 17 of the 18 filesystem types tested, only tmpfs resisting (vs. 4 in nfs_analyze), NFSv4 escape path when MOUNT is firewalled, multi-source seed gathering (MOUNT v3, MOUNT v1, NFSv4 LOOKUP, upward traversal), scoring/annotation, `--fast` mode for integration with scan |
 | Interactive Shell | nfscli | Auxiliary GID injection, handle construction escape from within the shell (`escape-root` command), NFSv4 support, sibling export discovery via LOOKUPP, credential escalation caching, tab completion, recursive get/put with progress bars, secrets scan, SUID scan, world-writable scan |
 | FUSE Mount | fuse_nfs | Auto-UID + escape handle + SOCKS proxy + stealth unmount + NFSv2/v3/v4 in one binary, auto-version detection |
@@ -158,7 +158,7 @@ No single tool before nfswolf covered the complete NFS attack path in one binary
 
 Capabilities unique to nfswolf that no prior tool implemented:
 
-- **18-filesystem escape coverage**: export escape across ext2/3/4, XFS, BTRFS, ZFS, f2fs, JFS, NILFS2, ReiserFS, VFAT, NTFS3, UDF, bcachefs, SquashFS, EROFS, and ISO9660. Prior tools covered at most 4 filesystem types (ext4, XFS, BTRFS, ZFS).
+- **17-filesystem escape coverage**: export escape across ext2/3/4, XFS, BTRFS, ZFS, f2fs, JFS, NILFS2, ReiserFS, VFAT, NTFS3, UDF, bcachefs, SquashFS, EROFS, and ISO9660. Prior tools covered at most 4 filesystem types (ext4, XFS, BTRFS, ZFS).
 - **Evidence-driven credential ladder**: automatic UID/GID escalation based on file ownership, mode bits and the owners seen in directory listings, with every rung claiming up to 16 supplementary groups and mode-bit pruning to skip unnecessary attempts. Prior tools either used fixed UID lists or required manual specification.
 - **Multi-version escape probing**: the escape pipeline gathers seeds from MOUNT v3, MOUNT v1, and NFSv4 LOOKUP, then probes constructed handles across all three NFS versions. This covers scenarios where one version is firewalled or returns different results.
 - **Offline handle decoder**: the `decode` subcommand dissects NFS file handles without any network access, printing every field (header, fsid, fileid) with OS/filesystem fingerprinting and security assessment. No prior tool offered offline handle analysis.
@@ -218,7 +218,7 @@ timeline
         niffler (Rust) : Secret scanning, rule engine, web UI
         EvilNFSClient (Go) : Single binary TUI, SUID helpers
         NFSwalker (Python) : v4/v4.1, ACLs, SOCKS proxy
-        nfswolf (Rust) : Unified toolkit, 62 findings, 18 FS escape
+        nfswolf (Rust) : Unified toolkit, 62 findings, 17 FS escape
 ```
 
 The early era (1990s-2000s) produced only one significant NFS security tool -- nfsshell. For nearly twenty years, it was the only option for interactive NFS security testing. The mid era (2010-2018) saw Python-based tools emerge, driven by the ease of prototyping network clients in Python. Both NfSpy and RPCScan made meaningful contributions but were abandoned before reaching maturity. The modern era (2024-2026) saw six new tools appear in roughly two years, driven by the HVS Consulting research and mature NFS client libraries becoming available in multiple languages. Three of the six (nfswolf, niffler, EvilNFSClient) ship as standalone executables.
@@ -258,7 +258,7 @@ For practitioners deciding which tool to use for a specific task:
 
 | If you need to... | Use | Why |
 |-------------------|-----|-----|
-| Scan a network range for NFS services | nfswolf `scan` | Deepest enumeration (portmap amplification, NIS, RDMA, version probing, v4 pseudo-FS) |
+| Scan a network range for NFS services | nfswolf `scan` | Deepest enumeration (version probing, v4 pseudo-FS and SECINFO, RDMA) |
 | Audit a single server for misconfigurations | nfswolf `analyze` or nfs_analyze | nfswolf has broader finding coverage (62 vs. ~15); nfs_analyze is lighter-weight for quick checks |
 | Break out of an NFS export | nfswolf `escape` | Covers 17 of the 18 filesystem types tested (only tmpfs resists) vs. 4 in nfs_analyze; multi-version probing; NFSv4 escape path |
 | Get an interactive shell on an NFS share | nfswolf `shell` or nfscli | nfswolf has NFSv4, credential caching, built-in escape; nfscli has IPv4 source spoofing |

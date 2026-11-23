@@ -14,11 +14,11 @@ Every finding in this category exploits the same root cause: the NFS server cann
 | [F-1.1](F-1.1-uid-gid-spoofing.md) | UID/GID Spoofing | High | RFC 5531 sec. 14, RFC 1057 sec. 9.2 | `analyze` (AUTH_SYS-only export), `uid-spray`, `shell uid/impersonate` |
 | [F-1.2](F-1.2-root-squash-bypass.md) | Root Squash Bypass via Non-Root UID | High | RFC 1813 sec. 4.4, RFC 2623 sec. 2.5 | `analyze --allow-write` (squash probe) |
 | [F-1.3](F-1.3-auxiliary-group-injection.md) | Auxiliary Group Injection | **Critical** | RFC 1057 sec. 9.2 | `analyze` (shadow GID 42/15), `shell gid` |
-| [F-1.4](F-1.4-machine-name-spoofing.md) | Machine Name Spoofing / Log Poisoning | Low | RFC 1057 sec. 9.2, RFC 9289 sec. A.1 | `--hostname` global flag |
+| [F-1.4](F-1.4-machine-name-spoofing.md) | Machine Name Spoofing / Log Poisoning | Low | RFC 1057 sec. 9.2, RFC 9289 Appendix A | `--hostname` global flag |
 | [F-1.5](F-1.5-credential-replay.md) | Credential Replay from Wire | High | RFC 1094 sec. 3.4, RFC 5531 sec. 9 | Passive (precondition: F-3.1) |
 | [F-1.6](F-1.6-nfsv2-downgrade.md) | NFSv2 Downgrade (Auth Bypass) | High | RFC 2623 sec. 2.7 | `scan` (portmapper version matrix), `analyze` (v2 registered, MOUNT v1 handle leak) |
 | [F-1.7](F-1.7-rpcsec-gss-flavor-downgrade.md) | RPCSEC_GSS Flavor Downgrade | High | RFC 2203 sec. 5.2.1, RFC 7530 sec. 19 | `analyze` (mixed auth flavor detection) |
-| [F-1.8](F-1.8-auth-tooweak-kerberos-enforced.md) | AUTH_TOOWEAK Oracle | Info | RFC 5531 sec. 7.4, RFC 2623 sec. 2.3.2 | `analyze` (NFSv3 GETATTR rejected with AUTH_TOOWEAK) |
+| [F-1.8](F-1.8-auth-tooweak-kerberos-enforced.md) | AUTH_TOOWEAK Oracle | Info | RFC 5531 sec. 9, RFC 2623 sec. 2.3.2 | `analyze` (NFSv3 GETATTR rejected with AUTH_TOOWEAK) |
 
 ## Findings
 
@@ -33,15 +33,15 @@ nfswolf exploits this by spraying UIDs 0-65535, targeting file-owner UIDs observ
 
 ### F-1.2: Root Squash Bypass via Non-Root UID
 
-Root squash maps UID 0 to `nobody` on the server. It does not protect against non-root UIDs. An attacker who claims the UID of a file's owner gets full owner-permission access, because the server's permission algorithm "should allow the owner of a file to access it regardless of the permission setting" (RFC 1813 sec. 4.4). nfswolf's credential ladder targets the file owner's UID first, making root squash irrelevant for most files.
+Root squash maps UID 0 to `nobody` on the server. It does not protect against non-root UIDs. An attacker who claims the UID of a file's owner gets full owner-permission access, because the server's permission algorithm "should allow the owner of a file to access it regardless of the permission setting" (RFC 1813 sec. 4.4). nfswolf's credential ladder tries the file owner's UID as soon as the caller's own identity is refused, making root squash irrelevant for most files.
 
 ### F-1.3: Auxiliary Group Injection
 
-The `gids<16>` array in AUTH_SYS is entirely client-asserted. An attacker can inject any GID, including privileged groups like `shadow` (GID 42 on Debian/Ubuntu, GID 15 on SUSE), to pass group permission checks. nfswolf tests specific high-value GIDs first, then falls back to GID spraying when targeted injection fails.
+The `gids<16>` array in AUTH_SYS is entirely client-asserted. An attacker can inject any GID, including privileged groups like `shadow` (GID 42 on Debian/Ubuntu, GID 15 on SUSE), to pass group permission checks. nfswolf's credential ladder claims the file's group, the operator's groups and the groups seen owning files on every rung, and `analyze` tests the shadow GIDs (42, 15) by default; GID spraying is an explicit `uid-spray --gid-start/--gid-end` run, never automatic.
 
 ### F-1.4: Machine Name Spoofing / Log Poisoning
 
-The `machinename<255>` field in AUTH_SYS is "an unprotected domain name" (RFC 9289 sec. A.1). It is logged but not used for authorization on Linux knfsd; export ACLs match on source IP via reverse DNS, not on this field. Spoofing it poisons server logs with false attribution but does not bypass host-based ACLs on its own.
+The `machinename<255>` field in AUTH_SYS is "an unprotected domain name" (RFC 9289 Appendix A). It is logged but not used for authorization on Linux knfsd; export ACLs match on source IP via reverse DNS, not on this field. Spoofing it poisons server logs with false attribution but does not bypass host-based ACLs on its own.
 
 ### F-1.5: Credential Replay from Wire
 
@@ -60,7 +60,7 @@ When an export advertises multiple security flavors (e.g., `sec=krb5:sys`), the 
 
 ### F-1.8: AUTH_TOOWEAK Oracle (Kerberos Enforcement Detection)
 
-When no configured security flavor matches the request, the server returns AUTH_TOOWEAK (RFC 5531 sec. 7.4). This is a definitive oracle: it confirms the export exists and requires stronger authentication. Critically, the MOUNT protocol still succeeds with AUTH_SYS and leaks the root file handle -- only subsequent NFS operations fail. The handle is a permanent bearer token (F-2.7) usable if the attacker later obtains valid Kerberos credentials.
+When no configured security flavor matches the request, the server returns AUTH_TOOWEAK (RFC 5531 sec. 9). This is a definitive oracle: it confirms the export exists and requires stronger authentication. Critically, the MOUNT protocol still succeeds with AUTH_SYS and leaks the root file handle -- only subsequent NFS operations fail. The handle is a permanent bearer token (F-2.7) usable if the attacker later obtains valid Kerberos credentials.
 
 ## AUTH_SYS wire format
 
@@ -95,7 +95,7 @@ The typical identity attack proceeds through these stages:
 
 1. **Reconnaissance** -- `scan` enumerates exports, auth flavors, and NFS versions. If the export accepts AUTH_SYS, proceed directly to step 3. If it requires krb5, check for mixed flavors (F-1.7) or v2 availability (F-1.6).
 2. **Downgrade** -- If only krb5 is advertised, attempt NFSv2 downgrade or mixed-flavor exploitation. AUTH_TOOWEAK (F-1.8) confirms kerberos enforcement and leaks the handle for later use.
-3. **Credential forging** -- `shell uid <N>` or `uid-spray` forges AUTH_SYS credentials. The credential ladder targets the file owner first (F-1.2), then group injection (F-1.3), then root if no_root_squash is set (see F-4.1), then the most common owners seen in directory listings, then common service accounts. Every rung claims the file's group and the operator's groups as supplementary GIDs.
+3. **Credential forging** -- `shell uid <N>` or `uid-spray` forges AUTH_SYS credentials. The credential ladder first retries the caller's own UID with the file's group and the observed groups added (F-1.3), then the file owner (F-1.2), the caller with the file's group, root if no_root_squash is set (see F-4.1), the most common owners seen in directory listings, then common service accounts. Every rung claims the file's group and the operator's groups as supplementary GIDs.
 4. **Persistence** -- File handles obtained with any credential work with any other credential (F-2.7). Once access is established, handles persist across UID switches and server reboots.
 
 ## Mitigations

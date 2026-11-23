@@ -62,7 +62,7 @@ The table below covers every significant difference between NFSv3 and NFSv4 from
     - **SECINFO** -- in-band security negotiation per directory path. Probe which paths require Kerberos and which accept AUTH_SYS, without being denied.
     - **Pseudo-filesystem** -- one READDIR chain maps every exported path. No separate EXPORT call needed.
     - **LOOKUPP** -- protocol-guaranteed parent traversal enables export escape (F-2.11) and cross-export lateral movement (F-2.12).
-    - **Full stateful operations** -- nfswolf implements the complete SETCLIENTID lifecycle, OPEN/CLOSE with stateid tracking, LOCK/LOCKU, and crash recovery. Write attacks, file creation, and lock-based DoS all work natively over v4.
+    - **Full stateful operations** -- nfswolf implements the complete SETCLIENTID lifecycle, OPEN/CLOSE with stateid tracking, LOCK/LOCKU, and crash recovery. Write attacks and file creation work natively over v4.
 
 === "What helps the defender"
 
@@ -124,7 +124,7 @@ nfswolf implements the full NFSv4.0 protocol stack in the `nfs-v4` crate. The im
 - SETCLIENTID lifecycle, OPEN/CLOSE/LOCK state, crash recovery
 - Domain types (`Nfs4FileInfo`, `Nfs4DirEntry`, `Nfs4FileType`)
 - 40 public client methods in `Nfs4Client`
-- `V4Ops` implementing `ShellOps` for the unified 47-command shell
+- `V4Ops` implementing `ShellOps` for the unified 46-command shell
 - NFSv4 seeds and candidate probing in the `escape` pipeline, and `AnalyzerV4EscapeProbe` running `find_escape_root()` in the analyzer's v4 fallback, for v4-only servers
 - Auto-version detection probing v3, v2, then v4
 
@@ -132,14 +132,14 @@ nfswolf implements the full NFSv4.0 protocol stack in the `nfs-v4` crate. The im
 
 | Client | Transport | Use case |
 |--------|-----------|----------|
-| `Nfs4Client` (pool-backed) | `PooledTransport` with circuit breaker, stealth, credential management | Shell, FUSE mount, `escape` candidate probing and post-escape reads |
-| `Nfs4DirectClient` (direct TCP) | Single TCP connection, no pool | Analyzer (every v4 check, including its escape probe), `escape` seed gathering and LOOKUPP traversal, scanner pseudo-root READDIR, shell version detection |
+| `Nfs4Client` (pool-backed) | `PooledTransport` with circuit breaker, stealth, credential management | Shell, FUSE mount, `escape` LOOKUP and pseudo-FS seed gathering, candidate probing and post-escape reads |
+| `Nfs4DirectClient` (direct TCP) | Single TCP connection, no pool | Analyzer (every v4 check, including its escape probe), `escape` PUTROOTFH seed and upward LOOKUPP traversal, scanner pseudo-root READDIR, shell and mount version detection |
 
 The scanner's v4 detection uses neither: `probe_nfs_versions_tcp()` sends NULL v2, NULL v3 and `COMPOUND([PUTROOTFH])` over one raw RPC connection.
 
 ### Auto-version detection
 
-When `--nfs-version` is omitted, `resolve_version` probes in order: v3 (portmapper GETPORT + NULL verification), v2 (portmapper GETPORT + NULL verification), v4 (direct COMPOUND to port 2049). The first version that responds successfully is selected. This means v4-only servers (no portmapper, no MOUNT) are detected automatically and the full 47-command shell works without manual configuration.
+When `--nfs-version` is omitted, `resolve_version` probes in order: v3 (portmapper GETPORT + NULL verification), v2 (portmapper GETPORT + NULL verification), v4 (direct COMPOUND to port 2049). The first version that responds successfully is selected. This means v4-only servers (no portmapper, no MOUNT) are detected automatically and the full 46-command shell works without manual configuration.
 
 ## In this section
 

@@ -88,11 +88,11 @@ flowchart TD
     P5 --> P6
 
     P1 --- N1["MOUNT v3, MOUNT v1, NFSv4 LOOKUP,\nMOUNT DUMP, pseudo-FS walk,\nWebNFS, PUTROOTFH, NFSPROC_ROOT,\nchild entries, upward traversal"]
-    P2 --- N2["Known root inodes per filesystem,\nBTRFS subvol sweep,\nZFS/EROFS/NILFS2/bcachefs/UDF/ISO9660/FAT\nspecialized constructors,\nbrute-force inode range"]
+    P2 --- N2["Known root inodes per filesystem,\nBTRFS subvol sweep,\nZFS/EROFS/NILFS2/bcachefs/UDF/ISO9660\nspecialized constructors,\nbrute-force inode range"]
     P3 --- N3["GETATTR for validity,\nLOOKUP '..' == self for tree-top,\ncredential escalation on ACCES"]
     P4 --- N4["Remove handles matching\nexport boundaries,\ncollapse duplicates by bytes"]
     P4b --- N5["List directory entries,\nmatch against /proc, /sys, /dev,\n/etc, /usr, /var, /boot, etc."]
-    P5 --- N6["Filesystem type bonus,\nrootfs bonus (200 pts),\naccess rank (rw > ro > squash)"]
+    P5 --- N6["Handle format score,\nversion bonus,\nrootfs bonus (200 pts)"]
     P6 --- N7["Console table or JSON,\nnext-step shell commands,\noptional /etc/shadow read"]
 ```
 
@@ -102,15 +102,15 @@ Seeds are file handles acquired from the target through every available protocol
 
 In full mode, Phase 1 uses five export discovery channels (MOUNT v3 EXPORT, MOUNT v1 EXPORT, NFSv4 pseudo-FS walk, MOUNT v3 DUMP, MOUNT v1 DUMP) to find every export on the server, then acquires handles from each via MOUNT v3, MOUNT v1, and NFSv4 LOOKUP. It collects child entries from READDIRPLUS (v3) and READDIR+LOOKUP (v2, v4) for additional filesystem coverage, queries protocol-specific sources (PUTROOTFH, PUTPUBFH/WebNFS, NFSPROC_ROOT v2), and finally walks upward from every boundary handle via four traversal chains (LOOKUP ".." on v3, LOOKUP ".." on v2, LOOKUPP on v4, LOOKUP ".." on v4). The traversal chains terminate when a handle resolves back to itself (the POSIX root property) or after 64 steps.
 
-In fast mode, Phase 1 tries only the operator-specified export across v3, v2, and v4 (first success wins), then runs a single upward traversal chain in the active version.
+In fast mode, Phase 1 tries only the operator-specified export through MOUNT v3, MOUNT v1, an MNT relayed through the portmapper's CALLIT, and NFSv4 LOOKUP (first success wins), then runs upward traversal in the active version only (both the LOOKUPP and the LOOKUP ".." chain on v4).
 
 ### Phase 2: Construct candidates
 
-Pure computation, no network calls. For each seed, the engine extracts the fsid and constructs handles with root inode numbers for every known filesystem type. The `FileHandleAnalyzer` generates INO32_GEN candidates (inodes 1-5 with generations 0-5), INO64_GEN candidates (for XFS/EROFS), BTRFS subvolume handles (subvol IDs 5 and 256 through 256+N), and filesystem-specific root constructors for ZFS, EROFS, NILFS2, bcachefs, UDF, ISO9660, and FAT. In full mode, a brute-force pass scans inodes 6 through `--max-root-scan` (default 200) with generation 0. Candidates are deduplicated by handle bytes before probing.
+Pure computation, no network calls. For each seed, the engine extracts the fsid and constructs handles with root inode numbers for every known filesystem type. The `FileHandleAnalyzer` generates the known root inodes from the static table (repeated with the seed's own generation when the seed carries one), INO64_GEN candidates (for XFS/EROFS), BTRFS subvolume handles (subvol IDs 5 and 256 through 255+N), and filesystem-specific root constructors for ZFS, EROFS, NILFS2, bcachefs, UDF, and ISO9660. In full mode, a brute-force pass adds inodes 1-5 with generations 0-5 and inodes 6 through `--max-root-scan` (default 200) with generation 0 (and with the seed's generation). Candidates are deduplicated by handle bytes before probing.
 
 ### Phase 3: Probe candidates
 
-Each candidate is tested against the server with GETATTR (checking that the inode exists and is a directory) followed by LOOKUP ".." (confirming that the parent is the handle itself, the filesystem root property). Probing runs across all available NFS versions in full mode, or only the version that succeeded in Phase 1 when using `--fast`. When GETATTR returns `NFS3ERR_ACCES` (permission denied due to `root_squash`), the handle is still valid -- the engine runs credential escalation through the evidence-driven ladder (file owner, matching GID, root, common service accounts, each claiming the operator's groups and the handle's group) and retries.
+Each candidate is tested against the server with GETATTR (checking that the inode exists and is a directory) followed by LOOKUP ".." (confirming that the parent is the handle itself, the filesystem root property). Probing runs across all available NFS versions in full mode, or only the version that succeeded in Phase 1 when using `--fast`. A GETATTR refused with `NFS3ERR_ACCES` (for example under `root_squash`) still marks the handle valid. When the NFSv3 LOOKUP ".." is refused, the engine runs credential escalation through the evidence-driven ladder (file owner, matching GID, root, common service accounts, each claiming the operator's groups and the handle's group) and retries.
 
 ### Phase 4: Dedup and filter
 
@@ -118,7 +118,7 @@ Handles that match the export's own boundary handle are removed (they are the ex
 
 ### Phase 5: Score and annotate
 
-Each tree-top receives a composite score: filesystem-type recognition bonus + rootfs bonus (200 points for OS-escape handles) + access rank (no_root_squash rw is highest, all_squash ro is lowest). Results are sorted by score. When `--all-handles` is off (the default), handles are further collapsed to one per filesystem (by fsid + inode), keeping the highest-scoring handle from each.
+Each tree-top receives a composite score: handle-format score (fsid type and fileid type) + version bonus (v3 +10, v2 +5, v4 +5) + rootfs bonus (200 points for OS-escape handles). Results are sorted by score. When `--all-handles` is off (the default), handles are further collapsed to one per filesystem (by fsid + inode), keeping the handle with the best access rank (no_root_squash rw is highest, all_squash is lowest), then the highest score.
 
 ### Phase 6: Report
 
@@ -144,7 +144,7 @@ When `--read-shadow` is set, the engine attempts to read `/etc/shadow` from the 
 |--------|--------------------|--------------------|
 | Export discovery | All 5 channels | Operator-specified only |
 | Handle sources | MOUNT v3/v1, NFSv4, DUMP, pseudo-FS, WebNFS, PUTROOTFH, NFSPROC_ROOT, children | Single version: v3 or v2 or v4 |
-| Traversal chains | 4 per seed (v3/v2/v4 LOOKUPP/v4 LOOKUP) | 1 in active version |
+| Traversal chains | 4 per seed (v3/v2/v4 LOOKUPP/v4 LOOKUP) | Active version only (1 chain, 2 on v4) |
 | Brute-force scan | Inodes 1-200 | Skipped |
 | Protocol versions probed | v3 + v2 + v4 | Active version only |
 | Typical RPCs | 200-2000+ | 10-80 |

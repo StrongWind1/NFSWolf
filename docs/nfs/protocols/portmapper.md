@@ -111,7 +111,7 @@ This tells the attacker:
 - **Which sideband services exist**: NFS_ACL for POSIX ACL enumeration, RQUOTA for UID oracle attacks
 - **The presence and version of NLM/NSM**: lockd and statd are historically vulnerable
 
-nfswolf's scanner calls DUMP as the first phase of its 3-phase pipeline. The `onc-rpcbind` crate resolves program numbers against a built-in table of 1,251 IANA-registered RPC programs, so every entry in the DUMP output gets a human-readable name.
+nfswolf's scanner calls DUMP at the start of service discovery, the second phase of its 3-phase pipeline. The `onc-rpcbind` crate resolves program numbers against a built-in table of 1,251 IANA-registered RPC programs, so every entry in the DUMP output gets a human-readable name.
 
 ## GETPORT: targeted port resolution
 
@@ -231,7 +231,7 @@ The portmapper and rpcbind clients live in the `onc-rpcbind` workspace crate:
 - **`PortmapperClient`** -- portmapper v2: `null()`, `set()`, `unset()`, `getport()`, `dump()`, `callit()`
 - **`RpcbindClient`** -- rpcbind v3/v4: `set()`, `unset()`, `gettime()`, `getstat()`, `getaddr()`, `dump()`, `callit()`, `bcast()`, `getversaddr()`, `indirect()`, `getaddrlist()`, `uaddr2taddr()`, `taddr2uaddr()`
 
-Both clients are generic over raw I/O -- any stream implementing `onc-rpc-client`'s `AsyncRead` + `AsyncWrite`, such as a `TokioIo<TcpStream>` -- not over `RpcTransport`: each owns a bare `RpcClient` on that stream and sends AUTH_NONE, matching the portmapper's own convention. The scanner wraps these in `src/proto/portmap.rs` with NIS detection, amplification measurement, and program-number resolution against the 1,251-entry IANA registry.
+Both clients are generic over raw I/O -- any stream implementing `onc-rpc-client`'s `AsyncRead` + `AsyncWrite`, such as a `TokioIo<TcpStream>` -- not over `RpcTransport`: each owns a bare `RpcClient` on that stream and sends AUTH_NONE, matching the portmapper's own convention. nfswolf wraps them in `PortmapClient` (`src/proto/portmap.rs`), shared by the scanner and the analyzer, which adds NIS detection and an amplification estimate (DUMP entry count over TCP, not a UDP measurement); the scanner names each DUMP entry with `onc_rpcbind::program_name` from the 1,251-entry IANA registry.
 
 !!! info "Related findings"
     - [F-5.4: RPC Service Enumeration](../../security/info-disclosure/F-5.4-rpc-service-enumeration.md) -- DUMP leaks the full service map

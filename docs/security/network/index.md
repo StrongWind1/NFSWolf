@@ -14,7 +14,7 @@ NFS was designed for trusted local networks. The protocol has no built-in encryp
 | [F-3.6](F-3.6-mixed-secinfo-zones.md) | Mixed Security Zones via Per-Path SECINFO | Medium | RFC 7530 sec. 19 | `analyze` (NFSv4 SECINFO per-path probing) |
 | [F-3.7](F-3.7-auth-dh-obsolete.md) | AUTH_DH Advertised (Cryptographically Broken) | Medium | RFC 5531 sec. 14, RFC 2695 | `analyze` (flavor 3 in MOUNT/SECINFO) |
 | [F-3.8](F-3.8-rpc-with-tls.md) | RPC-with-TLS Supported (RFC 9289) | Info | RFC 9289 sec. 4.1, sec. 6.3 | `analyze` (AUTH_TLS NULL probe) |
-| [F-3.9](F-3.9-auth-short-session-credentials.md) | AUTH_SHORT Session Credentials | Low | RFC 5531 sec. 14, RFC 1057 sec. 9.3 | `analyze` (flavor 2 in MOUNT/SECINFO) |
+| [F-3.9](F-3.9-auth-short-session-credentials.md) | AUTH_SHORT Session Credentials | Low | RFC 5531 Appendix A, RFC 1057 sec. 9.2 | `analyze` (flavor 2 in MOUNT/SECINFO) |
 
 ## Findings
 

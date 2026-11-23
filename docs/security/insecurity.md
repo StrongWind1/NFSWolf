@@ -81,7 +81,7 @@ NFSv3's ACCESS procedure (RFC 1813 Section 3.3.4) returns a bitmask of what the 
 !!! warning "RFC 1813 Section 3.3.4"
     "The results of this procedure are necessarily advisory in nature. That is, a return status of NFS3_OK and the appropriate bit set in the bit mask does not imply that such access will be allowed to the file system object in the future, as access rights can be revoked by the server at any time."
 
-Any security tool that relies on ACCESS will produce false results. nfswolf always confirms by attempting the actual operation. ([F-1.1](identity/F-1.1-uid-gid-spoofing.md))
+Any security tool that relies on ACCESS will produce false results. nfswolf confirms access by attempting the actual operation; only `uid-spray` reports ACCESS results directly, as a fast oracle for which identities to try. ([F-1.1](identity/F-1.1-uid-gid-spoofing.md))
 
 ## 5. No Transport Encryption by Default
 
@@ -100,7 +100,7 @@ NFS does not operate in isolation. The portmapper, MOUNT daemon, rquotad, and NF
 |---------|--------------|---------|
 | Portmapper DUMP (port 111) | Every registered RPC program, version, protocol, and port. Reveals the full service topology including NIS, rquotad, and mountd. | [F-5.4](info-disclosure/F-5.4-rpc-service-enumeration.md) |
 | MOUNT EXPORT | Every export path with access control lists. Reveals the server's directory structure and which hosts are trusted. | [F-5.1](info-disclosure/F-5.1-export-list-enumeration.md) |
-| MOUNT DUMP | Every currently mounted client with their IP, export path, and mount time. Reveals active users and legitimate client IPs for export ACL bypass (F-3.3) and source-address selection. | [Info disclosure](info-disclosure/index.md) |
+| MOUNT DUMP | Every currently mounted client with its hostname or IP and export path. Reveals active users and legitimate client IPs for export ACL bypass (F-3.3) and source-address selection. | [Info disclosure](info-disclosure/index.md) |
 | rquotad (program 100011) | Per-UID disk usage without authentication. Confirms which UIDs are active on the server and leaks filesystem block size. | F-5.15 |
 | NFS_ACL (program 100227) | POSIX ACL entries that grant access to specific UIDs/GIDs invisible in mode bits. Reveals hidden access paths. | F-5.14 |
 | NFSv4 pseudo-FS | READDIR from the pseudo-root reveals the names and structure of all exports, including IP-restricted ones. | [F-5.5](info-disclosure/F-5.5-nfsv4-pseudo-fs-leakage.md) |

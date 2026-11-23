@@ -91,7 +91,7 @@ Output: mountres3 -- discriminated union:
             mountstat3    -- error code (PERM, NOENT, ACCES, etc.)
 ```
 
-The auth_flavors list is a security indicator. nfswolf's analyzer uses it to detect:
+The auth_flavors list is a security indicator. nfswolf's analyzer uses it, together with a GETATTR probe under AUTH_SYS (F-1.8) and one under AUTH_NONE (F-5.8), to detect:
 
 - **AUTH_SYS (1) only** -- the export has no cryptographic protection ([F-1.1](../../security/identity/F-1.1-uid-gid-spoofing.md))
 - **AUTH_SYS alongside RPCSEC_GSS** -- Kerberos is available but optional, enabling flavor downgrade ([F-1.7](../../security/identity/F-1.7-rpcsec-gss-flavor-downgrade.md))
@@ -252,7 +252,7 @@ The `nfs-mount` crate implements MOUNT v1 and v3 as standalone protocol clients,
 | `crates/nfs-mount/src/` | Wire types and `MountClient`, one client for MOUNT v1 and v3: NULL, MNT, UMNT, DUMP, UMNTALL, EXPORT |
 | `src/proto/mount.rs` | `NfsMountClient`: policy layer wrapping `nfs-mount`, with `dump_clients`, `dump_clients_v1`, `unmount_v1`, auth-flavor extraction |
 | `src/cli/escape.rs` | Escape pipeline Phase 1 gathers seed handles from MOUNT v3 MNT, MOUNT v1 MNT, and NFSv4 LOOKUP |
-| `src/engine/scanner.rs` | Scanner calls MOUNT EXPORT and DUMP during Phase 3 (data collection) |
+| `src/engine/scanner.rs` | Scanner calls MOUNT EXPORT, MNT and DUMP during Phase 3 (data collection) |
 | `src/engine/analyzer.rs` | Analyzer checks auth flavors returned by MNT for security findings |
 
 ```rust

@@ -127,7 +127,7 @@ nfswolf probes SECINFO in several contexts to assess the server's security postu
 
 ### Scanner SECINFO probing
 
-The scanner's v4 data collection phase issues SECINFO for each discovered export path. The response is included in the scan results and passed to the analyzer for security assessment.
+The scanner's v4 data collection phase issues SECINFO for each entry under the pseudo-root and includes the flavors in the scan results. The analyzer does not read scan results; it runs its own SECINFO probes.
 
 ```
 COMPOUND([PUTROOTFH, SECINFO("export_name")])
@@ -140,26 +140,16 @@ The analyzer examines SECINFO responses against several findings:
 
 | Finding | What the analyzer checks |
 |---------|------------------------|
-| F-1.1 (UID/GID spoofing) | AUTH_SYS (flavor 1) in SECINFO response |
+| F-3.4 (AUTH_SYS without Kerberos) | AUTH_SYS (flavor 1) in the SECINFO response with no RPCSEC_GSS |
 | F-1.7 (RPCSEC_GSS downgrade) | Both AUTH_SYS and RPCSEC_GSS present -- attacker can choose the weaker one |
-| F-1.8 (AUTH_TOOWEAK) | Export requires Kerberos, blocks AUTH_SYS |
-| F-5.5 (pseudo-FS leakage) | Export names visible via pseudo-FS even without access |
+| F-3.6 (mixed security zones) | SECINFO on subdirectories returns different flavors from the export root |
+| F-3.7 / F-3.9 (AUTH_DH / AUTH_SHORT) | AUTH_DH (3) or AUTH_SHORT (2) in the SECINFO response |
 
-### Shell SECINFO command
+F-1.8 (Kerberos enforced) does not come from SECINFO: the analyzer reports it when an NFSv3 GETATTR under AUTH_SYS is rejected with AUTH_TOOWEAK.
 
-The `secinfo` operation is available in the v4 shell for interactive probing:
+### Shell
 
-```
-nfs> secinfo /srv/nfs/public
-  AUTH_SYS (1) -- credential spoofing possible
-
-nfs> secinfo /srv/nfs/restricted
-  RPCSEC_GSS (6) -- Kerberos V5 (krb5i)
-```
-
-### Credential escalation decision
-
-When the shell encounters `NFS4ERR_WRONGSEC` or `NFS4ERR_PERM`, it consults the SECINFO response for the current path. If AUTH_SYS is accepted, the credential ladder is walked. If only RPCSEC_GSS is accepted, credential escalation is skipped for that path and the user is informed that Kerberos is enforced.
+The shell has no SECINFO command and does not consult SECINFO when it escalates. It walks the credential ladder on `NFS4ERR_ACCESS` and `NFS4ERR_PERM`; `NFS4ERR_WRONGSEC` says the flavor is wrong, which a different AUTH_SYS identity cannot fix, so the shell reports it instead.
 
 ## Downgrade attacks
 

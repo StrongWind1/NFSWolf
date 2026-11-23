@@ -209,7 +209,7 @@ Controls whether UID 0 (root) from the client is mapped to the anonymous user (t
 !!! danger "Critical: `no_root_squash` ([F-4.1](../../privesc/F-4.1-no-root-squash.md), [F-7.5](../../config/F-7.5-squash-misconfiguration.md))"
     `no_root_squash` trusts the client's root user as root on the server. An attacker with root on any allowed client (or anyone spoofing UID 0 with AUTH_SYS) gets full root access to every file on the export. Combined with `rw`, they can plant SUID root binaries, create device nodes, or overwrite `/etc/shadow`.
 
-    This is the single most dangerous export option. `nfswolf analyze` detects it with a squash probe (a file created as uid 0 and checked for root ownership) and reports F-4.1 at Critical severity. The `escape` subcommand exploits it to demonstrate full filesystem access.
+    This is the single most dangerous export option. `nfswolf analyze --allow-write` detects it with a squash probe (a file created as uid 0 and checked for root ownership) and reports F-4.1 at Critical severity; without `--allow-write` the probe does not run. The `escape` subcommand exploits it to demonstrate full filesystem access.
 
 ```bash title="/etc/exports — good vs. bad"
 # Bad: full root trust
@@ -321,7 +321,7 @@ Controls whether the server requires clients to connect from a privileged source
 Controls RPC-with-TLS (RFC 9289) transport security requirements. Available on Linux kernel 6.x+ with TLS-capable nfsd.
 
 !!! danger "Permissive default"
-    Adding `xprtsec=tls` does NOT disable plaintext. The kernel default `ex_xprtsec_modes` is `NFSEXP_XPRTSEC_ALL`, which sets the NONE, TLS, and MTLS bits simultaneously. To actually require TLS, you must ensure the `none` bit is cleared. Some kernel versions require specifying `xprtsec=tls` alone without the `none` mode. An attacker simply connects without TLS and all operations succeed. Verify enforcement with nfswolf's scanner, which probes both TLS and plaintext paths.
+    Without an `xprtsec=` option the export accepts plaintext. The kernel default `ex_xprtsec_modes` is `NFSEXP_XPRTSEC_ALL`, which sets the NONE, TLS, and MTLS bits simultaneously, and `check_xprtsec_policy()` accepts a request that matches any of them. An attacker simply connects without TLS and all operations succeed. To require TLS, list only `tls` and/or `mtls`: `xprtsec_parse()` clears the default mask and sets only the listed modes, so `xprtsec=tls` without `none` refuses plaintext. nfswolf does not verify enforcement: `analyze` only reports whether the server answers the AUTH_TLS probe (F-3.8), and `scan` does not probe TLS.
 
 ### NFSv4 pseudo-filesystem interaction
 
@@ -359,10 +359,10 @@ The target state with Kerberos:
 
     ```bash
     nfswolf scan <server-ip>
-    nfswolf analyze <server-ip>
+    nfswolf analyze --allow-write <server-ip>
     ```
 
-    The analyzer checks for every dangerous default and misconfiguration described on this page.
+    The analyzer checks the misconfigurations on this page that are visible from the network: wildcard and broad host ACLs (F-7.1), `insecure` (F-7.2), `nohide`/`crossmnt` (F-7.3), `no_subtree_check` escape (F-2.1), `sec=sys` and mixed flavors (F-1.1, F-1.7), and, with `--allow-write`, `no_root_squash` and `anonuid=0` (F-4.1, F-7.5). Options it cannot observe, such as `async`, `no_acl`, `insecure_locks` and `xprtsec`, need `exportfs -v` on the server.
 
 ## See also
 

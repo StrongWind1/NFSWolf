@@ -26,7 +26,7 @@ This stage bridges [initial access](access.md) and [privilege escalation](prives
 
 ### NFSv3/v2: handle construction
 
-The attacker fingerprints the file handle structure from the MOUNT-returned seed handle, identifies the filesystem type (ext4, XFS, BTRFS, etc.), and constructs a new handle pointing to the filesystem root inode. On ext4 this is inode 2; on BTRFS it is subvolume 5 with objectid 256; on ZFS it uses a different root encoding. The constructed handle is validated with GETATTR, then READDIRPLUS enumerates the real root directory.
+The attacker fingerprints the file handle structure from the MOUNT-returned seed handle, identifies the filesystem type (ext4, XFS, BTRFS, etc.), and constructs a new handle pointing to the filesystem root inode. On ext4 this is inode 2; on BTRFS it is subvolume 5 with objectid 256; on ZFS it uses a different root encoding. The constructed handle is validated with GETATTR and a LOOKUP of `..` that resolves back to itself, then READDIRPLUS enumerates the real root directory.
 
 ```text
 Export:     /srv/nfs/data       (seed handle from MOUNT)

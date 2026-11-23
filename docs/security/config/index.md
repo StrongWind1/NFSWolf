@@ -19,7 +19,7 @@ Server misconfiguration findings. These are not protocol vulnerabilities; the NF
 ### F-7.1: Wildcard/Broad Subnet Exports
 
 !!! warning "High -- no access control"
-    Exports with `*` or broad subnet ACLs (e.g., `/24` or larger) are accessible to any host on the network. Host-based access control, which is the primary authorization mechanism for NFS (RFC 2623 sec 2.6), is effectively disabled.
+    Exports with `*` or broad subnet ACLs (an IPv4 prefix shorter than `/16`, IPv6 shorter than `/48`) are accessible to any host on the network. Host-based access control, which is the primary authorization mechanism for NFS (RFC 2623 sec 2.6), is effectively disabled.
 
 The MOUNT protocol's EXPORT response includes the ACL for each export path. nfswolf parses this list and flags exports that use wildcards (`*`), broad CIDR ranges, or no restriction at all. Combined with AUTH_SYS credential forging (F-1.1), a wildcard export gives any network-reachable attacker full access to the exported filesystem.
 
@@ -29,7 +29,7 @@ Common patterns that trigger this finding:
 - `/data 10.0.0.0/8(rw)`: any host on the /8 has write access
 - `/home (rw)`: missing host specifier defaults to world-accessible on some implementations
 
-**Detection**: `nfswolf scan` and `nfswolf analyze` parse the MNTPROC_EXPORT ACL and flag wildcard or broad subnet entries.
+**Detection**: `nfswolf scan` lists each export's MNTPROC_EXPORT ACL; `nfswolf analyze` flags wildcard, empty, and broad subnet entries.
 
 ---
 

@@ -48,7 +48,7 @@ The mountpoint must already exist and be a directory.
 |------|-------------|
 | `--nfs-version VER` | NFS protocol version: `2`, `3`, or `4`. Auto-detected if omitted. |
 | `--allow-write` | Enable write operations (default: read-only mount) |
-| `--hide` | Immediately unmount from the server after capturing the handle (stealth). The local FUSE mount remains active. Has no effect with `--handle`. |
+| `--hide` | Immediately unmount from the server after capturing the handle (stealth). The local FUSE mount remains active. Rejected with `--handle`; no effect over NFSv4, which sends no MOUNT. |
 
 ## Features
 
@@ -69,7 +69,7 @@ nfswolf mount 10.0.0.5:/srv /mnt/nfs --nfs-version 2
 
 ### Auto-credential escalation
 
-Every FUSE callback that returns `EACCES` triggers the same credential escalation ladder the interactive shell uses. The resolved (uid, gid) pair is cached per inode, so subsequent accesses to the same file skip the search. This means `cat /mnt/nfs/etc/shadow` will automatically try root credentials if the initial UID cannot read the file.
+Every FUSE callback that returns `EACCES` or `EPERM` triggers the same credential escalation ladder the interactive shell uses. The resolved identity (UID, GID and supplementary groups) is cached per inode, so subsequent accesses to the same file skip the search. This means `cat /mnt/nfs/etc/shadow` will automatically try root credentials if the initial UID cannot read the file.
 
 ### Server-side symlink resolution
 

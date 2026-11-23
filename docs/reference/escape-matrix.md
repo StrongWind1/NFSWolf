@@ -152,7 +152,7 @@ typedef struct zfid_short {
 
 knfsd reports fileid_type 1 for these handles, so nfswolf writes fileid_type 1 followed by the 12-byte `zfid_short_t` with object 34 and generation 0.
 
-`zfs_zget()` has a gen=0 bypass specifically for the root object, making escape trivial once you know the layout.
+`zfs_vget()` has a gen=0 bypass specifically for the root object, making escape trivial once you know the layout.
 
 ### bcachefs (`fs/bcachefs/fs.c`)
 

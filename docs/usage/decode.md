@@ -14,18 +14,26 @@ The handle must be at least 4 bytes (8 hex characters) and have even length.
 
 ```bash
 # Decode a handle from a prior escape or scan
-nfswolf decode 01000702000002000000000000000000000000006ea718660ea71866
+nfswolf decode 01000702020000000000000048c2b5e1a9d34f6c8b2e9a1d0c7f3e5a02000000000000000200000000000000
 
 # Decode a short MOUNT v1 handle
 nfswolf decode 0100040001000200c7a34f12
 
 # Decode a BTRFS handle
-nfswolf decode 0100060600000000abcdef0123456789004d000100000000000000000001000000
+nfswolf decode 0100064dabcdef0123456789abcdef01234567890001000000000000050000000000000000000000
 ```
 
 ## Output sections
 
-The decoder prints four sections for every handle.
+For a Linux knfsd handle (byte 0 = 1, byte 1 = 0) the decoder prints the four sections below. A ZFS dataset exported by knfsd is recognised from its UUID (a 64-bit GUID with eight trailing zero bytes): the fsid section adds the dataset GUID and the fileid is decoded as a ZFS `zfid_short_t` (`zf_len`, `zf_object`, `zf_gen`).
+
+Three non-knfsd formats are recognised by their structure and get their own layout and assessment instead:
+
+| Format | Recognised by | Tag |
+|--------|---------------|-----|
+| AWS Storage Gateway S3 File Gateway | 16 bytes, byte 0 = `0x43` | `[FGW]` |
+| NetApp ONTAP (WAFL) | 44 bytes, bytes 0-3 zero, bytes 4-19 repeated at 20-35 | `[ONTAP]` |
+| Amazon EFS | 128 bytes, byte 0 not `0x01` (opaque) | `[EFS]` |
 
 ### Header (bytes 0-3)
 
@@ -81,7 +89,7 @@ The OS and filesystem fingerprint is derived from the handle structure by `FileH
 | Tag | Meaning |
 |-----|---------|
 | `[BEST]` | Full export context with real inode data -- ideal for escape construction |
-| `[GOOD]` | Export root or UUID-only with usable inode -- viable escape seed |
+| `[GOOD]` | Export root (full-context or UUID-only), or a short-format MOUNT v1 handle -- viable escape seed |
 | `[BTRFS]` | BTRFS handle reaching the volume root, not the host root |
 | `[CAUTION]` | UUID-only with real inode -- may resolve to pseudo-root on NFSv4 |
 | `[PSEUDO]` | Pseudo-FS synthetic handle (fsid_num) -- not a real filesystem, cannot escape |
@@ -92,8 +100,8 @@ All non-pseudo handles are noted as cross-protocol: a handle obtained via one NF
 ??? example "Example output"
 
     ```
-      Handle: 28 bytes
-      01000702000002000000000000000000000000006ea718660ea71866
+      Handle: 44 bytes
+      01000702020000000000000048c2b5e1a9d34f6c8b2e9a1d0c7f3e5a02000000000000000200000000000000
 
       Header
         byte 0  version      = 1 (Linux knfsd)
@@ -104,12 +112,12 @@ All non-pseudo handles are noted as cross-protocol: a handle obtained via one NF
       Filesystem ID (fsid)
         export_ino   = 2
         export_gen   = 0
-        uuid         = 000000000000000000006ea718660ea71866
+        uuid         = 48c2b5e1a9d34f6c8b2e9a1d0c7f3e5a
 
       File ID (fileid)
         inode        = 2
         generation   = 0
-        parent_inode = 0
+        parent_inode = 2
         parent_gen   = 0
 
       Fingerprint

@@ -56,7 +56,10 @@ NFSWolf is distributed as a single binary. The static musl build has no runtime 
     | `nfswolf-linux-arm64-full` | Linux ARM64 (glibc) | Dynamic, includes FUSE mount support |
     | `nfswolf-macos-arm64` | macOS Apple Silicon | No FUSE |
     | `nfswolf-macos-x86_64` | macOS Intel | No FUSE |
-    | `nfswolf-macos-universal` | macOS Universal | Fat binary (arm64 + x86_64) |
+    | `nfswolf-macos-universal` | macOS Universal | Fat binary (arm64 + x86_64), no FUSE |
+    | `nfswolf-windows-x86_64-msvc.exe` | Windows x86_64 (MSVC) | No FUSE |
+    | `nfswolf-windows-x86_64-gnu.exe` | Windows x86_64 (MinGW) | No FUSE |
+    | `nfswolf-windows-arm64-msvc.exe` | Windows ARM64 (MSVC) | No FUSE |
 
     !!! note "Static vs full builds"
         The musl builds are fully static and run on any Linux distribution without dependencies. The `-full` builds link against glibc and libfuse3, enabling the `nfswolf mount` subcommand. If you do not need FUSE mounting, use the static build.
@@ -176,7 +179,8 @@ nfswolf --help
                                   for analyze probes, 2000 for shell/mount NFS version detection. Calls
                                   on an established NFS session keep a fixed 30 s deadline
           --nfs-port <PORT>       Override the NFS port (skip portmapper GETPORT). Applies to every
-                                  subcommand that opens an NFS connection
+                                  subcommand that opens an NFS connection; scan adds it to the ports it
+                                  probes instead
           --mount-port <PORT>     Override the mount-daemon port (skip portmapper GETPORT). Applies to
                                   every MOUNT call in every subcommand
           --rpc-port <PORT>       Override the portmapper/rpcbind port (default 111). Applies to every

@@ -27,7 +27,7 @@ COMPOUND
 :   The single RPC procedure in NFSv4 that batches multiple sub-operations (PUTFH, LOOKUP, GETATTR, READ, etc.) into one network round trip. Replaces the per-operation RPC calls used in NFSv2 and NFSv3. See [COMPOUND operations](../nfs/protocols/nfsv4/compound.md).
 
 credential ladder
-:   nfswolf's strategy for escalating file access by trying different UIDs in sequence. The ladder is ordered by evidence: file owner first, then UIDs seen in directory listings, then common service accounts. See the `shell` subcommand's auto-escalation behavior.
+:   nfswolf's strategy for escalating file access by trying different AUTH_SYS identities in sequence. The ladder is ordered by evidence: the operator's own UID claiming more groups, the file owner, the operator's UID with the file's group, root, the owners seen most often in directory listings, then common service accounts. Every rung also claims the file's group, the operator's groups and the observed groups as supplementary GIDs (up to 16). See the `shell` subcommand's auto-escalation behavior.
 
 DAC
 :   Discretionary Access Control. The standard UNIX permission model based on owner/group/other mode bits. NFS uses DAC exclusively unless Labeled NFS (NFSv4.2) is deployed.

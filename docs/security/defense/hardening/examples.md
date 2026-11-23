@@ -164,7 +164,7 @@ Pick the profile that matches your environment, then use `nfswolf analyze` to ve
         - The `sec=krb5p:...:sys` ordering is a preference hint: the client chooses, and a malicious client always chooses `sys`
 
     ??? tip "Migration path to maximum security"
-        1. Audit which clients still use AUTH_SYS: check `nfswolf scan target` output for auth flavor negotiation results
+        1. Audit which clients still use AUTH_SYS: `nfswolf scan target` shows the flavors each export accepts, not the flavor each client uses, so check the clients' mount options
         2. Deploy Kerberos keytabs to remaining clients
         3. Remove `sys` from the `sec=` list on each export as clients are migrated
         4. Once all exports are `sec=krb5p` only, disable NFSv3 in `/etc/nfs.conf`

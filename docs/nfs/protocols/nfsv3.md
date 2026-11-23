@@ -171,7 +171,7 @@ A single READDIRPLUS on a directory with 100 files replaces 201 RPCs (1 READDIR 
 - **Size and timestamp analysis** -- file sizes reveal large databases and backups worth exfiltrating. Recent modification times indicate active files.
 
 !!! warning "Some servers restrict READDIRPLUS"
-    Certain NFS servers (notably some NetApp firmware versions) return `NFS3ERR_NOTSUPP` for READDIRPLUS. Fall back to READDIR + individual LOOKUPs when this happens. nfswolf handles this transparently.
+    Certain NFS servers (notably some NetApp firmware versions) return `NFS3ERR_NOTSUPP` for READDIRPLUS. A client then has to fall back to READDIR + individual LOOKUPs. nfswolf does not: the v3 shell and FUSE mount list directories with READDIRPLUS only.
 
 ---
 
@@ -205,7 +205,7 @@ On NFSv2, both cases return `NFSERR_STALE`, so brute-forcing is blind. On NFSv3,
 
 ### Error codes
 
-RFC 1813 Section 2.6 defines 22 error codes. The security-relevant ones:
+RFC 1813 Section 2.6 defines 28 error codes. The security-relevant ones:
 
 | Code | Name | Security relevance |
 |------|------|--------------------|
@@ -214,8 +214,8 @@ RFC 1813 Section 2.6 defines 22 error codes. The security-relevant ones:
 | 30 | `NFS3ERR_ROFS` | Read-only filesystem. The export is read-only at the filesystem level, not just via export options. |
 | 70 | `NFS3ERR_STALE` | Invalid handle content. Oracle signal: format is correct. |
 | 10001 | `NFS3ERR_BADHANDLE` | Invalid handle format. Oracle signal: wrong structure. |
-| 10006 | `NFS3ERR_SERVERFAULT` | Server error. Transient; trips the circuit breaker. |
-| 10008 | `NFS3ERR_JUKEBOX` | Retry later. Transient; trips the circuit breaker. |
+| 10006 | `NFS3ERR_SERVERFAULT` | Server error. Transient (`Nfs3Error::is_transient()`); like every NFS status it does not trip the circuit breaker. |
+| 10008 | `NFS3ERR_JUKEBOX` | Retry later. Transient (`Nfs3Error::is_transient()`); like every NFS status it does not trip the circuit breaker. |
 
 ---
 
@@ -253,7 +253,7 @@ nfswolf implements all 22 NFSv3 procedures via the in-tree `nfs-v3` crate, which
 
 ### Circuit breaker behavior
 
-Permission errors (`NFS3ERR_ACCES`, `NFS3ERR_PERM`) are expected during UID spraying and credential escalation. They do **not** trip the circuit breaker. Only transient errors (`NFS3ERR_IO`, `NFS3ERR_JUKEBOX`, `NFS3ERR_SERVERFAULT`) trip the breaker and poison the connection.
+Permission errors (`NFS3ERR_ACCES`, `NFS3ERR_PERM`) are expected during UID spraying and credential escalation. They do **not** trip the circuit breaker. No NFS status does: every `nfsstat3`, transient ones (`NFS3ERR_IO`, `NFS3ERR_JUKEBOX`, `NFS3ERR_SERVERFAULT`) included, arrives inside a successful RPC reply. Only transport failures (`RpcError::Io`: timeouts, connection resets) count against the breaker, and a reply that leaves the connection unusable poisons it.
 
 ### Related pages
 

@@ -77,7 +77,7 @@ All 22 NFSv3 procedures implemented:
 
 ### nfs-v4 (RFC 7530)
 
-All 37 NFSv4.0 operations implemented:
+All 37 NFSv4.0 operations (ops 3 to 39) implemented, plus the ILLEGAL sentinel (op 10044):
 
 - [x] ACCESS, CLOSE, COMMIT, CREATE, DELEGPURGE, DELEGRETURN
 - [x] GETATTR, GETFH, LINK, LOCK, LOCKT, LOCKU

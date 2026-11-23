@@ -129,7 +129,7 @@ The `bsize` field in the quota response leaks the filesystem's block size, which
 
 ## Security implications
 
-RQUOTA enables UID enumeration on any server running rquotad, even if the attacker cannot mount any export (e.g., IP-restricted exports). The attacker needs only network access to the rquotad port, which is often not firewalled because administrators focus on ports 111 and 2049. nfswolf's credential ladder (`src/engine/credential.rs`) prioritizes RQUOTA-confirmed UIDs over blind spraying, reducing RPC call count and detection risk.
+RQUOTA enables UID enumeration on any server running rquotad, even if the attacker cannot mount any export (e.g., IP-restricted exports). The attacker needs only network access to the rquotad port, which is often not firewalled because administrators focus on ports 111 and 2049. nfswolf's credential ladder (`src/engine/credential.rs`) does not read RQUOTA results; the UIDs and GIDs `analyze` reports for F-5.15 are for the operator to try with the shell's `uid`/`gid` commands, which beats blind spraying on RPC count and detection risk.
 
 RQUOTA is one of three UID discovery channels in nfswolf, each covering a different blind spot:
 

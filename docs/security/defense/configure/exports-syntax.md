@@ -199,7 +199,7 @@ The `<world>` entry is the giveaway -- it means the orphaned `(rw,sync)` was app
     - `/srv/nfs/pub` with `*` is accessible from any host
     - `/srv/shared` with `crossmnt` may expose filesystems mounted under `/srv/shared` that were not intended to be exported
 
-    Run `nfswolf scan` and `nfswolf analyze` against your server to identify these issues automatically.
+    Run `nfswolf scan` and `nfswolf analyze --allow-write` against your server to identify these issues automatically (`no_root_squash` is only probed with `--allow-write`).
 
 ## Managing exports with exportfs
 

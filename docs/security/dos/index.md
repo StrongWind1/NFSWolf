@@ -12,7 +12,7 @@ Denial-of-service findings targeting NFS server availability through lock manipu
 | Finding | Title | Severity | RFC Basis | Status | Write-up |
 |---------|-------|----------|-----------|--------|----------|
 | F-6.1 | NLM Lock Starvation | :material-information:{ .medium } Medium | RFC 1813, NLM v4 | Out of scope | [Detail](F-6.1-nlm-lock-attacks.md) |
-| F-6.2 | NFSv4 Grace Period Blocking | :material-information:{ .medium } Medium | RFC 7530 sec 8.6.3 | Out of scope | [Detail](F-6.2-grace-period-dos.md) |
+| F-6.2 | NFSv4 Grace Period Blocking | :material-information:{ .medium } Medium | RFC 7530 sec 9.6.2 | Out of scope | [Detail](F-6.2-grace-period-dos.md) |
 | F-6.3 | SETCLIENTID State Destruction | :material-information:{ .medium } Medium | RFC 7530 sec 16.33 | Out of scope | [Detail](F-6.3-setclientid-state-destruction.md) |
 
 ## Findings
@@ -33,7 +33,7 @@ The companion Network Status Monitor (NSM, program 100024) tracks client crash/r
 
 !!! info "Out of scope -- never implemented"
 
-After an NFSv4 server reboots, it enters a grace period (RFC 7530 sec 8.6.3) during which only lock reclaim operations are accepted; new opens and locks are rejected with `NFS4ERR_GRACE`. An attacker who detects a reboot (F-5.17) can flood the server with SETCLIENTID + OPEN_CONFIRM + LOCK requests during the grace window, extending the period during which legitimate clients cannot acquire new state.
+After an NFSv4 server reboots, it enters a grace period (RFC 7530 sec 9.6.2) during which only lock reclaim operations are accepted; new opens and locks are rejected with `NFS4ERR_GRACE`. An attacker who detects a reboot (F-5.17) can flood the server with SETCLIENTID + OPEN_CONFIRM + LOCK requests during the grace window, extending the period during which legitimate clients cannot acquire new state.
 
 The grace period is typically 90 seconds. During this window, all new file opens fail for all clients. The attacker does not need valid credentials; the SETCLIENTID exchange succeeds with any AUTH_SYS identity.
 

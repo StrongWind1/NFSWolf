@@ -208,11 +208,11 @@ How nfswolf's key findings map to the specific kernel code path that enables the
 | F-1.1 | UID/GID spoofing | `svcauth_unix_accept()` | svcauth_unix.c:917 | Copies wire uid/gid into kernel cred with zero verification |
 | F-1.2 | Root squash bypass | `nfsd_setuser()` | auth.c:46 | Only squashes uid 0. Non-root UIDs pass through unchanged. |
 | F-1.4 | Machinename ignored | `svcauth_unix_accept()` | svcauth_unix.c:931 | Machinename field is read and discarded. IP is the only identity. |
-| F-1.5 | DRC credential confusion | `nfsd_cache_lookup()` | nfscache.c:466 | Cache key has no credential field. XID collision replays wrong-UID response. |
+| F-1.5 | Credential replay | `svcauth_unix_accept()` | svcauth_unix.c:931 | Timestamp is read and discarded, so nothing stops a captured credential from being replayed in a new call. |
 | F-1.6 | NFSv2 downgrade | `nfsd_version[]` | nfssvc.c:97 | v2 compiled via `CONFIG_NFSD_V2`. No per-export version restriction. |
 | F-1.7 | GSS flavor downgrade | `check_security_flavor()` | export.c:1849 | Accepts any flavor in the `sec=` list. `sec=krb5:sys` allows AUTH_SYS. |
 | F-2.1 | Export escape | `nfsd_acceptable()` | nfsfh.c:36 | With `no_subtree_check`, returns 1 for any dentry on the filesystem. |
-| F-2.3 | Handle signing defense | `fh_verify_mac()` | nfsfh.c:178 | SipHash-2-4 MAC blocks handle forgery. Opt-in, root handles exempt. |
+| F-2.10 | SIGN_FH root exemption | `nfsd_set_fh_dentry()` | nfsfh.c:294 | `FILEID_ROOT` handles skip MAC verification, so a constructed export-root handle passes even with `sign_fh`. |
 | F-4.1 | no_root_squash | `nfsd_setuser()` | auth.c:65 | No squash branch: uid 0 gets `CAP_DAC_OVERRIDE` and full `CAP_NFSD_SET`. |
 | F-5.2 | READDIRPLUS harvesting | `nfsd3_proc_readdirplus()` | nfs3proc.c:599 | Returns file handle + full attrs for every directory entry. |
 | F-5.6 | Metadata on denial | `svcxdr_encode_post_op_attr()` | nfs3xdr.c:426 | NFSv3 encodes full attrs on error responses, including access denials. |
@@ -244,7 +244,7 @@ Each filesystem encodes inodes differently in the handle's fileid region. These 
 | Filesystem | `fileid_type` | Layout | Escape Target |
 |------------|---------------|--------|---------------|
 | ext2/ext3/ext4 | `0x01` (`FILEID_INO32_GEN`) | 32-bit inode + 32-bit generation | Inode 2 = root dir, generation typically 0 |
-| XFS (small inums) | `0x01` | 32-bit inode + 32-bit generation | Inode 128 (or 64/96 on older mkfs) |
+| XFS (small inums) | `0x01` | 32-bit inode + 32-bit generation | Inode 128, 64 or 32, depending on inode size and mkfs layout |
 | XFS (large inums) | `0x81` | 64-bit inode + 32-bit generation | AG-encoded root inode |
 | BTRFS | `0x4d` | 64-bit objectid + 64-bit root_objectid + 32-bit gen | objectid=256, root_objectid=5 (default subvol) |
 
