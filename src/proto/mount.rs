@@ -4,11 +4,10 @@
 //! `nfs-mount` provides MNT (get root handle), UMNT, UMNTALL, DUMP, EXPORT.
 //! This module adds:
 //! - Auth flavor extraction from MNT response (F-1.1)
-//! - Export ACL parsing (wildcards, subnets) (F-7.1)
+//! - Per-export host lists from EXPORT, for the analyzer's ACL checks (F-7.1)
 //! - Connected client enumeration via DUMP
 //! - Stealth unmount after handle acquisition (F-2.5)
 
-// Toolkit API  --  not all items are used in currently-implemented phases.
 use onc_rpc_client::transport::DirectTransport;
 use std::net::SocketAddr;
 
@@ -43,7 +42,7 @@ pub(crate) struct ExportEntry {
     ///
     /// An empty list means the export is open to all (`*`).
     pub allowed_hosts: Vec<String>,
-    /// Authentication flavors from MNT response (RFC 1813 Appendix III).
+    /// Authentication flavors from MNT response (RFC 1813 Appendix I).
     ///
     /// Populated by the scanner's MNT probe if the export is mountable.
     /// Empty if the export was enumerated via EXPORT only (no MNT attempted).
@@ -203,7 +202,7 @@ impl NfsMountClient {
     ///
     /// On `MNT3ERR_ACCES` (13) from an ephemeral source port, retries once
     /// with `privileged_required = true`. Most servers enforce the `secure`
-    /// option (RFC 1813 Appendix I) by rejecting MNT calls from ports at
+    /// option (RFC 2623 sec. 2.1) by rejecting MNT calls from ports at
     /// or above 1024; if the privileged-port pool was exhausted on the
     /// first connect (TIME_WAIT pile-up, transient bind contention) we
     /// silently fall back to ephemeral and the server then rejects us.
@@ -377,7 +376,7 @@ impl NfsMountClient {
 
     /// List NFSv2 exports via MOUNT v1 EXPORT (program 100005, version 1, proc 5).
     ///
-    /// `MountClient` hardcodes version 3.  This method issues a
+    /// `connect()` builds a version 3 `MountClient`.  This method issues a
     /// raw RPC call with version 1 and deserializes using the same `exports` XDR
     /// type (the wire format is identical between v1 and v3 EXPORT -- only the
     /// version number in the RPC header differs).
@@ -465,7 +464,7 @@ impl NfsMountClient {
     /// Linux mountd typically uses random high ports (requires portmapper), but
     /// Windows NFS multiplexes mountd on port 2049 and some Linux installations
     /// use the fixed port 20048 (common in RHEL/Fedora nfs-utils configs).
-    /// We attempt a MNT NULL call on each candidate to confirm it speaks MOUNT.
+    /// We attempt an EXPORT call on each candidate to confirm it speaks MOUNT.
     async fn probe_mountd_fallback(&self, addr: SocketAddr) -> anyhow::Result<u16> {
         const FALLBACK_PORTS: &[u16] = &[2049, 20048];
         for &port in FALLBACK_PORTS {
@@ -507,11 +506,12 @@ fn downcast_mnt_acces(err: &anyhow::Error) -> bool {
 
 /// Connect to `addr` from a privileged source port (300-1023), falling back to ephemeral.
 ///
-/// Only `PermissionDenied` (no `CAP_NET_BIND_SERVICE` and not root) breaks
-/// out of the privileged pass; transient errors like `AddrInUse`, server
-/// reset, or connection refused advance to the next port. This protects
-/// against TIME_WAIT pile-up on busy hosts that would otherwise eat the
-/// privileged range and silently slide us onto an ephemeral port.
+/// Only `AddrInUse` advances to the next port, which protects against
+/// TIME_WAIT pile-up on busy hosts that would otherwise eat the privileged
+/// range and silently slide us onto an ephemeral port. `PermissionDenied`
+/// (no `CAP_NET_BIND_SERVICE` and not root) and destination-side errors
+/// (refused, reset, timed out), which every source port would hit alike, end
+/// the privileged pass at once.
 async fn connect_privileged_or_fallback(addr: SocketAddr) -> std::io::Result<crate::proto::conn::NfsIo> {
     use onc_rpc_client::transport::net::Connector as _;
     use onc_rpc_client::transport::tokio::TokioConnector;

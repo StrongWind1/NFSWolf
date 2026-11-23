@@ -386,7 +386,7 @@ async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Resul
     Ok(result)
 }
 
-/// Largest READ or WRITE payload in NFSv2 (`NFS_MAXDATA`, RFC 1094 sec. 2.3).
+/// Largest READ or WRITE payload in NFSv2 (`NFS_MAXDATA`, RFC 1094 sec. 3.5).
 const NFS2_MAXDATA: u32 = 8192;
 
 /// An NFSv2 file offset: the protocol's offsets are 32-bit.

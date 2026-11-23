@@ -440,7 +440,8 @@ async fn connect_v3(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
 // NFSv4 connect
 // =============================================================================
 
-/// Connect via NFSv4: direct port 2049 (no MOUNT), PUTROOTFH for root handle.
+/// Connect via NFSv4: direct to the NFS port (2049 unless `--nfs-port`), no
+/// MOUNT, PUTROOTFH plus LOOKUP for the export's root handle.
 ///
 /// The pooled transport gives the v4 shell circuit breaking, connection reuse,
 /// stealth pacing, and zero-round-trip credential swaps -- same as v2 and v3.

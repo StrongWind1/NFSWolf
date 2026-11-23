@@ -4,7 +4,6 @@
 //! based on `ReportFormat`. Each renderer writes to a `dyn Write` so the
 //! caller can target a file, stdout, or an in-memory buffer without changes.
 
-// Toolkit API  --  not all items are used in currently-implemented phases.
 pub(crate) mod console;
 pub(crate) mod csv;
 pub(crate) mod html;
@@ -36,7 +35,7 @@ pub(crate) fn generate(results: &[AnalysisResult], format: ReportFormat, title: 
 /// Compute a risk score for a set of findings.
 ///
 /// Weights: Critical = 10, High = 7, Medium = 4, Low = 1, Info = 0.
-/// Used for executive summary ordering and report headers.
+/// Compiled only for tests; no renderer prints a score.
 #[cfg(test)]
 pub(crate) fn risk_score(findings: &[Finding]) -> u32 {
     findings.iter().map(|f| severity_weight(f.severity)).sum()
@@ -44,8 +43,7 @@ pub(crate) fn risk_score(findings: &[Finding]) -> u32 {
 
 /// Remove duplicate findings by (id, export) pair, keeping first occurrence.
 ///
-/// Deduplication is needed when the same vulnerability appears on multiple
-/// code paths (e.g., UID sprayer and manual check both detect NFS3ERR_ACCES).
+/// Compiled only for tests; no renderer deduplicates findings.
 #[cfg(test)]
 pub(crate) fn deduplicate_findings(findings: &mut Vec<Finding>) {
     let mut seen = std::collections::HashSet::new();

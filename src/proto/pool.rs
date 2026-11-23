@@ -1,13 +1,13 @@
 //! Connection pool  --  per-(host, export, uid, gid) pooling with health eviction.
 //!
 //! Keys connections by (host, export, uid, gid) so each unique credential/export
-//! pair has its own idle queue. Stale connections receive a GETATTR health check
-//! before reuse. A poisoned connection is discarded instead of re-queued.
+//! pair has its own idle queue. Stale connections receive a health check before
+//! reuse (GETATTR on the export root, or NULL when MOUNT was bypassed). A
+//! poisoned connection is discarded instead of re-queued.
 //! Admission is gated by a `tokio::sync::Semaphore` with `max_total` permits, so
 //! the outstanding count can never exceed `max_total` and a returned connection
 //! reliably wakes the next waiter (the permit is released on drop).
 
-// Toolkit API  --  not all items are used in currently-implemented phases.
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::ops::{Deref, DerefMut};
@@ -147,11 +147,7 @@ impl ConnectionPool {
         }
     }
 
-    /// Check out a direct (no-MOUNT) connection for `key`, creating one if necessary.
-    ///
-    /// `nfs_port` is the NFS port to connect to without portmapper or MOUNT.
-    /// Used when `--handle` is given and portmapper is filtered but the NFS port is open.
-    /// Check out a connection, going direct to `nfs_port` when one is given.
+    /// Check out a connection, going direct to `direct_nfs_port` when one is given.
     ///
     /// One entry point for both modes so callers do not have to branch on
     /// whether MOUNT is in play.
@@ -162,6 +158,11 @@ impl ConnectionPool {
         }
     }
 
+    /// Check out a direct (no-MOUNT) connection for `key`, creating one if necessary.
+    ///
+    /// `nfs_port` is the NFS port to connect to without portmapper or MOUNT.
+    /// Used whenever the pool must not run its own MOUNT v3 exchange: `--handle`,
+    /// NFSv4, NFSv2, and callers that obtained the root handle themselves.
     pub(crate) async fn checkout_direct(&self, key: PoolKey, nfs_port: u16, credential: Credential, reconnect: ReconnectStrategy) -> anyhow::Result<PooledConnection> {
         let permit = Arc::clone(&self.inner.admission).acquire_owned().await.map_err(|e| anyhow::anyhow!("connection pool closed: {e}"))?;
 

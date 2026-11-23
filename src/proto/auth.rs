@@ -11,9 +11,9 @@
 //! handles via fastrand, is what actually prevents false DRC hits.
 //!
 //! The incrementing stamp is harmless to keep but the original justification
-//! (DRC avoidance during UID sweeps) was wrong. Two calls with different UIDs
-//! already differ in their encoded AUTH_SYS body, so they produce different arg
-//! checksums and cannot collide in the DRC regardless of stamp value.
+//! (DRC avoidance during UID sweeps) was wrong. The DRC checksum covers only the
+//! NFS arguments that follow the credential, so no part of the AUTH_SYS body --
+//! stamp or UID -- tells two calls apart in the cache; distinct XIDs do.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -60,7 +60,7 @@ impl Credential {
 ///
 /// Covers AUTH_NONE (0), AUTH_SYS (1), AUTH_SHORT (2), AUTH_DH (3),
 /// RPCSEC_GSS (6), AUTH_TLS (7, RFC 9289), and the Linux krb5 pseudo-flavors
-/// (390003-390005, RFC 2623 S2.1.1). Unknown values render as `flavor(N)`.
+/// (390003-390005, RFC 2623 S4.2). Unknown values render as `flavor(N)`.
 pub(crate) fn flavor_name(flavor: u32) -> String {
     // IANA "RPC Authentication Flavor Numbers" registry.
     // https://www.iana.org/assignments/rpc-authentication-numbers/flavor.csv

@@ -11,8 +11,8 @@ const HEADER: &str = "host,export,finding_id,title,severity,description,evidence
 
 /// Write findings as CSV to `out`, one row per finding across all hosts.
 ///
-/// Fields that may contain commas or newlines are wrapped in double-quotes
-/// with internal double-quotes escaped as `""` (RFC 4180).
+/// Every field is wrapped in double-quotes with internal double-quotes
+/// escaped as `""` (RFC 4180).
 pub(crate) fn render(results: &[AnalysisResult], out: &mut dyn Write) -> anyhow::Result<()> {
     writeln!(out, "{HEADER}")?;
     for result in results {

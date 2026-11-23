@@ -3,11 +3,6 @@
 //! Implements OS/filesystem detection from handle format and constructs
 //! escape handles to access files outside the exported directory.
 
-// Struct fields are forensic data values; individual field docs would
-// repeat the field name. Context is in the module and finding docs.
-// Toolkit API  --  not all items are used in currently-implemented phases.
-// All slice/index operations in this module are guarded by explicit len() checks
-// before accessing the bytes  --  the bounds are enforced, just not via .get().
 use crate::proto::nfs3::types::FileHandle;
 
 /// Detected operating system from file handle format.
@@ -154,7 +149,7 @@ impl FileHandleAnalyzer {
             // A 32-byte handle is ambiguous: it can be a Windows handle (always
             // 32 bytes, non-zero HMAC tail) OR a Linux knfsd handle for an XFS
             // UUID-based export -- [01 00 fsid_type fileid_type] + 16B UUID fsid
-            // (fsid_type 6/7) + 8B 64-bit inode + 4B generation = exactly 32 bytes.
+            // (fsid_type 6) + 8B 64-bit inode + 4B generation = exactly 32 bytes.
             // Such an XFS handle carries the Linux version/auth marker (01 00) and
             // FILEID_INO64_GEN (0x81); whenever the file's generation is non-zero
             // its trailing bytes are non-zero, which would otherwise trip the
@@ -213,9 +208,9 @@ impl FileHandleAnalyzer {
 
     /// Identify filesystem type from a Linux file handle.
     ///
-    /// Uses the same inode-pattern heuristics as nfs_analyze: fsid_type (byte 2)
-    /// combined with inode numbering patterns to distinguish ext4/xfs/btrfs and
-    /// detect rarer filesystems (udf, nilfs, fat, lustre).
+    /// Uses the same inode-pattern heuristics as nfs_analyze: fileid_type (byte 3)
+    /// and fsid_type (byte 2) combined with inode numbering patterns to
+    /// distinguish ext4/xfs/btrfs, plus the ZFS GUID pattern in UUID fsids.
     pub(crate) fn fingerprint_fs(fh: &FileHandle) -> FsType {
         let data = fh.as_bytes();
         if data.len() < 8 {
@@ -237,7 +232,7 @@ impl FileHandleAnalyzer {
         }
 
         // Compound UUID handle (fsid_type=7, fileid_type=0, 28 bytes):
-        //   [header 4B] | [export_inode 4B] | [export_gen 4B] | [UUID 16B]
+        //   [header 4B] | [export_inode 8B LE] | [UUID 16B]
         // The export_inode distinguishes some FS types: ext4 root=2, XFS root=32/64/128.
         // BTRFS FS_TREE_OBJECTID=5 is unambiguous. Higher inodes (256+) are ambiguous:
         // could be a BTRFS user subvol (256 is the first) or a regular ext4/XFS directory.
@@ -255,11 +250,11 @@ impl FileHandleAnalyzer {
         }
 
         let fsid_len = match fsid_type {
-            0 | 3..=5 => 8, // dev major:minor
-            1 => 4,         // dev number only
-            2 => 12,        // dev + UUID prefix
+            0 | 3..=5 => 8, // dev + inode (0, 3), inode + folded UUID (4), folded UUID (5)
+            1 => 4,         // fsid= number
+            2 => 12,        // major + minor + inode
             6 => 16,        // UUID-based: 16-byte UUID
-            7 => 24,        // compound UUID: export_inode(4) + export_gen(4) + UUID(16) = 24 (kernel FSID_UUID16_INUM key_len)
+            7 => 24,        // compound UUID: export_inode(8) + UUID(16) = 24 (kernel FSID_UUID16_INUM key_len)
             _ => return FsType::Unknown,
         };
 
@@ -380,7 +375,7 @@ impl FileHandleAnalyzer {
         //
         // Reference: nfs_analyze.py lines 564-565, wiki 5_1-Accessing-files-outside-export.md
         if fsid_type == 7 && fileid_type == 0 && data.len() == 28 {
-            let export_ctx = data.get(4..28)?; // 24 bytes: dir_inode + dir_gen + UUID
+            let export_ctx = data.get(4..28)?; // 24 bytes: dir_inode(8) + UUID
             let mut handle_data = Vec::with_capacity(44);
             handle_data.push(0x01);
             handle_data.push(0x00);
@@ -407,11 +402,11 @@ impl FileHandleAnalyzer {
         // fsid_type determines how many bytes of fsid to preserve verbatim.
         // Unsupported types cannot be reconstructed.
         let fsid_len = match fsid_type {
-            0 | 3..=5 => 8, // dev major:minor (32+32 bits)
-            1 => 4,         // dev number only (32 bits)
-            2 => 12,        // dev + UUID prefix
+            0 | 3..=5 => 8, // dev + inode (0, 3), inode + folded UUID (4), folded UUID (5)
+            1 => 4,         // fsid= number (32 bits)
+            2 => 12,        // major + minor + inode
             6 => 16,        // UUID-based: 16-byte UUID
-            7 => 24,        // compound UUID: export_inode(4) + export_gen(4) + UUID(16) = 24 (kernel FSID_UUID16_INUM key_len); matches construct_btrfs_subvol_handles
+            7 => 24,        // compound UUID: export_inode(8) + UUID(16) = 24 (kernel FSID_UUID16_INUM key_len); matches construct_btrfs_subvol_handles
             _ => return None,
         };
 
@@ -466,14 +461,10 @@ impl FileHandleAnalyzer {
     /// standard Linux file handles, ordered by likelihood.
     ///
     /// Covers ext2/3/4 (2,0), f2fs (3,0), XFS (128/64/32,0), VFAT (1,0),
-    /// reiserfs (2,1), NTFS3 (5,5), JFS/squashfs (caught by 2,0).
+    /// reiserfs (2,1), NTFS3 (5,5), squashfs (7,0), JFS (caught by 2,0).
     /// The probe layer rejects non-directory hits and self-matches, so false
     /// positives from non-root inodes (e.g. the XFS candidate 128 landing on an
-    /// ordinary ext4 file) are safe.
-    /// INO32_GEN candidate table: (inode, generation, label).
-    ///
-    /// Ordered by likelihood. The probe layer rejects non-directory hits
-    /// and self-matches, so false positives are safe.
+    /// ordinary ext4 file) are safe. Each entry is (inode, generation, label).
     const INO32_GEN_CANDIDATES: &'static [(u32, u32, &'static str)] = &[
         (2, 0, "inode 2 gen=0 (ext2/3/4, JFS)"),
         (3, 0, "inode 3 gen=0 (f2fs)"),
@@ -524,7 +515,7 @@ impl FileHandleAnalyzer {
         let is_compound = data.len() >= 28 && data.first().copied() == Some(0x01) && data.get(1).copied() == Some(0x00) && data.get(2).copied() == Some(7);
 
         if is_compound {
-            // UUID sits at bytes 12..28 in compound UUID handles (after 4B header + 4B export_inode + 4B export_gen).
+            // UUID sits at bytes 12..28 in compound UUID handles (after 4B header + 8B export_inode).
             if let Some(uuid) = data.get(12..28) {
                 let fileid_type = data.get(3).copied().unwrap_or(0);
                 let mut fake = vec![0x01, 0x00, 0x06, fileid_type];
@@ -565,7 +556,7 @@ impl FileHandleAnalyzer {
         let Some(&fsid_type) = data.get(2) else { return Vec::new() };
 
         // For compound UUID MOUNT handles (fsid_type=7, fileid_type=0, 28 bytes) the
-        // 24-byte export context embeds [export_inode(4)][export_gen(4)][UUID(16)].
+        // 24-byte export context embeds [export_inode(8)][UUID(16)].
         // BTRFS LOOKUP handles may use EITHER:
         //   (a) fsid_type=7 with the full 24-byte export context as fsid, OR
         //   (b) fsid_type=6 with just the 16-byte UUID as fsid.
@@ -893,10 +884,6 @@ impl FileHandleAnalyzer {
     }
 }
 
-/// Map Linux knfsd fsid_type to fsid byte length.
-///
-/// Used by handle constructors that need to locate the fileid within a handle.
-/// Returns `None` for unknown fsid_type values.
 /// Extract the fsid type byte and fsid data slice from a Linux NFS file handle.
 fn extract_fsid(fh: &FileHandle) -> Option<(u8, &[u8])> {
     let data = fh.as_bytes();
@@ -926,7 +913,7 @@ fn extract_fsid_variants(fh: &FileHandle) -> Vec<(u8, Vec<u8>)> {
 
     let mut variants = vec![(fsid_type, fsid.to_vec())];
 
-    // Compound UUID (fsid_type=7, 24 bytes): the fsid is [export_inode(4) | export_gen(4) | UUID(16)].
+    // Compound UUID (fsid_type=7, 24 bytes): the fsid is [export_inode(8) | UUID(16)].
     // Also produce a fsid_type=6 variant using just the 16-byte UUID (bytes 8..24 of fsid).
     if fsid_type == 7
         && fsid_len == 24
@@ -937,13 +924,17 @@ fn extract_fsid_variants(fh: &FileHandle) -> Vec<(u8, Vec<u8>)> {
     variants
 }
 
+/// Map Linux knfsd fsid_type to fsid byte length (kernel `key_len()`).
+///
+/// Used by handle constructors that need to locate the fileid within a handle.
+/// Returns `None` for unknown fsid_type values.
 pub(crate) fn fsid_len_for_type(fsid_type: usize) -> Option<usize> {
     match fsid_type {
-        0 | 3..=5 => Some(8), // dev major:minor (32+32 bits)
-        1 => Some(4),         // dev number only (32 bits)
-        2 => Some(12),        // dev + UUID prefix
+        0 | 3..=5 => Some(8), // dev + inode (0, 3), inode + folded UUID (4), folded UUID (5)
+        1 => Some(4),         // fsid= number (32 bits)
+        2 => Some(12),        // major + minor + inode
         6 => Some(16),        // UUID-based: 16-byte UUID
-        7 => Some(24),        // compound UUID: export_inode(4) + export_gen(4) + UUID(16) = 24
+        7 => Some(24),        // compound UUID: export_inode(8) + UUID(16) = 24
         _ => None,
     }
 }
@@ -1164,7 +1155,7 @@ mod tests {
 
     #[test]
     fn escape_handle_for_ext4_targets_inode_2() {
-        // Root inode on ext4 is always 2 (DESIGN.md S7, F-3.1).
+        // Root inode on ext4 is always 2 (DESIGN.md S7, F-2.1).
         let export_fh = linux_ext4_handle(12345, 0);
         let result = FileHandleAnalyzer::construct_root_candidates(&export_fh).into_iter().next().expect("no candidates");
         assert_eq!(result.fs_type, FsType::Ext4);
@@ -1207,7 +1198,7 @@ mod tests {
 
     #[test]
     fn btrfs_subvol_handles_count() {
-        // Produce 5 BTRFS subvolume escape candidates.
+        // Produce 1 FS-tree handle plus 5 BTRFS subvolume escape candidates.
         let data = vec![
             0x01, 0x00, 0x00, // fsid_type = 0
             0x4d, // fileid_type = BTRFS
@@ -1232,7 +1223,7 @@ mod tests {
     fn construct_handle_for_inode_fsid_type_1_works() {
         // ext4 with fsid_type=1 (4-byte compact fsid) -- tests the short fsid path.
         let mut data = vec![
-            0x01, 0x00, 0x01, // fsid_type = 1 (4-byte dev number)
+            0x01, 0x00, 0x01, // fsid_type = 1 (4-byte fsid= number)
             0x01, // fileid_type = FILEID_INO32_GEN (ext4)
             0x08, 0x00, 0x00, 0x00, // fsid: 4 bytes
         ];
@@ -1253,7 +1244,7 @@ mod tests {
     fn construct_handle_for_inode_fsid_type_2_works() {
         // ext4 with fsid_type=2 (12-byte fsid) -- tests the medium-length fsid path.
         let mut data = vec![
-            0x01, 0x00, 0x02, // fsid_type = 2 (dev + UUID prefix, 12 bytes)
+            0x01, 0x00, 0x02, // fsid_type = 2 (major + minor + inode, 12 bytes)
             0x01, // fileid_type = FILEID_INO32_GEN (ext4)
         ];
         data.extend_from_slice(&[0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD]); // 12-byte fsid
@@ -1392,13 +1383,13 @@ mod tests {
     #[test]
     fn construct_handle_for_inode_fsid_type_7_preserves_24_byte_fsid() {
         // A non-compound fsid_type=7 seed: the 44-byte FILEID_INO32_GEN_PARENT escape
-        // format ([01 00 07 02] | export_inode(4) | export_gen(4) | UUID(16) | file...).
+        // format ([01 00 07 02] | export_inode(8) | UUID(16) | file...).
         // The fsid is the 24-byte export context (bytes 4..28); fsid_type=7 must map to a
         // 24-byte fsid (kernel FSID_UUID16_INUM key_len) so the rewritten inode lands at
         // offset 28, not 8 bytes inside the real fsid.
         let mut data = vec![0x01, 0x00, 0x07, 0x02]; // version, auth, fsid_type=7, fileid_type=2
-        data.extend_from_slice(&10u32.to_le_bytes()); // export_inode
-        data.extend_from_slice(&20u32.to_le_bytes()); // export_gen
+        data.extend_from_slice(&10u32.to_le_bytes()); // export_inode, low 32 bits
+        data.extend_from_slice(&20u32.to_le_bytes()); // export_inode, high 32 bits
         data.extend_from_slice(&[0xAB; 16]); // UUID
         data.extend_from_slice(&11u32.to_le_bytes()); // file_inode
         data.extend_from_slice(&22u32.to_le_bytes()); // file_gen
@@ -1419,12 +1410,13 @@ mod tests {
         assert_eq!(generation, 7);
     }
 
-    /// Build a 28-byte compound-UUID MOUNT handle: [01 00 07 00] | export_inode(4) |
-    /// export_gen(4) | UUID(16). fingerprint_fs returns Unknown for this format.
+    /// Build a 28-byte compound-UUID MOUNT handle: [01 00 07 00] | export_inode(8) |
+    /// UUID(16). fingerprint_fs returns Unknown for this format unless export_inode
+    /// is a known root inode (2, 5, 32, 64, 128).
     fn compound_uuid_handle(export_inode: u32) -> FileHandle {
         let mut data = vec![0x01, 0x00, 0x07, 0x00];
         data.extend_from_slice(&export_inode.to_le_bytes());
-        data.extend_from_slice(&0u32.to_le_bytes()); // export_gen
+        data.extend_from_slice(&0u32.to_le_bytes()); // export_inode, high 32 bits
         data.extend_from_slice(&[0xCD; 16]); // UUID
         assert_eq!(data.len(), 28);
         FileHandle::from_bytes(&data)

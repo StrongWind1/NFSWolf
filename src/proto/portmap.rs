@@ -1,10 +1,9 @@
 //! Portmapper client  --  wraps onc_rpcbind::PortmapperClient for service enumeration.
 //!
 //! Exposes PMAPPROC_DUMP (all registered RPC services) and PMAPPROC_GETPORT
-//! (port resolution for NFS/mountd). Also measures UDP amplification factor
-//! (F-3.2) and detects NIS (F-5.3) and NetApp services.
+//! (port resolution for NFS/mountd). Also estimates the UDP amplification
+//! factor from the DUMP entry count (F-3.2) and detects NIS (F-5.3).
 
-// Toolkit API  --  not all items are used in currently-implemented phases.
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -19,7 +18,7 @@ use crate::proto::mount::MountResult;
 use crate::proto::nfs3::types::FileHandle;
 
 /// RPC program numbers relevant to NFS infrastructure.
-/// NFSv2/v3/v4 server (program 100003, RFC 1057 S9).
+/// NFSv2/v3/v4 server (program 100003, RFC 1094 S2.2).
 const PROG_NFS: u32 = 100_003;
 /// NIS / ypserv (program 100004, vulnerable to map dump).
 const PROG_YPSERV: u32 = 100_004;
@@ -49,12 +48,12 @@ pub(crate) struct NisDetection {
     pub ypbind_present: bool,
 }
 
-/// Portmapper UDP amplification measurement (F-3.2).
+/// Portmapper UDP amplification estimate (F-3.2).
 #[derive(Debug, Clone)]
 pub(crate) struct PortmapAmplificationResult {
-    /// Size of the UDP DUMP request in bytes.
+    /// Assumed size of a DUMP request in bytes (a fixed estimate).
     pub request_bytes: usize,
-    /// Size of the DUMP response in bytes.
+    /// Estimated DUMP response size in bytes, from the entry count.
     pub response_bytes: usize,
     /// Amplification ratio (response / request).
     pub factor: f64,
@@ -134,11 +133,11 @@ impl PortmapClient {
         Ok(result)
     }
 
-    /// Measure UDP amplification by comparing DUMP request/response sizes.
+    /// Estimate UDP amplification from the DUMP entry count.
     ///
-    /// This is a TCP-based approximation. True UDP measurement would require
-    /// a raw UDP socket, which lives in `proto::udp` and is wired through
-    /// the `--scan-udp` flag.
+    /// The DUMP is fetched over TCP and both sizes are computed rather than
+    /// measured: a fixed 64-byte request and about 20 bytes per entry. No UDP
+    /// datagram is sent.
     pub(crate) async fn measure_amplification(&self, addr: SocketAddr) -> anyhow::Result<PortmapAmplificationResult> {
         // Estimate request size: RPC header + DUMP args = ~64 bytes
         let request_bytes: usize = 64;
@@ -154,7 +153,8 @@ impl PortmapClient {
     /// Enumerate all registered RPC services via PMAPPROC_DUMP over UDP.
     ///
     /// Fallback for environments where TCP/111 is firewalled but UDP/111 is open
-    /// (RFC 1057 S10: portmapper MUST be available on both transports).
+    /// (RFC 1057 Appendix A.2: the portmapper answers on port 111 over both UDP
+    /// and TCP).
     pub(crate) async fn dump_udp(&self, addr: SocketAddr, probe_timeout: Duration) -> anyhow::Result<Vec<PortmapEntry>> {
         use onc_xdr::Void;
 

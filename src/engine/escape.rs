@@ -1,9 +1,11 @@
 //! Version-neutral NFS export escape engine.
 //!
 //! Constructs filesystem root handles from export handles to break out of
-//! NFS export boundaries. Works through the `EscapeProbe` trait so the same
-//! algorithm serves both the `escape` subcommand (Nfs3Client) and the
-//! `escape-root` shell command (ShellOps).
+//! NFS export boundaries. `find_escape_root` works through the `EscapeProbe`
+//! trait so the same algorithm serves the analyzer's NFSv3 and NFSv4 escape
+//! checks; the seven-phase pipeline behind the `escape` subcommand and the
+//! `escape-root` shell command (`cli/escape.rs`) builds its candidates with
+//! `construct_candidates`.
 
 use std::collections::HashSet;
 
@@ -14,8 +16,8 @@ use crate::proto::nfs3::types::FileHandle;
 /// Probe interface for testing escape candidate handles.
 ///
 /// Abstraction over the NFS version and transport so the escape algorithm
-/// is version-neutral. Implemented by both the subcommand (wrapping Nfs3Client)
-/// and the shell (wrapping ShellOps).
+/// is version-neutral. Implemented by `Nfs3EscapeProbe` (wrapping Nfs3Client)
+/// and the analyzer's NFSv4 probe.
 pub(crate) trait EscapeProbe: Send + Sync {
     /// GETATTR on a raw handle. Returns `Ok((is_directory, fileid))` or `Err`.
     /// On permission denied, the error message must contain "ACCES" or "PERM".
@@ -51,7 +53,7 @@ pub(crate) enum EscapeRootOutcome {
     Unsupported,
 }
 
-/// Run the full escape algorithm: known candidates -> BTRFS subvols -> ZFS -> brute-force.
+/// Run the full escape algorithm: known candidates -> BTRFS subvols -> filesystem-specific constructors -> brute-force.
 ///
 /// The analyzer's escape checks call this through their `EscapeProbe`
 /// implementations. The `escape` subcommand and the shell's `escape-root`
@@ -126,14 +128,14 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
     }
 
     // Phase 2: Brute-force scan.
-    // 2a: inodes 1..6 with gen 0..5 (catches reiserfs gen=1, NTFS gen=5, etc.)
-    // 2b: inodes 1..max_root_scan with gen=0 only (wider sweep, gen=0 covers most FSes)
+    // 2a: inodes 1..=5 with gen 0..=5 (catches reiserfs gen=1, NTFS gen=5, etc.)
+    // 2b: inodes 6..=max_root_scan with gen=0 only (wider sweep, gen=0 covers most FSes)
     let mut found_stale = !known.is_empty() || !btrfs.is_empty();
     if found_stale && config.announce {
         tracing::debug!("Known candidates returned STALE -- brute-force scanning inodes 1..={}", config.max_root_scan);
     }
 
-    // 2a: small inode range with gen sweep (6 * 6 = 36 probes, doubled for compound UUID)
+    // 2a: small inode range with gen sweep (5 * 6 = 30 inode/gen pairs, each in every handle variant)
     for inode in 1..=5 {
         for generation in 0..=5 {
             let candidates = FileHandleAnalyzer::construct_candidates_all_variants(&fh, inode, generation);
@@ -239,10 +241,9 @@ fn is_acces(msg: &str) -> bool {
 
 /// `EscapeProbe` wrapping a pooled NFSv3 client.
 ///
-/// Used by the `escape` subcommand, the analyzer's `check_escape`, and
-/// any other caller that has an `Nfs3Client` and wants to run the escape
-/// algorithm. Defined here (next to the trait) so consumers don't each
-/// need their own copy.
+/// Used by the analyzer's `check_escape`, and any other caller that has an
+/// `Nfs3Client` and wants to run the escape algorithm. Defined here (next to
+/// the trait) so consumers don't each need their own copy.
 pub(crate) struct Nfs3EscapeProbe<'a> {
     pub client: &'a Nfs3Client,
 }
@@ -312,7 +313,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_escape_root_succeeds_on_inode_2() {
-        // Seed: fsid_type=7 (compound UUID, 28-byte fsid), fileid_type=0.
+        // Seed: fsid_type=7 (compound UUID, 24-byte fsid), fileid_type=0.
         let mut seed = vec![0x01, 0x00, 0x07, 0x00];
         seed.extend_from_slice(&[0; 24]); // 24-byte fsid
 
@@ -362,8 +363,9 @@ pub(crate) struct EscapeSeed {
     /// True for export boundaries, upward-traversal results, and protocol
     /// root handles; false for child entries from READDIRPLUS/READDIR.
     pub is_root: bool,
-    /// NFS version that acquired this seed: 2, 3, or 4. `None` for seeds
-    /// from generic/version-neutral sources (WebNFS, traversal children).
+    /// NFS version that acquired this seed: 2, 3, or 4. Every Phase 1 source,
+    /// WebNFS and traversal children included, sets it; `None` is left for
+    /// seeds of unknown origin.
     pub nfs_version: Option<u8>,
 }
 
@@ -391,7 +393,8 @@ pub(crate) struct VerifiedTreeTop {
     pub v3_confirmed: bool,
     pub v2_confirmed: bool,
     pub v4_confirmed: bool,
-    /// The uid/gid pair that succeeded (0/0 if no escalation needed).
+    /// The uid/gid pair that succeeded (the operator's `--uid`/`--gid` if no
+    /// escalation was needed).
     pub uid: u32,
     pub gid: u32,
     /// Rootfs detection score from Phase 4b directory listing. 0 until Phase 4b runs.
@@ -701,10 +704,11 @@ fn version_count(att: &AnnotatedTreeTop) -> u8 {
     u8::from(att.tree_top.v3_confirmed) + u8::from(att.tree_top.v2_confirmed) + u8::from(att.tree_top.v4_confirmed)
 }
 
-/// Extract a filesystem identity from a handle for --unique dedup.
+/// Extract a filesystem identity from a handle for the default per-filesystem
+/// dedup (`dedup_by_filesystem`; `--all-handles` skips it).
 ///
 /// For UUID-based handles (fsid_type 6 or 7), returns the 16-byte UUID.
-/// For dev-based handles (fsid_type 0-5), returns the raw fsid bytes.
+/// For the other fsid types (0-5), returns the raw fsid bytes.
 /// Falls back to the full handle bytes for unknown formats.
 fn extract_fs_identity(handle: &FileHandle) -> Vec<u8> {
     let data = handle.as_bytes();

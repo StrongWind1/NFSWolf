@@ -3,7 +3,6 @@
 //! Iterates over UID/GID ranges to discover which identities
 //! have access to specific files or directories.
 
-// Toolkit API  --  not all items are used in currently-implemented phases.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,7 +46,7 @@ pub(crate) struct SprayConfig {
     /// 1000 almost always has gid 1000, so pairing finds the same access in
     /// `n` probes that the cross product needs `n * 65536` to find.
     pub paired_gid: bool,
-    /// Auxiliary GIDs to permute per UID attempt (injected into AUTH_SYS).
+    /// Auxiliary GIDs claimed on every attempt (injected into AUTH_SYS).
     pub auxiliary_gids: Vec<u32>,
     /// Remote path string (informational, included in Debug output).
     pub _target_path: String,
@@ -61,16 +60,16 @@ pub(crate) struct SprayConfig {
     pub per_attempt_delay_ms: u64,
 }
 
-/// UID/GID spray engine  --  iterates credential space to find NFS access.
-///
-/// Implements F-1.1 (UID/GID Spoofing, `docs/security/identity/`). Each attempt is a fresh
-/// AUTH_SYS credential with a new stamp (RFC 1057 S9.2) to avoid caching.
 /// Deadline for one ACCESS probe during a sweep.
 ///
 /// Matches the pooled transport's own RPC timeout; the sweep bypasses that
 /// transport to keep one connection, so it carries the same discipline itself.
 const SPRAY_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// UID/GID spray engine  --  iterates credential space to find NFS access.
+///
+/// Implements F-1.1 (UID/GID Spoofing, `docs/security/identity/`). Each attempt is a fresh
+/// AUTH_SYS credential with a new stamp (RFC 1057 S9.2) to avoid caching.
 pub(crate) struct UidSprayer {
     nfs3: Nfs3Client,
     circuit: Arc<CircuitBreaker>,

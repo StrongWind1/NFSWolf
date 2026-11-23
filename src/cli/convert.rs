@@ -24,9 +24,9 @@ use crate::report;
 ///   2. nfswolf convert  -i results.json --format html -o report.html
 ///
 /// Re-running `analyze` to regenerate a different format would re-execute
-/// every check (including the squash/no-root-squash probes that write to
-/// the server). Use `convert` instead -- it operates entirely on the
-/// captured JSON and is safe to run repeatedly.
+/// every check against the server (and, if it was run with `--allow-write`,
+/// the squash probes that write to it). Use `convert` instead -- it operates
+/// entirely on the captured JSON and is safe to run repeatedly.
 ///
 /// Examples:
 ///   nfswolf convert -i results.json --format html -o report.html
@@ -43,7 +43,7 @@ pub(crate) struct ConvertArgs {
     #[arg(long, value_enum, default_value = "html", value_name = "FORMAT", help_heading = H_OUTPUT)]
     pub format: ReportFormat,
 
-    /// Output file path (omit for stdout with --format console)
+    /// Output file path (omit to write to stdout)
     #[arg(short = 'o', long, value_name = "FILE", help_heading = H_OUTPUT)]
     pub output: Option<String>,
 
@@ -57,7 +57,7 @@ pub(crate) struct ConvertArgs {
 pub(crate) enum ReportFormat {
     /// ANSI-coloured terminal summary (prints to stdout)
     Console,
-    /// Self-contained HTML with embedded CSS and severity charts
+    /// Self-contained HTML with embedded CSS and a findings table per host
     Html,
     /// Machine-readable JSON  --  re-export of the analyzer result
     Json,
@@ -71,8 +71,9 @@ pub(crate) enum ReportFormat {
 
 /// Run the convert command.
 ///
-/// Reads `args.input` as JSON, deserialises it as `Vec<AnalysisResult>`,
-/// then writes the rendered report to `args.output`.
+/// Reads `args.input` as JSON (an array of `AnalysisResult` or a single
+/// one), then writes the rendered report to `args.output`, or to stdout when
+/// no output path is given.
 pub(crate) fn run(args: &ConvertArgs, globals: &GlobalOpts) -> anyhow::Result<()> {
     let content = fs::read_to_string(&args.input).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", args.input))?;
 

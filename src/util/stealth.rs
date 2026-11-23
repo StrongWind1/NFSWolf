@@ -1,10 +1,8 @@
 //! Stealth and timing controls.
 //!
-//! Configurable delays, jitter, and connection management
+//! Configurable delay and jitter between operations
 //! to avoid detection by network monitoring systems.
 
-// Struct fields are timing parameters; individual docs would repeat the name.
-// Toolkit API  --  not all items are used in currently-implemented phases.
 use std::time::Duration;
 
 /// Stealth configuration for timing-sensitive operations.

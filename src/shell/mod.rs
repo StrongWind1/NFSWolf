@@ -1,8 +1,8 @@
 //! Interactive NFS shell  --  readline-based REPL for browsing NFS exports.
 //!
-//! The shell is generic over `ShellOps`, so NFSv2 and NFSv3 share the same
-//! command dispatch, tab completion, and help text. Version-specific behavior
-//! lives in `v2::V2Ops` and `v3::V3Ops`.
+//! The shell is generic over `ShellOps`, so NFSv2, NFSv3 and NFSv4 share the
+//! same command dispatch, tab completion, and help text. Version-specific
+//! behavior lives in `v2::V2Ops`, `v3::V3Ops` and `v4::V4Ops`.
 
 pub(crate) mod complete;
 pub(crate) mod ops;
@@ -550,7 +550,7 @@ impl<O: ShellOps> NfsShell<O> {
         }
 
         let Some(pattern) = pattern else {
-            eprintln!("{}", "usage: grep [-r] [-i] [-n] <pattern> <path>".yellow());
+            eprintln!("{}", "usage: grep [-r] [-i] [-n] <pattern> [path]".yellow());
             return;
         };
         let target = target.unwrap_or(".");
@@ -1101,7 +1101,7 @@ impl<O: ShellOps> NfsShell<O> {
         }
     }
 
-    /// Create a hard link (NFSv3 LINK RFC 1813 §3.3.15, NFSv2 LINK RFC 1094 §2.2.12).
+    /// Create a hard link (NFSv3 LINK RFC 1813 sec. 3.3.15, NFSv2 LINK RFC 1094 sec. 2.2.13).
     async fn cmd_link(&self, line: &str) {
         let (existing, linkname) = split2(line);
         if existing.is_empty() || linkname.is_empty() {
@@ -1457,8 +1457,6 @@ impl<O: ShellOps> NfsShell<O> {
         }
     }
 
-    /// Construct a filesystem-root escape handle from the current export handle.
-    ///
     /// Discover reachable sibling exports via LOOKUPP traversal (F-2.12).
     ///
     /// Walks upward from the current directory via LOOKUP ".." until the handle
@@ -1763,11 +1761,11 @@ impl<O: ShellOps> NfsShell<O> {
         println!("  pwd                        print current path");
         println!("  tree [depth]               recursive tree (default depth 3; hidden dirs always shown)");
         println!("  find <pattern>             find filenames containing pattern");
-        println!("  grep [-r] [-i] [-n] <pat> <path>  search file contents");
+        println!("  grep [-r] [-i] [-n] <pat> [path]  search file contents");
         println!();
         println!("{}", "File operations:".bold().underline());
         println!("  cat <file>                 print file contents (alias: type)");
-        println!("  get [-r] <remote> [local | dir/]  download file/tree (alias: download)");
+        println!("  get [-r] [--verify <sha256>] <remote> [local | dir/]  download file/tree (alias: download)");
         println!("  put [-r] <local> <remote>  upload file/tree  (alias: upload)  [--allow-write]");
         println!("  rm <file>                  remove file (alias: del)  [--allow-write]");
         println!("  mkdir <dir>                create directory  [--allow-write]");
@@ -1789,7 +1787,7 @@ impl<O: ShellOps> NfsShell<O> {
         } else {
             println!("{}", "Identity  (read-only on this version):".bold().underline());
         }
-        println!("  whoami                     show current uid:gid (alias: id)");
+        println!("  whoami                     show current uid, gid, groups and hostname (alias: id)");
         if self.ops.supports_identity_change() {
             println!("  uid <n>                    switch UID");
             println!("  gid <n>                    switch GID");
@@ -1804,7 +1802,7 @@ impl<O: ShellOps> NfsShell<O> {
         }
         println!("{}", "Analysis:".bold().underline());
         println!("  suid-scan                  find SUID/SGID binaries");
-        println!("  world-writable             find world-writable files");
+        println!("  world-writable             find world-writable files and directories");
         println!("  secrets-scan               find credential/secret files");
         println!("  exports                    discover sibling exports via LOOKUPP (F-2.12)");
         println!("  last [N]                   decode /var/log/wtmp (login history; per util-linux 2.42 last.c)");
@@ -1835,10 +1833,6 @@ impl<O: ShellOps> NfsShell<O> {
 // Version-neutral helpers (generic over ShellOps)
 // =============================================================================
 
-/// Hard cap on a single in-memory read. The NFS server is untrusted; a hostile
-/// or buggy server can return endless non-EOF chunks, so `download_file` must bound
-/// its buffer instead of growing until OOM.
-///
 /// Download `fh` to a local file path via ShellOps.
 ///
 /// `size_hint` is the size GETATTR reported; it sets how far reads are issued

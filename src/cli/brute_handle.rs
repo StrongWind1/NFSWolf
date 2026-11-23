@@ -10,10 +10,11 @@
 //!
 //! The seed handle carries the filesystem ID and handle format. It is taken
 //! from the target's `:/export` via MOUNT when present, or supplied directly
-//! with `--seed-handle HEX`. Candidates are generated the same way `escape`
-//! does -- fingerprint-driven known roots first, then a sweep -- and a hit is
-//! accepted on NFS3_OK *or* NFS3ERR_ACCES (a squashed root is still a valid
-//! handle).
+//! with `--seed-handle HEX`. Candidates rewrite the seed's inode and
+//! generation across the requested range, in ascending order (a BTRFS seed
+//! sweeps subvolume IDs instead; an unrecognised seed tries that after the
+//! inode sweep, then NFSv2), and a hit is accepted on NFS3_OK *or*
+//! NFS3ERR_ACCES (a squashed root is still a valid handle).
 //!
 //! This is a read-only discovery tool: it never writes to the server. A
 //! handle is not itself read-write or read-only -- writability is a property
@@ -43,10 +44,11 @@ enum NfsVersion {
 /// Brute-force NFS file handles.
 ///
 /// Derives a seed handle (filesystem ID + format) by mounting the target
-/// export, or from an explicit `--seed-handle`, then generates candidate
-/// handles -- fingerprint-driven known roots first, then an inode/generation
-/// sweep -- and reports the first valid root. A hit is accepted on NFS3_OK or
-/// NFS3ERR_ACCES (a squashed root is still a valid handle), matching `escape`.
+/// export, or from an explicit `--seed-handle`, then sweeps the
+/// inode/generation range (subvolume IDs for a BTRFS seed) and reports every
+/// valid handle, the first root directory as the primary result. A hit is
+/// accepted on NFS3_OK or NFS3ERR_ACCES (a squashed root is still a valid
+/// handle), matching `escape`.
 ///
 /// Read-only: never writes to the server. Each hit carries a non-destructive
 /// writability hint from advisory ACCESS bits (the export's ro/rw flag and the

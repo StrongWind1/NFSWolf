@@ -2,18 +2,19 @@
 //! NFS operations.
 //!
 //! When the server returns NFS3ERR_ACCES, callers retry through a
-//! consistent sequence of identities: the file owner first, then the
-//! caller with the file's group, then root, then identities seen owning
-//! files on the export, then well-known service accounts. Centralising the
-//! order means the shell, the FUSE adapter, and the offensive subcommands
-//! all walk the same ladder, so behaviour is predictable across surfaces.
+//! consistent sequence of identities: the caller's own UID and GID claiming
+//! more groups first, then the file owner, then the caller with the file's
+//! group, then root, then identities seen owning files on the export, then
+//! well-known service accounts. Centralising the order means the shell, the
+//! FUSE adapter, and the offensive subcommands all walk the same ladder, so
+//! behaviour is predictable across surfaces.
 //!
 //! # UIDs and GIDs are searched separately
 //!
 //! POSIX grants access through the owner triad when the UID matches and
 //! through the group triad when the primary GID *or any supplementary GID*
 //! matches. AUTH_SYS lets the client claim up to 16 supplementary groups
-//! (RFC 5531 sec. 14), so every rung after the operator's own identity
+//! (RFC 5531 Appendix A), so every rung after the operator's own identity
 //! claims the file's group, the operator's `--gid`/`--aux-gids`, and the
 //! groups seen owning files, alongside whatever UID the rung tries. Group
 //! access then no longer depends on pairing the right UID with the right
@@ -30,7 +31,7 @@ use std::sync::{Mutex, PoisonError};
 use crate::proto::auth::{AuthSys, Credential};
 
 /// Most supplementary groups an AUTH_SYS credential carries (`gids<16>`,
-/// RFC 5531 sec. 14); knfsd enforces the same limit.
+/// RFC 5531 Appendix A); knfsd enforces the same limit.
 pub(crate) const MAX_GROUPS: usize = 16;
 
 /// How many observed identities get a ladder rung of their own. Each rung
@@ -167,8 +168,8 @@ pub(crate) fn identity_ladder(caller: &Identity, owner: Option<(u32, u32)>, mode
         }
     }
     // The caller's own UID and GID with the extended group list, ahead of
-    // everything else when the caller already owns the file's group: the
-    // pair rungs above cannot express "same identity, more groups".
+    // everything else: the pair rungs above cannot express "same identity,
+    // more groups".
     let widened = Identity::new(caller.uid, caller.gid, &rung_groups(caller.gid, file_gid, &caller.groups, &observed_gids));
     if widened != *caller && !ladder.contains(&widened) {
         ladder.insert(0, widened);
@@ -186,12 +187,13 @@ pub(crate) fn identity_ladder(caller: &Identity, owner: Option<(u32, u32)>, mode
 ///   2. (caller_uid, owner_gid) -- caller claiming the file group; works for
 ///      group-readable files when root is squashed (e.g. chrony gid=989)
 ///   3. (0, 0)                  -- root, works when export has no_root_squash
-///   4. Common service UIDs (nobody, 1000, www-data, mysql, postgres)
+///   4. Common service UIDs (nobody, 1000, www-data, mysql, postgres, 1001, 1002)
 ///
-/// Used by the shell (ls, cd, cat), the FUSE mount, and the offensive
-/// subcommands (escape, brute-handle, uid-spray) so every NFS operation
-/// gets the same automatic privilege escalation.
-/// The credential ladder: identities to try, in priority order.
+/// Test-only wrapper over [`credential_ladder_with`] with no mode and no
+/// observed identities. The shell (ls, cd, cat), the FUSE mount, and the
+/// offensive subcommands (escape, and uid-spray's path walk) reach the ladder
+/// through [`identity_ladder`], so every NFS operation gets the same
+/// automatic privilege escalation.
 ///
 /// AUTH_SYS lets a client assert any identity, so when an operation is refused
 /// the useful next move is to try a different one. This returns the candidates
@@ -207,7 +209,7 @@ pub(crate) fn identity_ladder(caller: &Identity, owner: Option<(u32, u32)>, mode
 /// UID/GID brute force is the `uid-spray` subcommand, because it is loud enough
 /// to be an explicit operator decision rather than an automatic fallback. The
 /// NFSv2 downgrade -- some servers apply `root_squash` on their v3 path but not
-/// their v2 one -- is not implemented; see the backlog.
+/// their v2 one -- is not automatic; it needs an explicit `--nfs-version 2`.
 #[cfg(test)]
 pub(crate) fn credential_ladder(caller: (u32, u32), owner: Option<(u32, u32)>) -> Vec<(u32, u32)> {
     credential_ladder_with(caller, owner, None, &[])

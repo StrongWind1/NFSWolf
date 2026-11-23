@@ -31,8 +31,9 @@ use crate::util::stealth::StealthConfig;
 ///
 /// Enumerates exports, detects authentication weaknesses, tests for escape
 /// vulnerabilities, and reports all findings with severity ratings. Every
-/// check runs unconditionally; the only knobs are which file paths to test
-/// and which UIDs/GIDs to spray across them.
+/// read-only check runs unconditionally; the write probes run only with
+/// `--allow-write`. The other knobs are which file paths to test and which
+/// UIDs/GIDs to try on them.
 ///
 /// Output:
 ///   default      ANSI-coloured human-readable summary on stdout
@@ -56,7 +57,8 @@ pub(crate) struct AnalyzeArgs {
     pub targets_file: Option<String>,
 
     /// Test if a remote file is readable after export escape.
-    /// Tries multiple credentials (root, shadow GIDs, current uid).
+    /// Tries every --test-read-uids x --test-read-gids pair (default: uid 0
+    /// with the root and shadow GIDs).
     /// Can be specified multiple times for different paths.
     /// Defaults to /etc/shadow when omitted.
     #[arg(long = "test-read", value_name = "PATH", help_heading = H_BEHAVIOR)]

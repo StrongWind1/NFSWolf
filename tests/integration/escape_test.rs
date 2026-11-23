@@ -41,7 +41,9 @@ fn make_linux_ext4_fh(inode: u32, generation: u32) -> Vec<u8> {
 /// trailing HMAC bytes (bytes 22..32) are non-zero.
 fn make_windows_fh(signed: bool) -> Vec<u8> {
     let mut data = vec![0u8; 32];
-    // First 22 bytes non-zero -> triggers Windows detection in fingerprint_os.
+    // First 22 bytes non-zero, so byte 1 is not the Linux `01 00` marker;
+    // fingerprint_os then calls a 32-byte handle Windows when bytes 22..32 are
+    // non-zero (the `signed` case).
     for b in &mut data[0..22] {
         *b = 0x01;
     }
@@ -174,7 +176,7 @@ fn xfs_escape_handle_targets_inode_128_by_default() {
 
 #[test]
 fn xfs_escape_candidates_cover_all_inode_sizes() {
-    // construct_xfs_escape_candidates must return handles for inodes 128, 64, 32
+    // make_xfs_candidates must return handles for inodes 128, 64, 32
     // covering all known mkfs.xfs configurations.
     let mut data = vec![
         0x01, 0x00, // version=1, auth=0
@@ -367,7 +369,7 @@ fn compound_uuid_at_root_inode_2_returns_none() {
 
 /// Extract inode number and FS type string from an XFS escape handle construction.
 fn make_xfs_escape_handle(fh_bytes: &[u8]) -> Option<(u32, &'static str)> {
-    // Mirror the logic of FileHandleAnalyzer::construct_escape_handle for XFS.
+    // Mirror the XFS rung of FileHandleAnalyzer::construct_root_candidates.
     if fh_bytes.len() < 4 || fh_bytes[0] != 0x01 || fh_bytes[1] != 0x00 {
         return None;
     }
@@ -507,7 +509,7 @@ async fn memfs_escape_attempt_fails_gracefully() {
     let fake_fh = nfs_v3::wire::nfs_fh3 { data: onc_xdr::Opaque::owned(escape_handle) };
     let res = nfs.getattr(&GETATTR3args { object: fake_fh }).await.expect("GETATTR RPC must succeed at protocol level");
 
-    // MemFs must reject an escape handle with BADHANDLE or STALE -- never panic or succeed.
+    // An error must be BADHANDLE or STALE; a success is tolerated below. Never a panic.
     match res {
         Nfs3Result::Err((stat, _)) => {
             assert!(matches!(stat, nfsstat3::NFS3ERR_BADHANDLE | nfsstat3::NFS3ERR_STALE), "escape handle must return BADHANDLE or STALE, got {stat:?}");

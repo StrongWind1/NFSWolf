@@ -13,17 +13,16 @@
 //! - **Null-attr readdir fix-up.** Some servers return entries with missing
 //!   attributes or handles. We re-LOOKUP those entries so the kernel sees
 //!   complete metadata.
-//! - **Auto-UID ladder (always on).** Any callback that returns EACCES
-//!   triggers the same credential-escalation ladder the interactive shell
-//!   uses (`engine::credential::credential_ladder`), and the resolved
-//!   (uid, gid) is cached per inode so future calls skip the search.
+//! - **Auto-UID ladder (always on).** Any callback that returns EACCES or
+//!   EPERM triggers the same credential-escalation ladder the interactive
+//!   shell uses (`engine::credential::identity_ladder`), and the resolved
+//!   identity (UID, GID and supplementary groups) is cached per inode so
+//!   future calls skip the search.
 //!
 //! fuser calls are synchronous but the NFS client is async. We capture a
 //! `tokio::runtime::Handle` at construction time and call `block_on` on
 //! it from the fuser worker threads -- those threads are not Tokio tasks,
 //! so blocking them does not stall the runtime that drives the pool.
-//!
-//! Toolkit API  --  not all items are used in currently-implemented phases.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -197,9 +196,9 @@ impl<O: ShellOps> std::fmt::Debug for NfsFuseConfig<O> {
 
 /// NFS FUSE adapter  --  presents an NFS export as a local FUSE mount.
 ///
-/// Created by `cli::mount::run()` and handed to `fuser::mount2()`. The
+/// Created by `cli::mount::run()` and handed to `fuser::mount()`. The
 /// credential ladder runs unconditionally on every callback; per-inode
-/// (uid, gid) winners are cached so we don't re-walk the ladder for the
+/// identity winners are cached so we don't re-walk the ladder for the
 /// same inode twice.
 pub(crate) struct NfsFuse<O: ShellOps> {
     /// Version-neutral NFS backend.
@@ -210,7 +209,7 @@ pub(crate) struct NfsFuse<O: ShellOps> {
     root_fh: ShellHandle,
     /// When true, WRITE / SETATTR / CREATE / etc. are forwarded; otherwise EACCES.
     allow_write: bool,
-    /// Per-inode (uid, gid) override discovered by the ladder.
+    /// Per-inode identity (UID, GID, groups) discovered by the ladder.
     cred_cache: Mutex<HashMap<u64, Identity>>,
     /// Per-directory readdir page cache, keyed by directory inode.
     readdir_cache: Mutex<HashMap<u64, Vec<ReaddirEntry>>>,
@@ -332,7 +331,7 @@ impl<O: ShellOps> NfsFuse<O> {
     ///
     /// Tries, in order: any per-inode cached credential, then the default
     /// credential. Only if BOTH are rejected with EACCES / EPERM does it
-    /// walk the rungs of `credential_ladder` -- so the happy path never
+    /// walk the rungs of `identity_ladder` -- so the happy path never
     /// pays for the owner-discovery GETATTR. The first attempt that does
     /// not return EACCES / EPERM wins; the winning credential is cached.
     ///

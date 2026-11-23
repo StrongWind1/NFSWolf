@@ -77,9 +77,9 @@ impl HostHealth {
 
 /// Per-host circuit breaker with sliding window and exponential cooldown.
 ///
-/// Trips when `error_threshold` fraction of the last `min_samples` events
-/// in the rolling `window` are transient failures. Recovers automatically
-/// after cooldown with jitter.
+/// Trips when the rolling `window` holds at least `min_samples` events and an
+/// `error_threshold` fraction of them are transient failures. Recovers
+/// automatically after cooldown with jitter.
 #[derive(Debug)]
 pub(crate) struct CircuitBreaker {
     hosts: DashMap<SocketAddr, HostHealth>,

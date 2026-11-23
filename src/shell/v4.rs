@@ -1,10 +1,11 @@
 //! NFSv4 backend for the unified shell.
 //!
 //! Implements `ShellOps` over a pooled `Nfs4Client`, giving the v4 shell all
-//! 52 commands. Stateless operations (LOOKUP, GETATTR, READDIR, anonymous READ)
-//! work without OPEN. Write operations lazily establish a session
-//! (SETCLIENTID + SETCLIENTID_CONFIRM) and use OPEN + WRITE + CLOSE per
-//! RFC 7530 S16.2.5.
+//! 46 commands. Stateless operations (LOOKUP, GETATTR, READDIR, anonymous READ)
+//! work without OPEN. WRITE goes out without an OPEN too, under the anonymous
+//! stateid and then the read-bypass stateid (RFC 7530 S9.1.4.3). Only file
+//! creation lazily establishes a session (SETCLIENTID + SETCLIENTID_CONFIRM),
+//! for its OPEN(CREATE) + CLOSE.
 
 use std::sync::Arc;
 
@@ -17,17 +18,18 @@ use crate::proto::nfs4::{Nfs4Client, PooledNfs4 as _};
 
 use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellFsStat, ShellHandle, ShellOps, ShellSetAttr, WriteReply, observe_entries, try_with_escalation};
 
-/// NFSv4 backend wrapping a pooled `Nfs4Client` with lazy session establishment.
-///
-/// Read operations use the anonymous stateid (no OPEN required). Write
-/// operations lazily create an `Nfs4Session` on first use, then go through the
-/// OPEN + WRITE + CLOSE lifecycle mandated by RFC 7530.
 /// Global counter for unique NFSv4 client names (prevents SETCLIENTID collisions).
 static V4_INSTANCE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// NFSv4 backend wrapping a pooled `Nfs4Client` with lazy session establishment.
+///
+/// READ uses the anonymous stateid and WRITE the anonymous or read-bypass
+/// stateid, so neither needs an OPEN. Creating a file lazily creates an
+/// `Nfs4Session` on first use for the OPEN(CREATE) + OPEN_CONFIRM + CLOSE it
+/// needs.
 pub(crate) struct V4Ops {
     client: Arc<Nfs4Client>,
-    /// Lazily initialized session for stateful operations (OPEN/WRITE/CLOSE).
+    /// Lazily initialized session for the stateful OPEN/OPEN_CONFIRM/CLOSE of file creation.
     session: tokio::sync::Mutex<Option<Nfs4Session>>,
     cred_cache: CredCache,
     /// Unique instance ID to prevent SETCLIENTID collisions between ephemeral
@@ -97,7 +99,7 @@ impl V4Ops {
             Some(ResOpData::Fh(fh)) => fh.clone(),
             _ => anyhow::bail!("GETFH result missing after OPEN"),
         };
-        // OPEN_CONFIRM if requested (OPEN4_RESULT_CONFIRM, RFC 7530 sec. 16.16.4).
+        // OPEN_CONFIRM if requested (OPEN4_RESULT_CONFIRM, RFC 7530 sec. 16.16.5).
         let final_stateid = if rflags & 0x0002 != 0 {
             let confirm_seqid = session.current_seqid();
             let cres = self.client.compound(vec![ArgOp::Putfh(fh.clone()), ArgOp::OpenConfirm { stateid: stateid.to_bytes(), seqid: confirm_seqid }]).await.map_err(rpc_err)?;
@@ -206,7 +208,7 @@ fn rpc_err<E: std::fmt::Display>(e: E) -> anyhow::Error {
 
 /// Build an `Fattr4` containing only the POSIX mode bits.
 ///
-/// Attribute 33 = word 1 bit 1 (RFC 7530 S5.8.2.8). The value is a u32
+/// Attribute 33 = word 1 bit 1 (RFC 7530 S6.2.2). The value is a u32
 /// XDR-encoded into `attrvals`.
 fn fattr4_with_mode(mode: u32) -> Fattr4 {
     // Word 0: nothing. Word 1: bit 1 = mode (attr 33).
@@ -273,8 +275,8 @@ fn pack_fattr4(fattr: &Fattr4) -> Vec<u8> {
 ///
 /// Encodes mode (attr 33), owner (attr 36), owner_group (attr 37), and size
 /// (attr 4) in bitmap order. Timestamps are not supported by this helper --
-/// NFSv4 time_access_set and time_modify_set have a complex union encoding
-/// that the decoder doesn't handle yet.
+/// NFSv4 time_access_set and time_modify_set are settime4 unions, which it
+/// does not encode.
 fn shell_setattr_to_fattr4(attrs: &ShellSetAttr) -> Fattr4 {
     let mut w0: u32 = 0;
     let mut w1: u32 = 0;

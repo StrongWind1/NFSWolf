@@ -6,7 +6,6 @@
 //!
 //! When a SOCKS5 proxy is configured the session is tunnelled through it.
 
-// Toolkit API  --  not all items are used in currently-implemented phases.
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -101,7 +100,7 @@ impl ConnectOpts {
 /// Health state of a pooled connection.
 #[derive(Debug)]
 pub(crate) struct ConnectionHealth {
-    /// When this connection was established (tracked for pool age-out).
+    /// When this connection was established.
     pub _created_at: Instant,
     /// When this connection last completed a successful call.
     pub last_used: Instant,
@@ -229,9 +228,10 @@ impl NfsConnection {
 
     /// Issue one RPC call on this connection.
     ///
-    /// Re-encodes the credential per call so each carries a fresh AUTH_SYS
-    /// stamp (RFC 1057 sec. 9.2); a repeated stamp lets a server answer from its
-    /// duplicate-request cache, which silently corrupts a UID sweep.
+    /// Re-encodes the credential per call, so each call carries a fresh AUTH_SYS
+    /// stamp (RFC 1057 sec. 9.2) and picks up a credential replaced through
+    /// `update_credential`. The stamp is not part of the server's
+    /// duplicate-request cache key; the XID is (see `proto::auth`).
     pub(crate) async fn call<C, R>(&mut self, program: u32, version: u32, proc: u32, args: &C) -> Result<R, onc_rpc_client::RpcError>
     where
         C: Pack + Send + Sync,

@@ -3,7 +3,7 @@
 //! Each method builds an op sequence, sends a single COMPOUND RPC, and returns
 //! the raw `CompoundRes` for the caller to interpret.
 //!
-//! `Nfs4DirectClient` holds one raw TCP connection to port 2049 and speaks no
+//! `Nfs4DirectClient` holds one raw TCP connection to the NFS port and speaks no
 //! MOUNT protocol, because NFSv4 has none -- the export tree is reached from
 //! PUTROOTFH instead.
 
@@ -22,16 +22,18 @@ use crate::util::stealth::StealthConfig;
 // Nfs4DirectClient  --  pool-free, single-connection NFSv4 client
 // =============================================================================
 
-/// NFSv4 client that connects directly to port 2049 without the MOUNT protocol.
+/// NFSv4 client that connects directly to the NFS port without the MOUNT protocol.
 ///
-/// Unlike `Nfs4Client` (pool-backed, requires NFSv3 MOUNT), this client holds a
-/// single raw TCP connection to the NFS port. Intended for two use cases:
+/// Unlike `Nfs4Client` (pool-backed, used by the v4 shell and `mount`), this
+/// client holds a single raw TCP connection to the NFS port. Intended for two
+/// use cases:
 ///
-/// 1. **Reachability probes** in the scanner and analyzer (single COMPOUND call).
-/// 2. **`--nfs-version 4` shell mode** (stateful session over one connection).
+/// 1. **Probes** in the scanner and analyzer, and NFSv4 version detection.
+/// 2. **`escape`**: NFSv4 seed gathering and upward (LOOKUPP) traversal.
 ///
 /// Stateless NFSv4.0: no clientid or lease management.  Each COMPOUND is
-/// sent using the anonymous principal (AUTH_NONE, null verifier).
+/// sent under the credential chosen at connect time (AUTH_NONE or AUTH_SYS)
+/// with a null verifier.
 pub(crate) struct Nfs4DirectClient {
     rpc: RpcClient<TokioIo<TcpStream>>,
     addr: SocketAddr,
@@ -84,10 +86,10 @@ impl Nfs4DirectClient {
     /// Connect with AUTH_SYS carrying auxiliary GIDs, via an optional SOCKS5 proxy.
     ///
     /// Like `connect_with_auth_proxy` but sends up to 16 supplementary GIDs
-    /// (RFC 5531 S14), so the v4 shell can use the shadow-GID trick the same way
-    /// the v3 shell does (e.g. `--aux-gids 42` to read /etc/shadow without
-    /// no_root_squash). `aux_gids` are the auxiliary groups only; the primary
-    /// `gid` is prepended automatically and the set is retained for reconnects.
+    /// (RFC 5531 S14), for the shadow-GID trick (e.g. `--aux-gids 42` to read
+    /// /etc/shadow without no_root_squash). `aux_gids` are the auxiliary groups
+    /// only; the primary `gid` is prepended automatically and the set is
+    /// retained for reconnects.
     #[expect(dead_code, reason = "v4 shell with aux-GID support not yet wired up")]
     pub(crate) async fn connect_with_groups_proxy(addr: SocketAddr, uid: u32, gid: u32, aux_gids: &[u32], hostname: &str, proxy: Option<&str>) -> anyhow::Result<Self> {
         use crate::proto::auth::AuthSys;
@@ -101,8 +103,9 @@ impl Nfs4DirectClient {
     /// Attach a stealth profile so each COMPOUND honors the configured pacing.
     ///
     /// Additive builder: the `connect*` constructors keep their signatures (used
-    /// by the scanner, analyzer, and v4 shell) and default to no stealth;
-    /// callers with a configured `StealthConfig` chain this after connecting.
+    /// by the scanner, analyzer, `escape`, and version detection) and default to
+    /// no stealth; callers with a configured `StealthConfig` chain this after
+    /// connecting.
     #[must_use]
     pub(crate) const fn with_stealth(mut self, stealth: StealthConfig) -> Self {
         self.stealth = stealth;
@@ -111,11 +114,10 @@ impl Nfs4DirectClient {
 
     /// Rebuild the RPC credential and reconnect the underlying TCP socket.
     ///
-    /// Called by the interactive NFSv4 shell when the operator runs `uid`,
-    /// `gid`, or `hostname` commands mid-session.  A full reconnect is required
-    /// because `RpcClient` owns the IO and does not expose a credential setter.
-    /// The retained `aux_gids` are re-applied (with the possibly-changed primary
-    /// `gid`) so the shadow-GID trick survives a mid-session identity change.
+    /// Nothing calls it: the v4 shell's `uid`, `gid` and `hostname` commands
+    /// switch identity through the pooled `Nfs4Client` instead. The retained
+    /// `aux_gids` are re-applied (with the possibly-changed primary `gid`) so
+    /// the shadow-GID trick survives a mid-session identity change.
     #[expect(dead_code, reason = "v4 shell identity-change path not yet wired up")]
     pub(crate) async fn reconnect_with_auth(&mut self, uid: u32, gid: u32, hostname: &str) -> anyhow::Result<()> {
         use crate::proto::auth::AuthSys;
@@ -212,10 +214,10 @@ impl Nfs4DirectClient {
     /// `maxcount` is returned across multiple calls, each ending with `eof=false`,
     /// and the client must resume from the last entry's cookie. This loops until
     /// `eof`, accumulating entries; a single READDIR would silently truncate large
-    /// directories (the v4 `ls` feeds export/file enumeration). The loop is bounded
-    /// by `MAX_READDIR_ENTRIES` so a hostile server (CLAUDE.md threat model) that
-    /// never sets `eof` cannot spin or exhaust memory -- the same defence the v3
-    /// shell's `try_readdirplus` paging uses.
+    /// directories (the scanner and `escape` enumerate exports with it). The loop
+    /// is bounded by `MAX_READDIR_ENTRIES` so a hostile server (DESIGN.md threat
+    /// model) that never sets `eof` cannot spin or exhaust memory -- the same
+    /// defence the v3 shell's `list_dir_v3` paging uses.
     ///
     pub(crate) async fn list_dir(&mut self, dir_fh: &[u8]) -> anyhow::Result<Vec<String>> {
         // Hard cap against a server that never signals eof (untrusted-server

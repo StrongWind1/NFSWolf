@@ -3,8 +3,8 @@
 //! The wire types live in `nfs_v4`; this module provides:
 //!
 //! - `Nfs4DirectClient` (in `compound.rs`): pool-free, single-connection client
-//!   for scanner/analyzer probes. Manages its own TCP socket, proxy tunnelling,
-//!   and stealth pacing.
+//!   for scanner, analyzer and `escape` probes. Manages its own TCP socket,
+//!   proxy tunnelling, and stealth pacing.
 //!
 //! - `Nfs4Client` (type alias below): the library client bound to
 //!   `PooledTransport`, giving the v4 shell circuit breaking, connection reuse,
@@ -12,8 +12,8 @@
 //!   v2 and v3 shells use.
 //!
 //! NFSv4.0 has no session state (v4.1 adds sessions via RFC 8881), so each
-//! COMPOUND is independent and pooling is safe. The stateful half of the
-//! protocol (OPEN, CLOSE, LOCK, delegations) is out of scope.
+//! COMPOUND is independent and pooling is safe: the clientid and open
+//! stateids that file creation uses belong to the client, not to a connection.
 //!
 //! Even when a server primarily serves NFSv3, the v4 endpoint is often active
 //! on the same port (2049) and answers questions v3 cannot:
@@ -23,9 +23,10 @@
 //! - The pseudo-filesystem exposes export boundaries via fsid changes.
 //! - READDIR still works when the v3 endpoint is filtered.
 //!
-//! Only the read-only subset is implemented. The stateful half of the protocol
-//! -- OPEN, CLOSE, LOCK, delegations, and the v4.1 session machinery -- is out
-//! of scope; see `nfs_v4` for the operations that are covered.
+//! READ, WRITE and SETATTR use the special stateids (RFC 7530 sec. 9.1.4.3);
+//! only file creation sets up a clientid (SETCLIENTID) for its OPEN(CREATE)
+//! and CLOSE (see `shell::v4`). LOCK, delegations, and the v4.1 session
+//! machinery are out of scope; see `nfs_v4` for the operations that are covered.
 
 /// NFSv4 wire types live in the protocol crate; re-exported under the name
 /// call sites already use.
@@ -39,10 +40,10 @@ pub(crate) mod compound;
 
 /// An NFSv4 client issuing calls through nfswolf's pooled transport.
 ///
-/// Unlike `Nfs4DirectClient` (single raw TCP socket, used by the scanner and
-/// analyzer), this type gets circuit breaking, connection reuse, stealth
-/// pacing, and zero-round-trip credential swaps -- the same policy surface as
-/// `proto::nfs3::Nfs3Client`.
+/// Unlike `Nfs4DirectClient` (single raw TCP socket, used by the scanner,
+/// analyzer and `escape`), this type gets circuit breaking, connection reuse,
+/// stealth pacing, and zero-round-trip credential swaps -- the same policy
+/// surface as `proto::nfs3::Nfs3Client`.
 pub(crate) type Nfs4Client = nfs_v4::Nfs4Client<crate::proto::transport::PooledTransport>;
 
 /// Hostname presented when no AUTH_SYS credential is configured.

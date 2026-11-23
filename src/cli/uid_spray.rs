@@ -1,8 +1,9 @@
 //! UID/GID brute-force as a last-resort credential discovery tool.
 //!
 //! Most of the time you should NOT need this: `shell` and `mount` already
-//! run an automatic credential ladder (owner -> root -> common service
-//! UIDs) on every NFS3ERR_ACCES, and `escape` produces a root handle
+//! run an automatic credential ladder (the caller with more groups, the
+//! owner, root, observed owners, then common service UIDs, see
+//! `engine::credential`) on every NFS3ERR_ACCES, and `escape` produces a root handle
 //! that bypasses export-level access checks entirely. Reach for
 //! `uid-spray` only when both of those have failed and you genuinely need
 //! to enumerate the UID/GID space against a single path -- typically to
@@ -22,8 +23,9 @@ use crate::util::stealth::StealthConfig;
 /// (RFC 1813 sec. 3.3.4), which has no equivalent in NFSv2.
 ///
 /// Last-resort credential discovery. This should not normally be needed:
-/// the auto-UID ladder built into `shell` and `mount` already tries owner,
-/// root, and common service UIDs on every ACCES, and `escape` bypasses
+/// the auto-UID ladder built into `shell` and `mount` already tries the
+/// owner, root, observed owners and common service UIDs, each claiming the
+/// file's and the operator's groups, on every ACCES, and `escape` bypasses
 /// export-level access checks entirely. `uid-spray` is included as a
 /// fallback when those don't pin down a working credential.
 ///

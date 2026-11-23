@@ -2,8 +2,8 @@
 //!
 //! Mounts an NFS export as a local FUSE filesystem so the operator can use
 //! ordinary tools (ls, find, cp, etc.) without a kernel NFS client.
-//! The `fuse` feature must be enabled; without it, the command prints an
-//! informational message and exits cleanly.
+//! The `mount` subcommand exists only when the `fuse` feature is enabled;
+//! without it (for example in the static musl build) clap does not offer it.
 
 use clap::Parser;
 
@@ -60,7 +60,7 @@ pub(crate) struct MountArgs {
     pub allow_write: bool,
 
     /// Immediately unmount from server after capturing the handle (stealth).
-    /// Has no effect with --handle, since no MOUNT was performed.
+    /// Rejected with --handle, and a no-op over NFSv4, since neither sends MOUNT.
     #[arg(long, help_heading = H_STEALTH)]
     pub hide: bool,
 }

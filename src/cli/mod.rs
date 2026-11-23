@@ -17,11 +17,11 @@ use clap::{Parser, Subcommand};
 
 // --- Help section headings ---------------------------------------------------
 //
-// Every `#[arg]` carries a `help_heading = H_xxx` so `--help` renders in fixed
+// Nearly every `#[arg]` carries a `help_heading = H_xxx` so `--help` renders in fixed
 // sections (Target / Identity / Permissions / Network / Stealth / Output /
-// Behavior). Section ordering follows declaration order of unique heading
-// strings, so the constants are listed below in the order we want them to
-// appear in `--help`.
+// Behavior). clap orders the sections by the first argument that uses each
+// heading -- a subcommand's own arguments first, then the globals -- not by
+// the order of the constants below.
 
 /// Where the toolkit gets the root file handle from (positional target,
 /// `--export`, or `--handle`).
@@ -105,7 +105,8 @@ pub(crate) struct Cli {
     pub timeout: Option<u64>,
 
     /// Override the NFS port (skip portmapper GETPORT). Applies to every
-    /// subcommand that opens an NFS connection.
+    /// subcommand that opens an NFS connection; scan adds it to the ports it
+    /// probes instead.
     #[arg(long, global = true, value_name = "PORT", help_heading = H_NETWORK)]
     pub nfs_port: Option<u16>,
 
@@ -282,7 +283,7 @@ pub(crate) struct GlobalOpts {
     pub rpc_port: Option<u16>,
     /// Skip all portmapper/rpcbind probes.
     pub skip_rpc: bool,
-    /// Skip all MOUNT daemon queries.
+    /// Skip MOUNT daemon queries in scan and analyze.
     pub skip_mountd: bool,
     /// Delay between operations in milliseconds.
     pub delay: u64,

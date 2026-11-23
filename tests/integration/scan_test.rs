@@ -139,8 +139,6 @@ async fn memfs_portmapper_responds_to_getport() {
 
 // --- In-process MemFs NFS server tests ---
 
-/// Start a MemFs-backed NFS server on an ephemeral port.
-/// Returns (server_task, port).
 use crate::helpers::{mount_client, nfs3_client, start_server};
 
 #[tokio::test]

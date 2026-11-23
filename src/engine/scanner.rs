@@ -517,7 +517,7 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
             if let Some(mp) = job.mount_port {
                 _ = mountd_ports.insert(mp);
             } else {
-                // Fallback: probe 2049 and 20048 with MOUNT NULL.
+                // Fallback: probe 2049 and 20048 with MOUNT EXPORT.
                 // Port 2049 TCP status is cached from Phase 1 -- avoid re-probing.
                 for &port in &[2049u16, 20048] {
                     let port_open = if port == 2049 {
@@ -591,7 +591,7 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
         job.stealth.wait().await;
         match timeout(probe_timeout, mount_client.list_exports(portmap_addr)).await {
             Ok(Ok(mut exports)) => {
-                // Probe MNT per export to discover auth flavors (RFC 1813 Appendix III).
+                // Probe MNT per export to discover auth flavors (RFC 1813 Appendix I).
                 for entry in &mut exports {
                     job.stealth.wait().await;
                     // Try MOUNT v3 MNT first (returns auth flavors + variable-length handle).

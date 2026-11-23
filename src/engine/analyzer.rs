@@ -5,13 +5,10 @@
 //! DoS (out of scope) or need manual testing.
 //!
 //! File access tests are generic  --  the caller specifies which paths
-//! to test and which UIDs/GIDs to try. Shadow GID defaults (42, 15)
-//! are provided as constants for convenience but not hardcoded into
+//! to test and which UIDs/GIDs to try. The shadow GID defaults (42, 15)
+//! come from `AnalyzeArgs::effective_test_gids` and are not hardcoded into
 //! the check logic.
 
-// Struct fields and enum variants are domain result types  --  individual docs
-// would repeat the field name. Finding IDs are documented under docs/security/.
-// Toolkit API  --  not all items are used in currently-implemented phases.
 use serde::{Deserialize, Serialize};
 
 /// Name of the temporary file the squash probes create and remove.
@@ -54,7 +51,7 @@ pub(crate) struct AnalysisResult {
     pub os_guess: Option<String>,
     /// Server implementation fingerprint from null-filename LOOKUP probe.
     ///
-    /// RFC 1813 sec. 3.3.3 requires NFS3ERR_ACCES for a zero-length filename,
+    /// RFC 1813 sec. 3.2 requires NFS3ERR_ACCES for a zero-length filename,
     /// but Linux knfsd rejects it at the XDR layer with RPC GARBAGE_ARGS.
     /// The divergence is a cheap, unauthenticated implementation discriminator.
     pub impl_fingerprint: Option<String>,
@@ -121,7 +118,7 @@ pub(crate) struct FileAccessTest {
 /// Metadata harvested from an NFS3ERR_ACCES or NFS3ERR_PERM denial response.
 ///
 /// Linux knfsd populates `post_op_attr` in error responses (fs/nfsd/nfs3xdr.c).
-/// RFC 1813 sec. 3.3 "strongly encourages" servers to return as much attribute
+/// RFC 1813 sec. 3.1 "strongly encourages" servers to return as much attribute
 /// data as possible on failure, so servers routinely disclose uid, gid, size,
 /// mode, and timestamps for files the caller cannot access. This feeds the
 /// credential ladder: knowing the file owner lets the attacker craft a targeted
@@ -228,7 +225,7 @@ pub(crate) struct AnalyzeConfig {
 /// Orchestrates all security checks against a single NFS server.
 ///
 /// Holds pool-backed protocol clients and dispatches to per-check helper functions.
-/// Each check is a free function to keep `analyze()` under the 80-line limit.
+/// Each check is a free function to keep `analyze()` short.
 pub(crate) struct Analyzer {
     /// Pool-backed NFSv3 client.
     pub nfs3: Arc<Nfs3Client>,
@@ -413,7 +410,7 @@ impl Analyzer {
             impl_fingerprint.clone_from(&null_filename_fp);
         }
 
-        // F-3.1 (Plaintext Traffic Interception): host-level transport-confidentiality
+        // F-3.1 (Plaintext Wire Protocol): host-level transport-confidentiality
         // check, backed by the auth flavors collected per export above.
         check_plaintext_transport(&export_analyses, &mut findings);
 
@@ -499,7 +496,7 @@ impl Analyzer {
 
         let nfs_port = self.net.nfs_port.unwrap_or(2049);
         check_auth_methods(&entry.path, &probe.auth_flavors, findings);
-        // NFSv4 probes: SECINFO, per-path SECINFO, SEC_LABEL, xattrs.
+        // NFSv4 probes: SECINFO, per-path SECINFO, SEC_LABEL, xattrs, LOOKUPP, cross-export.
         run_nfs4_export_checks(addr, nfs_port, &entry.path, findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
         run_handle_checks(addr, nfs_port, &fh, &entry.path, findings, self.net.proxy.as_deref(), &self.stealth, self.probe_timeout()).await;
 
@@ -507,7 +504,7 @@ impl Analyzer {
         // unrestricted chown detection (ownership hijacking).
         check_pathconf(&export_nfs3, &fh, &entry.path, findings).await;
 
-        // FSINFO: time_delta (Solaris fingerprint) and properties bitmask.
+        // FSINFO: time_delta (non-Linux fingerprint) and properties bitmask.
         check_fsinfo_properties(&export_nfs3, &fh, &entry.path, findings).await;
 
         // FSSTAT: disk capacity and inode pressure.
@@ -613,7 +610,7 @@ impl Analyzer {
                 findings.push(make_finding(
                     &FindingSpec {
                         // F-1.3: file readable via crafted UID/GID credential
-                        // (most commonly shadow GID injection, RFC 2623 S2.1).
+                        // (most commonly shadow GID injection, RFC 2623 S2.2.1).
                         id: "F-1.3",
                         title: "Sensitive file readable via UID/GID credential",
                         desc: &format!(
@@ -632,7 +629,7 @@ impl Analyzer {
             }
         }
 
-        // F-5.6: Metadata disclosed on access denial (RFC 1813 sec. 3.3).
+        // F-5.6: Metadata disclosed on access denial (RFC 1813 sec. 3.1).
         // Deduplicate by (operation, path) so repeated credential probes against
         // the same component do not inflate the evidence list.
         if !all_metadata_leaks.is_empty() {
@@ -1022,7 +1019,7 @@ fn check_plaintext_transport(exports: &[ExportAnalysis], findings: &mut Vec<Find
 /// Flag exports that support only AUTH_SYS (F-1.1) or mixed AUTH_SYS + Kerberos (F-1.7).
 ///
 /// AUTH_SYS is trivially spoofable  --  the server cannot verify UID/GID claims.
-/// RFC 2623 S2.1 documents this weakness.
+/// RFC 2623 S2.2.1 documents this weakness.
 ///
 /// When BOTH AUTH_SYS and Kerberos are advertised on the same export, an attacker
 /// can choose AUTH_SYS and bypass Kerberos entirely  --  there is no negotiation
@@ -1111,25 +1108,18 @@ fn check_auth_methods(export_path: &str, auth_flavors: &[u32], findings: &mut Ve
     }
 }
 
-/// Attempt to escape the export by constructing a handle targeting the filesystem root.
-///
-/// Uses `FileHandleAnalyzer::construct_escape_handle` to build an out-of-export handle,
-/// then confirms it by comparing READDIRPLUS results on the escape handle vs the export.
-/// Returns the confirmed filesystem-root handle when an escape is found (so the
-/// --test-read probes can walk from it), else None. The finding is appended only on
-/// confirmation, and BOTH the export-root and candidate READDIRPLUS must succeed -- a
-/// failed baseline read is a failed probe, not evidence of a boundary crossing.
 /// Test whether the filesystem root is reachable via a crafted handle (F-2.1).
 ///
-/// Tries all known root-inode candidates for the detected filesystem:
-///   - XFS: inode 128 (v5 default) and inode 64 (v4 / -i size=256)
-///   - ext4: inode 2
-///   - BTRFS: subvolume 256
+/// Runs `find_escape_root` (engine/escape.rs) through `Nfs3EscapeProbe`: the
+/// static root-inode table, BTRFS subvolumes (8), the filesystem-specific
+/// constructors, then a brute-force inode scan up to 100. A constructed
+/// candidate counts when GETATTR shows a directory that is not the export
+/// itself, or is refused with ACCES/PERM; a brute-force hit must be a
+/// directory other than the export that is also its own parent via LOOKUP "..".
 ///
-/// For each candidate, issues READDIRPLUS and compares the entry count to the
-/// export root.  A different count -- with both reads succeeding -- confirms the
-/// escape.  Using READDIRPLUS rather than GETATTR catches servers that accept
-/// GETATTR on the root but refuse it on the export.
+/// Returns the confirmed filesystem-root handle when an escape is found (so the
+/// --test-read probes can walk from it), else None. The finding is appended only
+/// on confirmation.
 async fn check_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) -> Option<FileHandle> {
     let probe = Nfs3EscapeProbe { client: nfs3 };
     let config = EscapeConfig { btrfs_subvols: 8, max_root_scan: 100, announce: false };
@@ -1194,7 +1184,7 @@ fn check_v2_downgrade(nfs_versions: &[u32], findings: &mut Vec<Finding>) {
 ///
 /// ypserv (program 100004) registered in portmapper means NIS is running.
 /// An attacker who discovers the NIS domain name can dump credential maps
-/// without authentication (RFC 1094 S2.3).
+/// without authentication.
 async fn run_nis_check(portmap: &PortmapClient, addr: SocketAddr, findings: &mut Vec<Finding>) {
     let Ok(nis) = portmap.detect_nis(addr).await else { return };
     if nis.ypserv_present {
@@ -1215,8 +1205,10 @@ async fn run_nis_check(portmap: &PortmapClient, addr: SocketAddr, findings: &mut
     }
 }
 
-/// Measure portmapper UDP amplification factor.
+/// Estimate portmapper UDP amplification factor.
 ///
+/// The estimate comes from the DUMP entry count fetched over TCP (see
+/// `PortmapClient::measure_amplification`), not a UDP measurement.
 /// A DUMP response much larger than the request means the host can be
 /// weaponized as a DDoS reflector. Factor >10x is considered significant.
 async fn run_amplification_check(portmap: &PortmapClient, addr: SocketAddr, findings: &mut Vec<Finding>) {
@@ -1323,10 +1315,6 @@ async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_version
     }
 }
 
-/// Check Windows file handle signing status.
-///
-/// All-zero HMAC bytes mean signing is disabled  --  arbitrary handle forgery is possible.
-///
 /// Checks that work with any file handle (no v3 client or specific version needed).
 ///
 /// Shared between the v3 main path and the v4 fallback path.
@@ -1336,6 +1324,10 @@ async fn run_handle_checks(addr: SocketAddr, nfs_port: u16, fh: &FileHandle, exp
     check_nfs_acl(addr, nfs_port, fh, export_path, findings, proxy, stealth, timeout).await;
 }
 
+/// Check Windows file handle signing status.
+///
+/// All-zero HMAC bytes mean signing is disabled  --  arbitrary handle forgery is possible.
+///
 /// Two detection paths: `fingerprint_os` recognises 32-byte v3 handles; the new
 /// `detect_windows_handle_version` also catches 28-byte v4.1 handles.
 fn check_windows_signing(fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
@@ -1498,8 +1490,7 @@ async fn check_btrfs_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_pa
     // outside the export. A bare GETATTR success proves nothing when the export
     // itself lives on the reconstructed subvolume (subvol 256, the typical export
     // target, is the first candidate). Require a working export baseline and confirm
-    // each candidate resolves to content that DIFFERS from the export root -- the
-    // same boundary guard check_escape (F-2.1) uses.
+    // each candidate resolves to content that DIFFERS from the export root.
     let Some(export_count) = count_readdirplus(nfs3, export_fh).await else { return };
     let candidates = FileHandleAnalyzer::construct_btrfs_subvol_handles(export_fh, 16);
     let mut hits = 0u32;
@@ -1537,8 +1528,8 @@ async fn check_btrfs_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_pa
 
 /// Detect nohide/crossmnt sub-mount exposure (F-7.3).
 ///
-/// Performs READDIRPLUS on the export root and then FSSTAT on any directory
-/// entry whose file handle resolves. A different fsid indicates a sub-mount
+/// Performs READDIRPLUS on the export root and then GETATTR on every entry
+/// that carries a file handle. A different fsid indicates a sub-mount
 /// (nohide/crossmnt is active). Per RFC 1813 S3.3.3, servers should not
 /// allow LOOKUP to cross mount points by default.
 async fn check_nohide(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
@@ -1730,7 +1721,7 @@ async fn check_squash_config(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_path
         ));
     } else if uid == PROBE_UID {
         // The forged non-root UID survived: the server trusted a credential it
-        // cannot verify (RFC 2623 S2.1). root_squash only remaps uid 0
+        // cannot verify (RFC 2623 S2.2.1). root_squash only remaps uid 0
         // (RFC 1813 S4.4), so an attacker claiming the UID owning a file reads or
         // writes it with no Kerberos and no privileged port.
         findings.push(make_finding(
@@ -1755,7 +1746,7 @@ async fn check_squash_config(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_path
 
 /// Infer the server's squash mode from the observed UID of a test file.
 ///
-/// Per RFC 1813 S7.7.1 and `exports(5)`, the `anonuid` / `anongid` settings
+/// Per RFC 1813 S4.4 and `exports(5)`, the `anonuid` / `anongid` settings
 /// control what ownership a squashed request gets:
 /// - `ANON_UID_ROOT` (0): `anonuid=0`  --  critical, squash maps to root
 /// - `ANON_UID_NOBODY` (65534): standard `all_squash` with nobody/nogroup
@@ -1785,12 +1776,8 @@ pub(crate) fn infer_squash_mode(observed_uid: u32, probe_uid: u32) -> SquashProb
     }
 }
 
-/// Probe NFSv4 SECINFO for auth-flavor issues (F-3.4 AUTH_SYS-only, F-1.7 mixed).
-///
-/// SECINFO (RFC 7530 S18.29) returns the actual required auth methods per directory,
-/// independent of the NFSv3 MOUNT auth flavor list.  AUTH_SYS-only NFSv4 means
-/// an attacker can spoof arbitrary UID/GID credentials even when accessing via NFSv4
-/// Run all per-export NFSv4 checks: SECINFO, per-path SECINFO, SEC_LABEL, xattrs.
+/// Run all per-export NFSv4 checks: SECINFO, per-path SECINFO, SEC_LABEL, xattrs,
+/// LOOKUPP escape, cross-export lateral access.
 ///
 /// Extracted from `analyze_export` to keep cognitive complexity below the threshold.
 async fn run_nfs4_export_checks(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
@@ -1918,6 +1905,11 @@ fn emit_secinfo_findings(entries: &[nfs_v4::SecInfoEntry], source: &str, export_
     }
 }
 
+/// Probe NFSv4 SECINFO for auth-flavor issues (F-3.4 AUTH_SYS-only, F-1.7 mixed).
+///
+/// SECINFO (RFC 7530 S16.31) returns the actual required auth methods per directory,
+/// independent of the NFSv3 MOUNT auth flavor list.  AUTH_SYS-only NFSv4 means
+/// an attacker can spoof arbitrary UID/GID credentials even when accessing via NFSv4
 /// (F-3.4: TLS downgrade not enforced  --  RPCSEC_GSS not required).  Mixed
 /// AUTH_SYS + Kerberos means the attacker can choose AUTH_SYS and bypass Kerberos
 /// entirely (F-1.7, RFC 2203 S5.2.1).
@@ -2374,13 +2366,13 @@ async fn check_nfs4_xattrs(addr: SocketAddr, nfs_port: u16, export_path: &str, f
     ));
 }
 
-// --- AUTH_TOOWEAK oracle (RFC 5531 S8.3) ---
+// --- AUTH_TOOWEAK oracle (RFC 5531 S9) ---
 
 /// Probe whether the server enforces stronger auth than AUTH_SYS at the NFS
 /// operation level.
 ///
 /// MOUNT may accept AUTH_SYS (returning a handle and auth_flavors) while the
-/// NFS server rejects AUTH_SYS operations with AUTH_TOOWEAK (RFC 5531 S8.3).
+/// NFS server rejects AUTH_SYS operations with AUTH_TOOWEAK (RFC 5531 S9).
 /// This catches the case where Kerberos is enforced for NFS operations but not
 /// for MOUNT, which is common in mixed environments.
 async fn check_auth_tooweak(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
@@ -2458,7 +2450,8 @@ async fn check_auth_none_leak(addr: SocketAddr, nfs_port: u16, root_fh: &FileHan
 /// Sends a NULL RPC with AUTH_TLS (flavor 7) credential and a verifier
 /// containing the ASCII string "STARTTLS". If the server responds with
 /// MSG_ACCEPTED and "STARTTLS" in the reply verifier, TLS is available.
-/// The probe result is stored on the analyzer for use by `check_plaintext_transport`.
+/// An accepted probe is reported as F-3.8; `check_plaintext_transport` does not
+/// use the result.
 async fn check_auth_tls(addr: SocketAddr, nfs_port: u16, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
     use onc_rpc_client::RpcTransport as _;
     use onc_rpc_client::rpc::{auth_flavor, opaque_auth};
@@ -2653,7 +2646,7 @@ fn format_epoch(secs: u64) -> String {
 
 // --- FSINFO properties (F-5.10) ---
 
-/// RFC 1813 S3.3.18 filesystem properties bitmask constants.
+/// RFC 1813 S3.3.19 (FSINFO) filesystem properties bitmask constants.
 const FSF3_LINK: u32 = 0x0001;
 const FSF3_SYMLINK: u32 = 0x0002;
 #[expect(dead_code, reason = "referenced in evidence formatting only")]
@@ -2663,7 +2656,7 @@ const FSF3_CANSETTIME: u32 = 0x0010;
 
 /// Extract FSINFO time_delta and properties bitmask.
 ///
-/// `time_delta` of {0, 1000} (1-microsecond) is a Solaris fingerprint signal
+/// `time_delta` of {0, 1000} (1-microsecond) is a non-Linux fingerprint signal
 /// (Linux uses nanosecond granularity). Missing `FSF3_LINK`/`FSF3_SYMLINK`
 /// reduces the symlink/hardlink attack surface.
 async fn check_fsinfo_properties(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
@@ -2724,8 +2717,7 @@ async fn check_fsinfo_properties(nfs3: &Nfs3Client, root_fh: &FileHandle, export
 
 /// Check disk capacity and inode pressure via FSSTAT.
 ///
-/// Low `avail_files` relative to `total_files` signals inode exhaustion
-/// DoS potential.
+/// Fewer than 1000 `avail_files` signals inode exhaustion DoS potential.
 async fn check_fsstat_capacity(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
     let Ok(stat) = nfs3.stat_fs(root_fh).await else { return };
     if stat.total_files == 0 {
@@ -2833,8 +2825,10 @@ async fn check_write_verifier(nfs3: &Nfs3Client, root_fh: &FileHandle, export_pa
 ///
 /// Probes rquotad (program 100011 v1) on the portmapper-resolved port.
 /// GETQUOTA with a UID returns disk usage if the UID has a quota record
-/// or has consumed any space. Active UIDs feed the credential ladder for
-/// targeted spraying. The `bsize` field leaks the filesystem block size.
+/// or has consumed any space. The finding lists the active UIDs so the
+/// operator can target them (`--uid`, `uid-spray`); nothing feeds them to the
+/// credential ladder automatically. The `bsize` field leaks the filesystem
+/// block size.
 async fn check_rquota(portmap: Option<&PortmapClient>, addr: SocketAddr, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
     // rquotad has no fixed port; without the portmapper (--skip-rpc) there is
     // nothing to probe. RQUOTA is program 100011 (RFC 1094 era, rquota.x).
@@ -2928,7 +2922,7 @@ async fn check_rquota(portmap: Option<&PortmapClient>, addr: SocketAddr, export_
 
 /// Fingerprint the NFS server implementation by sending a zero-length filename LOOKUP.
 ///
-/// RFC 1813 sec. 3.3.3 says LOOKUP with a null-string filename must return
+/// RFC 1813 sec. 3.2 says LOOKUP with a null-string filename must return
 /// NFS3ERR_ACCES.  Linux knfsd rejects the request at the XDR decode layer
 /// before the NFS procedure runs, surfacing as RPC GARBAGE_ARGS instead.
 /// This one-call divergence is an unauthenticated, cheap implementation
@@ -2945,7 +2939,7 @@ async fn check_null_filename_fingerprint(nfs3: &Nfs3Client, root_fh: &FileHandle
     match nfs3.lookup(&args).await {
         Ok(Nfs3Result::Err((nfsstat3::NFS3ERR_ACCES, _))) => {
             // Spec-conformant: server parsed the XDR and returned the mandated
-            // status for a null-string filename (RFC 1813 sec. 3.3.3).
+            // status for a null-string filename (RFC 1813 sec. 3.2).
             "Spec-conformant (null-filename -> NFS3ERR_ACCES)".to_owned()
         },
         Ok(Nfs3Result::Err((status, _))) => {
@@ -3396,9 +3390,10 @@ async fn discover_v4_exports(addr: SocketAddr, nfs_port: u16, proxy: Option<&str
 /// IS the real filesystem — there are no fsid boundaries and no child exports.
 ///
 /// Checks whether the pseudo-root has real file content (non-empty READDIR) by
-/// issuing PUTROOTFH + READDIR.  If the root contains entries, the server is a
-/// flat namespace and we return a synthetic export entry for "/" so the analyzer's
-/// per-export checks can run.
+/// issuing PUTROOTFH + READDIR, then SECINFO on the first entry.  If the root
+/// contains entries and SECINFO succeeds, the server is a flat namespace and we
+/// return a synthetic export entry for "/" so the analyzer's per-export checks
+/// can run.
 async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) -> Option<ExportEntry> {
     use crate::proto::nfs4::types::ArgOp;
 

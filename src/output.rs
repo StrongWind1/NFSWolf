@@ -48,7 +48,7 @@ pub(crate) fn status_err(msg: &str) -> String {
 
 // --- section headers ---------------------------------------------------------
 
-/// Print a bold section header:  `---  TITLE  -------------------------------`
+/// Print a bold section header:  `  TITLE  -------------------------------`
 pub(crate) fn section_header(title: &str) {
     let line = format!("  {}  {}", title, "-".repeat(60usize.saturating_sub(title.len() + 4)));
     println!("{}", line.bold().white());

@@ -94,7 +94,7 @@ impl fmt::Display for PortReachability {
 
 // --- Version range (PROG_MISMATCH hint) -------------------------------------
 
-/// NFS version range from an RPC PROG_MISMATCH reply (RFC 1831 S13).
+/// NFS version range from an RPC PROG_MISMATCH reply (RFC 1831 S8).
 ///
 /// When a version probe is rejected with PROG_MISMATCH, the server includes
 /// the contiguous range of supported versions `(low, high)`.  This is "free

@@ -1,5 +1,6 @@
-//! Shared connection / lookup helpers used by the offensive subcommands
-//! (`escape`, `uid-spray`, `brute-handle`).
+//! Shared connection / lookup helpers, used mostly by the offensive
+//! subcommands (`escape`, `uid-spray`, `brute-handle`); the MOUNT-client and
+//! GID-list helpers are used by every subcommand that mounts.
 //!
 //! These are pulled out of the individual subcommand files because all
 //! three need the same primitives: parse a `<TARGET>` into a `SocketAddr`,
@@ -35,9 +36,8 @@ pub(crate) fn make_mount_client(globals: &GlobalOpts) -> NfsMountClient {
 
 /// Parse a host string into a `SocketAddr` using the default NFS port (2049).
 ///
-/// Thin wrapper over [`parse_addr_with_port`] with no `--nfs-port` override,
-/// kept with a stable signature for callers that do not thread the global
-/// flag (e.g. `scan`).
+/// Test-only shorthand for [`parse_addr_with_port`] with no `--nfs-port`
+/// override.
 ///
 /// Accepts the same `<TARGET>` shapes as the rest of the CLI:
 /// `host`, `host:port`, `host:/export` (export portion ignored here), and
@@ -146,9 +146,10 @@ pub(crate) fn build_gid_list(gid: u32, aux_gids: &[u32]) -> Vec<u32> {
 /// Walk a path component-by-component from a root handle, retrying with
 /// escalated credentials on `NFS3ERR_ACCES`.
 ///
-/// The escalation ladder mirrors the one the shell and FUSE adapter use
-/// (see `engine::credential::credential_ladder`): owner first, then root,
-/// then well-known service accounts. File handles are bearer tokens
+/// The escalation ladder is the one the shell and FUSE adapter use
+/// (`engine::credential::identity_ladder`): the caller with more groups,
+/// the owner, the caller with the owner's group, root, then well-known
+/// service accounts (no observed owners here). File handles are bearer tokens
 /// (RFC 1094 S2.3.3), so every successful escalation produces a handle
 /// the caller can use with any later credential.
 pub(crate) async fn lookup_path(client: &Nfs3Client, root: &FileHandle, path: &str) -> anyhow::Result<FileHandle> {
@@ -358,8 +359,7 @@ mod tests {
 
     #[test]
     fn parse_addr_with_port_none_is_default() {
-        // `None` keeps the historical default so `scan` and other unthreaded
-        // callers are unaffected.
+        // `None` keeps the default NFS port.
         assert_eq!(parse_addr_with_port("192.168.1.10", None).unwrap().port(), 2049);
     }
 

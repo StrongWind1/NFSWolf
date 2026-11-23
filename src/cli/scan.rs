@@ -4,7 +4,8 @@
 //! confirms versions via direct NULL/COMPOUND probes, enumerates exports via
 //! the MOUNT protocol and NFSv4 READDIR, and reports connected clients.
 //!
-//! No file-level NFS operations (no MNT, no GETATTR, no READ) -- that is
+//! MNT (then UMNT) is sent per export only to read its auth flavors and root
+//! handle. No file-level NFS operations (no GETATTR, no READ) -- that is
 //! `analyze` and `shell` territory.
 
 use std::path::PathBuf;
@@ -62,16 +63,17 @@ pub(crate) struct ScanArgs {
 
     /// Additional NFS port(s) to probe (comma-delimited). Added to the set of
     /// portmapper-discovered NFS ports (does not replace portmapper discovery or
-    /// the 2049 fallback). The global `--nfs-port` override is also added to the
-    /// probe set, so both flags extend the ports scanned.
+    /// port 2049, which is always probed). The global `--nfs-port` override is
+    /// also added to the probe set, so both flags extend the ports scanned.
     #[arg(long, value_delimiter = ',', value_name = "PORT,...", help_heading = H_BEHAVIOR)]
     pub probe_port: Vec<u16>,
 
     /// After discovery, automatically attempt an export escape (subtree_check
     /// bypass) against every discovered export path. On success, prints a
     /// ready-to-run `nfswolf shell --handle` command for the escaped filesystem
-    /// root. The escape probe runs as uid=0 (to tell root_squash apart from a
-    /// rejected handle); honours --proxy and --delay/--jitter.
+    /// root. Each attempt is the `escape --fast` pipeline, run as the global
+    /// --uid/--gid; honours --proxy, --nfs-port, --mount-port and
+    /// --delay/--jitter.
     #[arg(long, help_heading = H_BEHAVIOR)]
     pub auto_escape: bool,
 
@@ -123,7 +125,7 @@ pub(crate) async fn run(args: ScanArgs, globals: &GlobalOpts) -> anyhow::Result<
 
     // Extra ports to probe: the scan-local --probe-port list plus the global
     // --nfs-port override (so the global flag is honoured by scan rather than
-    // silently ignored), on top of portmapper discovery and the 2049 fallback.
+    // silently ignored), on top of portmapper discovery and port 2049.
     let mut probe_ports = args.probe_port.clone();
     if let Some(p) = globals.nfs_port {
         probe_ports.push(p);
@@ -212,8 +214,8 @@ struct AutoEscapeResult {
 /// ready-to-run `nfswolf shell --handle` command for each one that breaks out
 /// to the filesystem root.
 ///
-/// Reuses the shared `escape::find_escape` primitive so the bypass logic is
-/// identical to the standalone `escape` subcommand. Escapes run with bounded
+/// Reuses `escape::run_fast` (the `escape --fast` pipeline) so the bypass
+/// logic is identical to the standalone `escape` subcommand. Escapes run with bounded
 /// concurrency (mirroring the scan fan-out); results are collected and printed
 /// in host/export order once every attempt completes.
 async fn run_auto_escape(results: &[HostResult], globals: &GlobalOpts, concurrency: usize) {
@@ -242,7 +244,8 @@ async fn run_auto_escape(results: &[HostResult], globals: &GlobalOpts, concurren
     eprintln!("{}", crate::output::status_info(&format!("Auto-escape: attempting export breakout on {} path(s)...", targets.len())));
 
     // Bounded-concurrency escape pass, mirroring the scan fan-out. Cap below the
-    // scan concurrency since each escape is heavier (MOUNT + up to ~200 GETATTRs).
+    // scan concurrency since each escape is heavier (MOUNT, a LOOKUP ".." walk,
+    // and GETATTR/LOOKUP probes per candidate).
     let limit = concurrency.clamp(1, 32);
     let sem = Arc::new(Semaphore::new(limit));
     let collected = Arc::new(Mutex::new(Vec::<AutoEscapeResult>::new()));
@@ -259,10 +262,11 @@ async fn run_auto_escape(results: &[HostResult], globals: &GlobalOpts, concurren
         let g = globals.clone();
         let handle = tokio::spawn(async move {
             let _permit = sem.acquire_owned().await;
-            // The NFSv3 client has no per-call timeout, so a half-open host that
-            // completes the TCP handshake but never answers an RPC would hang this
-            // escape task -- and the join loop waits for every task, stalling the
-            // whole scan. Bound the full escape per host (scales with --timeout).
+            // Each pooled RPC has only a fixed 30 s deadline and an escape makes
+            // many calls, so a half-open host that completes the TCP handshake but
+            // never answers would stall this escape task for minutes -- and the
+            // join loop waits for every task, stalling the whole scan. Bound the
+            // full escape per host (scales with --timeout).
             let per_host = Duration::from_millis(g.timeout_ms_or(DEFAULT_PROBE_TIMEOUT_MS).saturating_mul(10).max(15_000));
             let outcome = match tokio::time::timeout(per_host, escape::run_fast(&host, &export, &g)).await {
                 Ok(Ok(att)) => Ok(att),
@@ -385,7 +389,7 @@ fn is_blank_cell(s: &str) -> bool {
     s.is_empty() || s == "--"
 }
 
-/// Render the :111 column.
+/// Render the RPC Port 111 column.
 fn render_portmap(reach: &crate::engine::scan_types::PortReachability, scan_udp: bool) -> String {
     use crate::engine::scan_types::PortReachability;
     if scan_udp {

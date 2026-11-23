@@ -1,14 +1,15 @@
 //! Version-neutral types and the `ShellOps` trait.
 //!
 //! Every shell command is written against `ShellOps` rather than a specific
-//! NFS version. `V3Ops` and `V2Ops` implement the trait, so the shell gets
-//! both versions for free.
+//! NFS version. `V2Ops`, `V3Ops` and `V4Ops` implement the trait, so the shell
+//! gets all three versions for free.
 
 // ---------------------------------------------------------------------------
 // Shared constants
 // ---------------------------------------------------------------------------
 
-/// Read/write chunk size used by `get`, `put`, and the `read_file` helpers.
+/// Transfer size `get`, `put` and `read_file` fall back to when the server
+/// does not report one ([`IoSizes::DEFAULT`]).
 pub(crate) const CHUNK_SIZE: u32 = 65_536; // 64 KiB
 
 /// Maximum bytes read by `read_file` / `download_file` before bailing.
@@ -70,7 +71,8 @@ pub(crate) struct WriteReply {
 // Version-neutral types
 // ---------------------------------------------------------------------------
 
-/// File type, covering the union of NFSv2 `FType` and NFSv3 `FileType`.
+/// File type, covering the union of NFSv2 `FType`, NFSv3 `FileType` and
+/// NFSv4 `Nfs4FileType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellFileType {
     Regular,
@@ -364,7 +366,7 @@ pub(crate) struct ShellEntry {
     pub handle: Option<ShellHandle>,
 }
 
-/// Opaque file handle that works for both v2 (fixed 32) and v3 (variable).
+/// Opaque file handle that works for v2 (fixed 32) and v3/v4 (variable).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ShellHandle(pub Vec<u8>);
 

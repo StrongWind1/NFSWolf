@@ -11,11 +11,13 @@
 //!
 //! - colon-form + `--export`: ambiguous, error.
 //! - colon-form + `--handle`: ambiguous, error.
-//! - `--export` + `--handle`: already mutually exclusive in clap
-//!   (`group = "source"`); we also reject here as a safety net.
+//! - `--export` + `--handle`: mutually exclusive in clap for `mount`
+//!   (`group = "source"`); rejected here for every subcommand.
 //! - Bare host with no source: the caller decides whether that is
-//!   allowed.  Some subcommands only need the host (e.g. `brute-handle`,
-//!   `scan`, `analyze`); most require an explicit export.
+//!   allowed.  `shell`, `brute-handle`, `clean` and `escape` (without
+//!   `--fast`) accept a bare host; `mount`, `uid-spray` and
+//!   `escape --fast` require an export.  `scan` and `analyze` do not use
+//!   this parser.
 
 use std::net::{IpAddr, ToSocketAddrs as _};
 
@@ -120,8 +122,8 @@ fn split_host_export(s: &str) -> anyhow::Result<(&str, Option<&str>)> {
 /// Resolve `host` to an `IpAddr`, accepting IPv4 / IPv6 / bracketed-IPv6
 /// literals and DNS names.  Bracketed IPv6 has the brackets stripped before
 /// parsing.  When the input is not a literal it is resolved through the system
-/// resolver (the first returned address wins), matching how `scan` resolves
-/// targets (`src/engine/scanner.rs`).
+/// resolver (the first returned address wins; `scan` keeps every returned
+/// address, see `src/engine/scanner.rs`).
 pub(crate) fn resolve_host(host: &str) -> anyhow::Result<IpAddr> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     // Fast path: a numeric literal needs no DNS lookup.

@@ -21,7 +21,7 @@ fn fuzz_bytes() -> impl Strategy<Value = Vec<u8>> {
     proptest::collection::vec(any::<u8>(), 0..1024)
 }
 
-// --- XDR primitives (nfswolf-xdr) ---
+// --- XDR primitives (onc-xdr) ---
 
 proptest! {
     #![proptest_config(fuzz_config())]
@@ -52,7 +52,7 @@ proptest! {
     }
 }
 
-// --- NFSv3 types (nfswolf-nfs3) ---
+// --- NFSv3 types (nfs-v3) ---
 
 proptest! {
     #![proptest_config(fuzz_config())]
@@ -83,7 +83,7 @@ proptest! {
     }
 }
 
-// --- NFSv4 types (nfswolf-nfs4) ---
+// --- NFSv4 types (nfs-v4) ---
 
 proptest! {
     #![proptest_config(fuzz_config())]
@@ -101,7 +101,7 @@ proptest! {
     }
 }
 
-// --- RPC types (nfswolf-rpc) ---
+// --- RPC types (onc-rpc-client) ---
 
 proptest! {
     #![proptest_config(fuzz_config())]
@@ -118,7 +118,7 @@ proptest! {
     }
 }
 
-// --- NFSv2 types (nfswolf-nfs2) ---
+// --- NFSv2 types (nfs-v2) ---
 
 proptest! {
     #![proptest_config(fuzz_config())]

@@ -1,13 +1,13 @@
 //! Analyzer integration tests against an in-process MemFs NFS server.
 //!
-//! Verifies that the analyzer correctly detects findings from live protocol
-//! interactions.  Tests use the same MemFs + NFSTcpListener setup as scan_test.rs.
+//! Verifies, through live protocol interactions, the server behaviour that the
+//! analyzer's checks rely on; the analyzer itself is not invoked. Tests use the
+//! same MemFs + NFSTcpListener setup as scan_test.rs.
 //!
 //! Coverage:
 //! - Wildcard ACL detection (F-7.1): MemFs exports to `*` by default.
 //! - AUTH_SYS-only detection (F-1.1): MemFs advertises no Kerberos.
 //! - File handle fingerprint: root handle is non-empty with recognizable format.
-//! - No false-positive escape: MemFs handles are synthetic and escape fails gracefully.
 
 use onc_rpc_client::transport::DirectTransport;
 use std::time::Duration;
@@ -25,7 +25,7 @@ use crate::helpers::{mount_client, portmap_client, start_server};
 #[tokio::test]
 async fn memfs_export_has_wildcard_acl() {
     // MemFs exports to "*" (all hosts) by default.
-    // Analyzer::check_export_acls() should flag this as F-7.1.
+    // analyzer::check_export_acls() should flag this as F-7.1.
     let config = MemFsConfig::default();
     let (_server, port) = start_server(config).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -37,7 +37,7 @@ async fn memfs_export_has_wildcard_acl() {
 
     // MemFs exports are world-accessible (no host restriction by default).
     // The analyzer flags this as F-7.1 (wildcard ACL).
-    // We just verify at least one export was returned -- the path is non-empty.
+    // We just verify at least one export was returned.
     assert!(!export_list.is_empty(), "MemFs must advertise at least one export");
 }
 
@@ -45,8 +45,8 @@ async fn memfs_export_has_wildcard_acl() {
 
 #[tokio::test]
 async fn memfs_advertises_auth_sys_no_kerberos() {
-    // MemFs MNT response advertises AUTH_SYS (flavor 1) only.
-    // Analyzer::check_auth_methods() should flag this as F-1.1 (no Kerberos).
+    // MemFs MNT response advertises AUTH_NONE (0) and AUTH_SYS (1), no Kerberos.
+    // analyzer::check_auth_methods() should flag this as F-1.1 (no Kerberos).
     let mut config = MemFsConfig::default();
     config.add_file("/test.txt", b"data".as_slice());
 
@@ -69,7 +69,8 @@ async fn memfs_advertises_auth_sys_no_kerberos() {
 #[tokio::test]
 async fn memfs_root_handle_is_non_empty() {
     // The file handle returned by MNT is the bearer token for all file operations.
-    // Analyzer::check_handle_entropy() and fingerprint_os/fs() work on this handle.
+    // analyzer::check_handle_entropy() and FileHandleAnalyzer::fingerprint_os/fs()
+    // work on this handle.
     let mut config = MemFsConfig::default();
     config.add_file("/dummy.txt", b"x".as_slice());
 

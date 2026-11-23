@@ -1,8 +1,9 @@
 //! NFSv3 protocol integration tests using an in-process MemFs NFS server.
 //!
 //! Covers the procedures and invariants not exercised by scan_test.rs:
-//! READDIRPLUS, AUTH_SYS stamp uniqueness, circuit breaker discrimination
-//! (transient vs permission errors), and connection health checks.
+//! READDIR and READDIRPLUS, sequential calls (XID uniqueness), ACCESS,
+//! FSSTAT/FSINFO/PATHCONF, WRITE/CREATE/REMOVE, invalid handles, the
+//! bearer-token property, and the capped domain listings and reads.
 
 use std::time::Duration;
 
@@ -81,13 +82,13 @@ async fn readdirplus_entries_carry_attributes() {
     }
 }
 
-// --- AUTH_SYS stamp uniqueness ---
+// --- XID uniqueness ---
 
 #[tokio::test]
 async fn each_rpc_call_produces_a_different_xid() {
     // Two sequential GETATTR calls must have different XIDs  --  the RPC library
-    // increments XID per call. This is a proxy for stamp uniqueness since we
-    // can't inspect the AUTH_SYS stamp directly from the client side.
+    // increments XID per call. This client sends AUTH_NONE, so no AUTH_SYS
+    // stamp is involved.
     let config = MemFsConfig::default();
     let (_srv, port) = start_server(config).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
