@@ -18,6 +18,6 @@ const required = ["index.html", "sitemap.xml"].map((name) => path.join(site, nam
 const missing = required.filter((file) => !fs.existsSync(file));
 
 if (missing.length > 0) {
-  console.error(`No built site at ${site} (missing ${missing.map((file) => path.basename(file)).join(", ")}). Run \`make docs\` first.`);
+  console.error(`No built site at ${site} (missing ${missing.map((file) => path.basename(file)).join(", ")}). Run \`uv run --group docs mkdocs build --strict\` first.`);
   process.exitCode = 1;
 }

@@ -311,7 +311,7 @@ dist: $(DIST_DEPS)
 # -- Size reporting -------------------------------------------------------------
 
 # Show sizes for all artifacts present in dist/ (local + any from CI).
-size: build
+size:
 	@echo "Binary sizes:"
 	@ls -lh $(DIST)/$(BIN)-linux-x86_64 2>/dev/null \
 		| awk '{print "  linux-x86_64 (musl):            " $$5}' || true
