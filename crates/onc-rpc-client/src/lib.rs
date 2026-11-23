@@ -16,7 +16,7 @@
 //!
 //! * **AUTH_SYS is unauthenticated, and this crate leans into that.** The
 //!   credential is a plain struct asserting a UID, GID, and group list
-//!   (RFC 5531 sec. 14). Nothing signs it. [`RpcClient`] therefore allows its
+//!   (RFC 5531 Appendix A). Nothing signs it. [`RpcClient`] therefore allows its
 //!   credential to be replaced on an established connection, so one TCP
 //!   session can issue calls under many identities without re-handshaking.
 //! * **`PROG_MISMATCH` preserves the server's version range.** A server
@@ -30,7 +30,7 @@
 //! |--------|----------|
 //! | [`rpc`] | RPC v2 message types and the generic [`RpcClient`] |
 //! | [`transport`] | The [`RpcTransport`] seam, a direct implementation, and the tokio backend |
-//! | [`auth`] | AUTH_SYS credentials (RFC 5531 sec. 14) |
+//! | [`auth`] | AUTH_SYS credentials (RFC 5531 Appendix A) |
 //!
 //! [RFC 5531]: https://www.rfc-editor.org/rfc/rfc5531
 

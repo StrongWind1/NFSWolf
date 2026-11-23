@@ -63,7 +63,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
 
     /// `NFSPROC_ROOT` (proc 3) -- obsolete probe.
     ///
-    /// RFC 1094 sec. 2.2.3 specifies void -> void, and a compliant server
+    /// RFC 1094 sec. 2.2.4 specifies void -> void, and a compliant server
     /// answers with an empty body or an NFS error status. A non-compliant
     /// server (e.g. VxWorks) that returns a handle instead hands out a root
     /// handle without MOUNT.
@@ -85,7 +85,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
 
     /// `NFSPROC_WRITECACHE` (proc 7) -- reserved and unused.
     ///
-    /// RFC 1094 sec. 2.2.7 defines the number and no semantics; no server
+    /// RFC 1094 sec. 2.2.8 defines the number and no semantics; no server
     /// implements it. Present for the same reason as [`root`](Self::root).
     pub async fn writecache(&self) -> Result<(), Nfs2Error<T::Error>> {
         self.raw_call::<Void, Void>(proc::NFSPROC_WRITECACHE, &Void).await.map(|_| ())
@@ -205,7 +205,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// RFC 1094 fixes MAXDATA = 8192 as the maximum data in a READ reply, so a
     /// full-size reply is only 8 KB and must NOT be mistaken for end-of-file.
-    /// READ returns the file's current attributes (RFC 1094 S2.2.6 readres), so
+    /// READ returns the file's current attributes (RFC 1094 S2.2.7 readres), so
     /// the loop runs until `offset` reaches the reported size or the server
     /// returns an empty chunk -- a short read mid-file is legal and is not
     /// treated as EOF.
@@ -213,7 +213,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
     /// Files larger than [`READ_FILE_MAX_BYTES`] fail with
     /// [`Nfs2Error::TooLarge`].
     pub async fn read_file(&self, fh: &Nfs2FileHandle) -> Result<Vec<u8>, Nfs2Error<T::Error>> {
-        const CHUNK: u32 = 8_192; // NFSv2 MAXDATA (RFC 1094 S2.2.6)
+        const CHUNK: u32 = 8_192; // NFSv2 MAXDATA (RFC 1094 S3.5)
         // The server is untrusted: it controls both `attrs.size` and whether each
         // chunk is non-empty, so neither can be the sole loop bound. Cap the total
         // so a hostile server reporting a near-4 GiB size cannot drive an

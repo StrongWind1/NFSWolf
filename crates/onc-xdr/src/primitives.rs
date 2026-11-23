@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn u32_round_trip() {
-        // RFC 4506 sec 4.2: "An XDR signed integer is a 32-bit datum"
+        // RFC 4506 sec 4.2: "An XDR unsigned integer is a 32-bit datum"
         for val in [0u32, 1, 255, 65535, u32::MAX] {
             let mut buf = Vec::new();
             let written = val.pack(&mut buf).unwrap();
@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn u32_big_endian_on_wire() {
-        // RFC 4506 sec 3: XDR integers are big-endian (most significant byte first).
+        // RFC 4506 sec 4.2: XDR integers are big-endian (most significant byte first).
         let mut buf = Vec::new();
         let _ = 0x0102_0304u32.pack(&mut buf).unwrap();
         assert_eq!(buf, [1, 2, 3, 4]);
@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn u64_big_endian_on_wire() {
-        // RFC 4506 sec 3: all integers are big-endian.
+        // RFC 4506 sec 4.5: all integers are big-endian.
         let mut buf = Vec::new();
         let _ = 0x0102_0304_0506_0708u64.pack(&mut buf).unwrap();
         assert_eq!(buf, [1, 2, 3, 4, 5, 6, 7, 8]);

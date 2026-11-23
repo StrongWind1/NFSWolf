@@ -620,8 +620,10 @@ fn generate_enum_impl(name: &Ident, generics: &syn::Generics, data: &DataEnum) -
 ///
 /// Panics at macro-expansion time when the type cannot be expressed in XDR:
 /// on unions, on a data-carrying enum variant with more than one field or with
-/// named fields, on a data-carrying enum variant missing its discriminant, on
-/// a malformed `#[xdr(...)]` attribute, or on more than one `#[xdr(other)]`.
+/// named fields, on a data-carrying enum variant missing its discriminant or
+/// whose `#[xdr(N)]` and `= N` disagree, on a malformed `#[xdr(...)]`
+/// attribute, or on more than one `#[xdr(other)]` or one that is not a
+/// single-field tuple variant.
 #[proc_macro_derive(XdrCodec, attributes(xdr))]
 pub fn derive_xdr_codec(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

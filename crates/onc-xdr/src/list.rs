@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 
 use crate::{Pack, Unpack};
 
-/// Represents a sequence of optional values in NFS3.
+/// An XDR optional-data linked list (RFC 4506 sec. 4.19).
 ///
 /// This struct is a wrapper around a `Vec<T>`, where `T` is a type that implements
 /// the [`Pack`] and [`Unpack`] traits for serialization and deserialization.
@@ -122,7 +122,7 @@ where
 mod tests {
     use super::*;
 
-    // --- List (RFC 4506 sec 4.11: optional-data / linked-list encoding) ---
+    // --- List (RFC 4506 sec 4.19: optional-data / linked-list encoding) ---
 
     #[test]
     fn list_empty_round_trip() {

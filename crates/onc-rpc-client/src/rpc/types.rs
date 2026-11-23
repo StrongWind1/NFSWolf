@@ -117,7 +117,7 @@ pub enum auth_stat {
     AUTH_TKT_FILE = 10,
     /// Can't decode authenticator (deprecated, RFC 2695).
     AUTH_DECODE = 11,
-    /// Wrong net address in ticket / RPCSEC_GSS GSS-related error.
+    /// Wrong net address in ticket (deprecated, RFC 2695).
     AUTH_NET_ADDR = 12,
     /// No credentials for user (RPCSEC_GSS, RFC 5531).
     RPCSEC_GSS_CREDPROBLEM = 13,
@@ -251,7 +251,7 @@ pub struct accepted_reply<'a> {
     pub reply_data: accept_stat_data,
 }
 
-/// RPC-level accepted reply body (RFC 5531 sec 13.1).
+/// RPC-level accepted reply body (RFC 5531 sec 9).
 ///
 /// SUCCESS carries no data at this layer: the procedure-specific reply
 /// payload remains on the stream for the caller (NFS/MOUNT/portmapper)
@@ -447,9 +447,9 @@ mod tests {
         assert_eq!(bytes, (0x8000_0100_u32).to_be_bytes());
     }
 
-    // --- msg_type (RFC 5531 sec 8) ---
+    // --- msg_type (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 8: "enum msg_type { CALL = 0, REPLY = 1 };"
+    /// RFC 5531 sec 9: "enum msg_type { CALL = 0, REPLY = 1 };"
     #[test]
     fn msg_type_call_is_zero() {
         let (buf, _) = round_trip(&msg_type::CALL);
@@ -492,9 +492,9 @@ mod tests {
         }
     }
 
-    // --- accept_stat (RFC 5531 sec 13.2) ---
+    // --- accept_stat (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 13.2 defines the six accept_stat values as 0-5.
+    /// RFC 5531 sec 9 defines the six accept_stat values as 0-5.
     #[test]
     fn accept_stat_all_six_variants_round_trip() {
         let variants = [(accept_stat::SUCCESS, 0_u32), (accept_stat::PROG_UNAVAIL, 1), (accept_stat::PROG_MISMATCH, 2), (accept_stat::PROC_UNAVAIL, 3), (accept_stat::GARBAGE_ARGS, 4), (accept_stat::SYSTEM_ERR, 5)];
@@ -505,7 +505,7 @@ mod tests {
         }
     }
 
-    // --- reject_stat (RFC 5531 sec 13.2) ---
+    // --- reject_stat (RFC 5531 sec 9) ---
 
     #[test]
     fn reject_stat_rpc_mismatch_is_zero() {
@@ -527,9 +527,9 @@ mod tests {
         }
     }
 
-    // --- auth_stat (RFC 5531 sec 8.3) ---
+    // --- auth_stat (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 8.3 defines auth_stat values 0-7.
+    /// RFC 5531 sec 9 defines auth_stat values 0-7.
     #[test]
     fn auth_stat_all_variants_round_trip() {
         let variants = [(auth_stat::AUTH_OK, 0_u32), (auth_stat::AUTH_BADCRED, 1), (auth_stat::AUTH_REJECTEDCRED, 2), (auth_stat::AUTH_BADVERF, 3), (auth_stat::AUTH_REJECTEDVERF, 4), (auth_stat::AUTH_TOOWEAK, 5), (auth_stat::AUTH_INVALIDRESP, 6), (auth_stat::AUTH_FAILED, 7)];
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(decoded.proc, 1);
     }
 
-    // --- rpc_msg CALL round-trip (RFC 5531 sec 8) ---
+    // --- rpc_msg CALL round-trip (RFC 5531 sec 9) ---
 
     #[test]
     fn rpc_msg_call_round_trip() {
@@ -641,9 +641,9 @@ mod tests {
         }
     }
 
-    // --- accept_stat_data PROG_MISMATCH (RFC 5531 sec 13.2) ---
+    // --- accept_stat_data PROG_MISMATCH (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 13.2: when the server denies with PROG_MISMATCH, it
+    /// RFC 5531 sec 9: when the server denies with PROG_MISMATCH, it
     /// includes the low and high supported versions.
     #[test]
     fn accept_stat_data_prog_mismatch_carries_version_range() {
@@ -669,7 +669,7 @@ mod tests {
         }
     }
 
-    // --- rejected_reply (RFC 5531 sec 13.2) ---
+    // --- rejected_reply (RFC 5531 sec 9) ---
 
     #[test]
     fn rejected_reply_rpc_mismatch_round_trip() {
@@ -773,7 +773,7 @@ mod tests {
         assert_eq!(repacked, GOLDEN);
     }
 
-    /// Golden vector: RPC REPLY MSG_ACCEPTED SUCCESS (RFC 5531 sec 13.1).
+    /// Golden vector: RPC REPLY MSG_ACCEPTED SUCCESS (RFC 5531 sec 9).
     ///
     /// xid=0x42, REPLY, MSG_ACCEPTED, AUTH_NULL verf, SUCCESS.
     #[test]
@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(repacked, GOLDEN);
     }
 
-    /// Golden vector: auth_unix body (RFC 5531 sec 14).
+    /// Golden vector: auth_unix body (RFC 5531 Appendix A).
     ///
     /// stamp=1, machinename="host", uid=1000, gid=1000, gids=[1000].
     #[test]

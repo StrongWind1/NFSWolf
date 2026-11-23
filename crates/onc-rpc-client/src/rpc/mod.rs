@@ -7,7 +7,7 @@
 //! Two details in this module matter disproportionately to NFSWolf:
 //!
 //! * **AUTH_SYS is unauthenticated.**  The credential is a plain struct
-//!   asserting a UID, GID, and group list (RFC 5531 sec. 14).  Nothing signs
+//!   asserting a UID, GID, and group list (RFC 5531 Appendix A).  Nothing signs
 //!   it, so any client can claim any identity -- this is the basis of the
 //!   UID-spraying and privilege-escalation paths.
 //! * **`PROG_MISMATCH` leaks the supported version range.**  A server that

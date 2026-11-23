@@ -1,6 +1,6 @@
 //! UDP RPC transport -- datagram-based RPC for legacy NFS servers.
 //!
-//! NFS and portmapper both predate TCP-only deployment.  RFC 1057 sec. 10
+//! NFS and portmapper both predate TCP-only deployment.  RFC 1057 sec. 4
 //! specifies that RPC MAY be used over UDP.  Over UDP, each RPC message is a
 //! single datagram; there is no record-marking (the 4-byte TCP length prefix
 //! is absent).  This module implements a single-call UDP RPC round trip.
@@ -9,7 +9,6 @@
 //! - Portmapper DUMP/GETPORT when the server blocks TCP/111 but allows UDP/111
 //! - Legacy embedded NFS servers (HP-UX, old NetApp, embedded Linux) that
 //!   only serve over UDP
-//! - Portmapper UDP amplification measurement (F-3.2)
 
 use std::io;
 use std::net::SocketAddr;
@@ -57,7 +56,7 @@ where
     // connect() pins the peer so the kernel drops datagrams whose source is not
     // `addr`.  Without it the socket accepts a reply from ANY host, letting an
     // on-path or off-path attacker who guesses the cleartext XID inject a forged
-    // portmapper/NFS reply (UDP carries no connection state -- RFC 1057 S10).
+    // portmapper/NFS reply (UDP carries no connection state -- RFC 1057 S4).
     socket.connect(addr).await?;
     let _ = socket.send(&buf).await?;
 
@@ -96,9 +95,10 @@ where
 ///
 /// Retries up to `max_retries` times with exponential backoff starting from
 /// `timeout`.  The same XID is reused across retries so the server's
-/// duplicate-request cache can deduplicate (RFC 5531 sec 5).  Only
-/// transport-level timeouts trigger a retry; definitive server rejections
-/// (PROG_UNAVAIL, AUTH_ERROR, etc.) are returned immediately.
+/// duplicate-request cache can deduplicate (RFC 5531 sec 5).  Only a
+/// timeout or a reply carrying another call's XID triggers a retry;
+/// definitive server rejections (PROG_UNAVAIL, AUTH_ERROR, etc.) are
+/// returned immediately.
 pub async fn call_rpc_udp_retry<C, R>(addr: SocketAddr, program: u32, version: u32, proc: u32, args: &C, timeout: Duration, max_retries: u32) -> Result<R, RpcError>
 where
     C: Pack + Sync,

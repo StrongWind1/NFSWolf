@@ -30,7 +30,7 @@ const IO_CHUNK: u32 = 65_536;
 /// Most READDIR entries a listing will collect before giving up on `eof`.
 const MAX_READDIR_ENTRIES: usize = 1_000_000;
 
-/// `OPEN4_RESULT_CONFIRM` in OPEN's `rflags` (RFC 7530 sec. 16.16.4).
+/// `OPEN4_RESULT_CONFIRM` in OPEN's `rflags` (RFC 7530 sec. 16.16.3).
 const OPEN4_RESULT_CONFIRM: u32 = 0x0002;
 
 /// `FILE_SYNC4` (RFC 7530 sec. 16.36.4): data and metadata are on stable
@@ -595,9 +595,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Re-establish a session after NFS4ERR_STALE_CLIENTID.
     ///
-    /// Issues a new SETCLIENTID + SETCLIENTID_CONFIRM sequence. The old
-    /// session is consumed and a new one is returned. All prior open/lock
-    /// state is invalidated by the server -- the consumer must re-open files.
+    /// Issues a new SETCLIENTID + SETCLIENTID_CONFIRM sequence and returns a
+    /// new session; the caller drops the old one. All prior open/lock state
+    /// is invalidated by the server -- the consumer must re-open files.
     pub async fn re_establish(&self, client_name: &str, callback_addr: &str) -> Result<Nfs4Session, Nfs4Error<T::Error>> {
         // The server treats this as a fresh client.
         self.establish(client_name, callback_addr).await
@@ -654,7 +654,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Open a file with the given share access/deny modes.
     ///
     /// Automatically issues OPEN_CONFIRM when the server's rflags request it
-    /// (OPEN4_RESULT_CONFIRM, bit 1 of rflags per RFC 7530 S16.16.4).
+    /// (OPEN4_RESULT_CONFIRM, bit 1 of rflags per RFC 7530 S16.16.5).
     async fn open_file(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str, share_access: u32, share_deny: u32) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
         let seqid = session.current_seqid();
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Open { seqid, share_access, share_deny, owner: session.open_owner().clone(), openhow: OpenFlag4::NoCreate, claim: OpenClaim4::Null(name.to_owned()) }, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())];

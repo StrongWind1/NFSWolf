@@ -11,8 +11,8 @@
 //! AUTH_DH (Diffie-Hellman, also called AUTH_DES) is a deprecated flavor
 //! defined in [RFC 2695] and referenced in [RFC 5531] sec. 8.2.  This module
 //! provides the wire encoding for its credential and verifier structures.
-//! The actual DES encryption and DH key exchange are caller-provided: the
-//! library encodes and decodes the on-wire format but does not pull in a
+//! The DES encryption and DH key exchange live in the `auth_dh` module,
+//! behind the `auth-dh` Cargo feature, so a default build pulls in no
 //! cryptographic dependency for a protocol nobody deploys.
 //!
 //! [RFC 5531]: https://www.rfc-editor.org/rfc/rfc5531
@@ -24,9 +24,9 @@ use crate::rpc::{auth_flavor, auth_unix, opaque_auth};
 
 /// Maximum supplementary GIDs an AUTH_SYS credential may carry.
 ///
-/// RFC 5531 sec. 14 caps the list at 16. Servers silently ignore anything
-/// beyond that, so the encoder truncates rather than letting a longer list
-/// produce a credential the server will read differently than intended.
+/// RFC 5531 Appendix A caps the list at 16. Linux knfsd rejects a longer
+/// list with AUTH_BADCRED, so the encoder truncates rather than sending a
+/// credential the server will refuse.
 pub const MAX_AUX_GIDS: usize = 16;
 
 /// Authentication flavor identifiers -- [RFC 5531] sec. 8.2.
@@ -58,9 +58,9 @@ impl AuthFlavor {
     ///
     /// The RPCSEC_GSS pseudo-flavors map to [`AuthFlavor::Gss`], since for any
     /// security question the answer that matters is "this export wants
-    /// Kerberos": AUTH_SPNEGO (390000, RFC 5531 sec. 13) and the Kerberos
+    /// Kerberos": AUTH_SPNEGO (390000, RFC 5531 Appendix C) and the Kerberos
     /// pseudo-flavors krb5, krb5i and krb5p (390003-390005, RFC 2623
-    /// sec. 2.1.1). The rest of the 390000-390255 pseudo-flavor block is
+    /// sec. 4.2). The rest of the 390000-390255 pseudo-flavor block is
     /// unassigned and classifies as [`AuthFlavor::Unknown`].
     #[must_use]
     pub const fn from_u32(v: u32) -> Self {
@@ -130,7 +130,7 @@ impl AuthSys {
     /// sites in this workspace had grown their own prepend to work around
     /// that; the invariant belongs here instead.
     ///
-    /// The list is truncated to [`MAX_AUX_GIDS`] (RFC 5531 sec. 14).
+    /// The list is truncated to [`MAX_AUX_GIDS`] (RFC 5531 Appendix A).
     #[must_use]
     pub fn with_groups(uid: u32, gid: u32, gids: &[u32], hostname: &str) -> Self {
         let mut list = Vec::with_capacity(gids.len() + 1);
@@ -142,12 +142,12 @@ impl AuthSys {
 
     /// Encode as an [`opaque_auth`] carrying the given stamp.
     ///
-    /// The stamp is an arbitrary caller-chosen value (RFC 1057 sec. 9.2). Some
-    /// servers key a duplicate-request cache on it, so a caller issuing many
-    /// calls under different identities should vary it -- otherwise the server
-    /// may answer a later call from a cached earlier reply. This function takes
-    /// the stamp rather than generating one so that policy stays with the
-    /// caller and encoding stays deterministic for tests.
+    /// The stamp is an arbitrary caller-chosen value (RFC 1057 sec. 9.2).
+    /// Linux knfsd leaves the whole credential, stamp included, out of its
+    /// duplicate-request cache key; distinct XIDs are what keep two calls
+    /// apart there. This function takes the stamp rather than generating one
+    /// so that policy stays with the caller and encoding stays deterministic
+    /// for tests.
     #[must_use]
     pub fn to_opaque_auth(&self, stamp: u32) -> opaque_auth<'static> {
         let gids = self.gids.get(..MAX_AUX_GIDS).unwrap_or(&self.gids);
@@ -178,9 +178,9 @@ pub fn short_credential(token: &[u8]) -> opaque_auth<'static> {
 /// the RPC message.  Use [`to_opaque_auth`](Self::to_opaque_auth) for
 /// the credential and [`AuthDesVerf::to_opaque_auth`] for the verifier.
 ///
-/// This crate provides the wire encoding only.  DES encryption and DH
-/// key exchange are caller-provided (RFC 5531 sec. 14 declares AUTH_DH
-/// deprecated).
+/// This type is the wire encoding only.  DES encryption and DH key
+/// exchange are in the `auth_dh` module behind the `auth-dh` feature
+/// (RFC 5531 sec. 14 declares AUTH_DH deprecated).
 #[derive(Debug, Clone)]
 pub enum AuthDesCred {
     /// First call: full network name + encrypted key + window (RFC 2695 sec 2.4.1).
@@ -189,7 +189,7 @@ pub enum AuthDesCred {
         name: String,
         /// Encrypted conversation key (8 bytes, DES-ECB encrypted with the common key).
         encrypted_key: [u8; 8],
-        /// Maximum acceptable clock skew in seconds.
+        /// Encrypted window, the credential lifetime (W1 in RFC 2695 sec 2.4.1).
         window: u32,
     },
     /// Subsequent calls: server-assigned nickname (RFC 2695 sec 2.4.2).
@@ -267,21 +267,24 @@ impl Unpack for AuthDesCred {
 /// AUTH_DH verifier body (RFC 2695 sec 2.4).
 ///
 /// Carried in the verifier `opaque_auth` field, separate from the
-/// credential.  The client verifier carries the DES-CBC encrypted
-/// timestamp; the server verifier carries the encrypted timestamp
-/// minus one second and a nickname.
+/// credential.  The client verifier carries the encrypted timestamp
+/// (DES-CBC with a fullname credential, DES-ECB with a nickname); the
+/// server verifier carries the encrypted timestamp minus one second and a
+/// nickname.
 #[derive(Debug, Clone, Copy)]
 pub enum AuthDesVerf {
-    /// Client verifier: DES-CBC encrypted timestamp + window verifier.
+    /// Client verifier: encrypted timestamp + window verifier.
     Client {
-        /// DES-CBC encrypted timestamp (8 bytes: seconds + useconds).
+        /// Encrypted timestamp (8 bytes: seconds + useconds).
         encrypted_timestamp: [u8; 8],
-        /// Encrypted `window - 1` (4 bytes, XDR-padded to 4).
+        /// Encrypted `window - 1` (4 bytes, XDR-padded to 4); zero with a
+        /// nickname credential (RFC 2695 sec 2.4.2).
         encrypted_window_verifier: [u8; 4],
     },
-    /// Server verifier: DES-CBC encrypted `timestamp - 1` + nickname.
+    /// Server verifier: DES-ECB encrypted `timestamp - 1` + nickname
+    /// (RFC 2695 sec 2.4.3).
     Server {
-        /// DES-CBC encrypted (timestamp.seconds - 1) (8 bytes).
+        /// DES-ECB encrypted (timestamp.seconds - 1) (8 bytes).
         encrypted_timestamp_minus_one: [u8; 8],
         /// Server-assigned nickname for subsequent calls.
         nickname: u32,
@@ -436,7 +439,7 @@ mod tests {
         assert_eq!(AuthFlavor::from_u32(6), AuthFlavor::Gss);
     }
 
-    /// RFC 2623 sec 2.1.1 defines Kerberos pseudo-flavors 390003-390005
+    /// RFC 2623 sec 4.2 defines Kerberos pseudo-flavors 390003-390005
     /// (krb5, krb5i, krb5p). They must all map to Gss.
     #[test]
     fn auth_flavor_kerberos_pseudo_flavors_390003_through_390005() {
@@ -445,7 +448,7 @@ mod tests {
         assert_eq!(AuthFlavor::from_u32(390_005), AuthFlavor::Gss);
     }
 
-    /// RFC 5531 sec. 13 assigns 390000 to AUTH_SPNEGO, a GSS pseudo-flavor.
+    /// RFC 5531 Appendix C assigns 390000 to AUTH_SPNEGO, a GSS pseudo-flavor.
     #[test]
     fn auth_flavor_spnego_390000_is_gss() {
         assert_eq!(AuthFlavor::from_u32(390_000), AuthFlavor::Gss);
@@ -491,7 +494,7 @@ mod tests {
         assert!(buf.windows(b"myhost.example.com".len()).any(|w| w == b"myhost.example.com"), "machinename not found in encoded credential");
     }
 
-    /// RFC 5531 sec 14: "The groups array should not exceed 16 in size."
+    /// RFC 5531 Appendix A: `unsigned int gids<16>`.
     #[test]
     fn max_aux_gids_matches_rfc_5531_sec_14() {
         assert_eq!(MAX_AUX_GIDS, 16);

@@ -3,7 +3,7 @@
 //! Simpler than NFSv3: fixed 32-byte handles, 32-bit file sizes,
 //! no READDIRPLUS, synchronous writes only.
 //! All types implement onc_xdr::{Pack, Unpack} for wire encoding.
-//! XDR encoding rules (RFC 1094 S2.1):
+//! XDR encoding rules (RFC 1094 S1.2):
 //! - File handles: fixed 32 bytes, no length prefix
 //! - Strings: 4-byte length + data + zero-padding to 4-byte boundary
 //! - All integers: big-endian u32
@@ -15,10 +15,6 @@
     reason = "Copy is derived on the wire types whose callers benefit from it; demanding it exhaustively cascades through every containing struct without improving the API, and whether a value is copied or moved is a Rust-side choice the wire format has no opinion on"
 )]
 
-// XDR type fields are wire-format values; individual docs would repeat names.
-// Toolkit API  --  not all items are used in currently-implemented phases.
-// XDR Pack/Unpack implementations use fixed-size slice access; all accesses are
-// guarded by the protocol's fixed field sizes (e.g., exact 32-byte file handle).
 use std::io::{Read, Write};
 
 use onc_xdr::{Pack, Unpack};
@@ -81,8 +77,9 @@ pub mod proc {
 }
 
 /// NFSv2 status codes (RFC 1094 S2.3.1).
-/// Subset of v3  --  notably missing NFS3ERR_BADHANDLE (the handle oracle
-/// only works on v3+, but v2 doesn't need it since handles are fixed-format).
+/// A subset of v3 plus the v2-only NFSERR_WFLUSH  --  notably missing
+/// NFS3ERR_BADHANDLE (the handle oracle only works on v3+, but v2 doesn't
+/// need it since handles are fixed-format).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Nfs2Stat {
@@ -94,7 +91,7 @@ pub enum Nfs2Stat {
     NoEnt,
     /// I/O error.
     Io,
-    /// No such device.
+    /// No such device or address.
     Nxio,
     /// Permission denied.
     Acces,
@@ -223,7 +220,7 @@ impl std::fmt::Display for Nfs2Stat {
 
 /// NFSv2 file type.
 ///
-/// RFC 1094 S2.3.3 defines values 0-5. The Linux kernel header (nfs2.h)
+/// RFC 1094 S2.3.2 defines values 0-5. The Linux kernel header (nfs2.h)
 /// extends these with NF2SOCK (6), NF2BAD (7), and NF2FIFO (8), which a
 /// real Linux knfsd v2 server returns for socket and FIFO inodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,7 +338,7 @@ impl Unpack for Nfs2FileHandle {
 
 // --- Timeval ---
 
-/// UNIX timeval (seconds + microseconds) used in NFSv2 timestamps (RFC 1094 S2.3.5).
+/// UNIX timeval (seconds + microseconds) used in NFSv2 timestamps (RFC 1094 S2.3.4).
 #[derive(Debug, Clone, Copy)]
 pub struct Timeval {
     /// Seconds since epoch.
@@ -996,11 +993,11 @@ mod tests {
         }
     }
 
-    // --- RFC 1094 S2.3.3: FType round-trip ---
+    // --- RFC 1094 S2.3.2: FType round-trip ---
 
     #[test]
     fn ftype_all_9_variants_round_trip() {
-        // RFC 1094 S2.3.3 values 0-5; Linux kernel extensions 6 (socket),
+        // RFC 1094 S2.3.2 values 0-5; Linux kernel extensions 6 (socket),
         // 7 (bad), 8 (FIFO) from nfs2.h.
         let all: [(u32, FType); 9] = [(0, FType::NonFile), (1, FType::Regular), (2, FType::Directory), (3, FType::Block), (4, FType::Character), (5, FType::Symlink), (6, FType::Socket), (7, FType::Bad), (8, FType::Fifo)];
         for (wire_val, expected) in &all {
@@ -1019,7 +1016,7 @@ mod tests {
 
     #[test]
     fn nfs2_file_handle_wire_has_no_length_prefix() {
-        // RFC 1094 S2.3.3: "The file handle is 32 bytes" -- fixed opaque,
+        // RFC 1094 S2.3.3: "typedef opaque fhandle[FHSIZE]" -- fixed opaque,
         // no XDR length prefix. First byte on wire must be handle data.
         let fh = Nfs2FileHandle::from_bytes(&[0xDE, 0xAD, 0xBE, 0xEF]);
         let mut buf = Vec::new();
@@ -1121,7 +1118,7 @@ mod tests {
         assert_eq!(res.attrs.ftype, FType::NonFile);
     }
 
-    // --- RFC 1094 S2.2.6: ReadArgs wire size ---
+    // --- RFC 1094 S2.2.7: ReadArgs wire size ---
 
     #[test]
     fn read_args_pack_is_44_bytes() {

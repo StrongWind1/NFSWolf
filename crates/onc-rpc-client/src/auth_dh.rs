@@ -5,7 +5,7 @@
 //! [`crate::auth`]; this module provides the cryptographic operations and
 //! the state machine that builds credentials from them.
 //!
-//! AUTH_DH is deprecated (RFC 5531 sec. 8.2) and effectively extinct, but
+//! AUTH_DH is deprecated (RFC 5531 sec. 14) and effectively extinct, but
 //! a security tool needs to speak it when probing servers that still
 //! advertise the flavor.  Feature-gated behind `auth-dh` so default builds
 //! carry no DES dependency.
@@ -121,8 +121,9 @@ fn sub_inplace(a: &mut [u64; 4], b: &[u64; 3]) {
         let (diff, b1) = a[i].overflowing_sub(b[i]);
         let (diff, b2) = diff.overflowing_sub(u64::from(borrow));
         a[i] = diff;
-        // At most one of b1/b2 can be true (see proof in module comment),
-        // but OR covers both safely.
+        // At most one of b1/b2 can be true (a wrapped first subtraction
+        // leaves at least 1, so the borrow cannot wrap it again), but OR
+        // covers both safely.
         borrow = b1 || b2;
     }
     if borrow {

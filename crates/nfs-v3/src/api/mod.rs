@@ -1,8 +1,8 @@
 //! Domain types  --  ergonomic wrappers over the raw NFSv3 wire format.
 //!
 //! The `wire` module provides the raw XDR types (nfs_fh3, fattr3, nfsstat3).
-//! This module provides nfswolf-friendly wrappers with hex encoding,
-//! display formatting, and domain methods.
+//! This module provides nfswolf-friendly wrappers with hex encoding and
+//! domain methods.
 
 mod ops;
 
@@ -54,7 +54,7 @@ pub fn decode_hex(s: &str) -> Result<Vec<u8>, HexError> {
     digits.chunks_exact(2).map(|pair| if let [hi, lo] = *pair { Ok((nibble(hi)? << 4) | nibble(lo)?) } else { Err(HexError) }).collect()
 }
 
-/// An opaque NFSv3 file handle -- at most 64 bytes (RFC 1813 sec. 2.3.1).
+/// An opaque NFSv3 file handle -- at most 64 bytes (RFC 1813 sec. 2.4).
 ///
 /// The bytes are meaningful only to the server, but they are also a bearer
 /// token: a handle works under any credential, so possession alone grants

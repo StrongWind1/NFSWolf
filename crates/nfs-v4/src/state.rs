@@ -14,9 +14,9 @@ pub struct OpenState {
     pub stateid: Stateid4,
     /// File handle obtained from GETFH after OPEN.
     pub fh: Vec<u8>,
-    /// Share access mode this file was opened with (RFC 7530 S16.16.4).
+    /// Share access mode this file was opened with (RFC 7530 S16.16.2).
     pub share_access: u32,
-    /// Share deny mode (RFC 7530 S16.16.4).
+    /// Share deny mode (RFC 7530 S16.16.2).
     pub share_deny: u32,
     /// Delegation granted by the server, if any.
     pub delegation: OpenDelegation4,
@@ -60,7 +60,7 @@ impl LockState {
     /// The `lock_seqid` sent in the LOCK that creates a lock-owner.
     ///
     /// Any value is accepted for a lock-owner the server has not seen
-    /// (RFC 7530 sec. 16.10.4).
+    /// (RFC 7530 sec. 16.10.5).
     pub const INITIAL_SEQID: u32 = 1;
 
     /// Advance the lock-owner sequence if the LOCK or LOCKU at `op_index` of

@@ -1,5 +1,5 @@
-Provenance of nfswolf-nfs3
-==========================
+Provenance of nfs-v3
+====================
 
 This crate contains code derived from the Vaiz/nfs3 project
 <https://github.com/Vaiz/nfs3>, which is released into the public domain under
@@ -12,21 +12,21 @@ Code absorbed from Vaiz/nfs3 (Unlicense):
 
   From crate nfs3_types:
     src/nfs3.rs                 -> src/wire/types.rs
-    src/mount.rs                -> src/wire/mount.rs
+    src/mount.rs                -> moved to the nfs-mount crate
 
   From crate nfs3_client:
     src/nfs.rs                  -> src/raw.rs
-    src/mount.rs                -> src/mount.rs
+    src/mount.rs                -> moved to the nfs-mount crate
 
 Written by the NFSWolf authors (Apache-2.0, no upstream origin):
 
     src/api/*.rs                -- the domain API: file handles, attributes and
-                                   the 22 procedures expressed in domain terms
-                                   rather than raw XDR
+                                   20 of the 22 procedures (all but MKNOD and
+                                   READDIR) expressed in domain terms rather
+                                   than raw XDR
     src/error.rs                -- Nfs3Error classification, including the
                                    STALE vs BADHANDLE handle oracle
                                    (RFC 1813 sec. 2.6)
-    src/error_mount.rs          -- MOUNT v3 status classification
 
 Deviations from upstream (workspace-wide):
 

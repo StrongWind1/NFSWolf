@@ -31,7 +31,8 @@ pub struct Nfs4Session {
     lease_time: Duration,
     /// Per-session open-owner. NFSv4.0 requires one seqid counter per open-owner.
     open_owner: OpenOwner4,
-    /// Monotonic seqid for open-owner operations (OPEN, CLOSE, OPEN_CONFIRM, OPEN_DOWNGRADE).
+    /// Monotonic seqid for open-owner operations (OPEN, CLOSE, OPEN_CONFIRM,
+    /// OPEN_DOWNGRADE, and a LOCK that creates a lock-owner).
     /// Starts at 1; 0 is reserved.
     seqid: AtomicU32,
 }
@@ -218,8 +219,8 @@ mod tests {
         sess.reset();
         assert!(!sess.is_confirmed());
         assert_eq!(sess.current_seqid(), 1);
-        // clientid and verifier are preserved -- the consumer re-uses the same
-        // session object and calls establish() to get a new clientid.
+        // clientid and verifier are preserved -- reset() does not contact the
+        // server; establish() returns a new session with a new clientid.
         assert_eq!(sess.clientid(), 42);
         assert_eq!(sess.confirm_verifier(), [0xBB; 8]);
     }

@@ -4,11 +4,9 @@
 //! fully representable in `ArgOp` (request) and `ResOpData` (response).
 //! Every operation has a typed `ArgOp` variant and a typed response
 //! decoder -- the COMPOUND round-trip is lossless for all NFSv4.0 ops.
-//! All types implement onc_xdr::{Pack, Unpack}.
+//! Wire types implement `onc_xdr::Pack` (request side), `onc_xdr::Unpack`
+//! (response side), or both.
 
-// XDR type fields are wire-format values; individual docs would repeat names.
-// Toolkit API  --  not all items are used in currently-implemented phases.
-// NFSv4 XDR Pack/Unpack slices are at fixed offsets matching the RFC 7530 wire format.
 use std::io::{Read, Write};
 
 use onc_xdr::{Opaque, Pack, Unpack};
@@ -25,7 +23,7 @@ pub const NFS4_PROC_COMPOUND: u32 = 1;
 
 // --- NFSv4 operation codes (RFC 7530 S16) ---
 // NFSv4.0 defines operations 3-39 in section 16 (not 18, which is RFC 5661/NFSv4.1).
-// ILLEGAL is defined in S16.35 as 10044.
+// ILLEGAL is defined in S16.38 as 10044.
 
 /// ACCESS  --  check access rights (op 3, RFC 7530 S16.1).
 const OP_ACCESS: u32 = 3;
@@ -119,9 +117,9 @@ const OP_SECINFO_NO_NAME: u32 = 52;
 
 /// Maximum NFSv4 file handle size in bytes (RFC 7530 S4).
 pub const NFS4_FHSIZE: usize = 128;
-/// Verifier size in bytes (RFC 7530 S2.2.3).
+/// Verifier size in bytes (RFC 7530 S2.1).
 pub const NFS4_VERIFIER_SIZE: usize = 8;
-/// Stateid "other" field size in bytes (RFC 7530 S2.2.11).
+/// Stateid "other" field size in bytes (RFC 7530 S2.2.16).
 pub const NFS4_OTHER_SIZE: usize = 12;
 /// Maximum opaque data size in bytes (RFC 7530 S2.2).
 pub const NFS4_OPAQUE_LIMIT: usize = 1024;
@@ -308,17 +306,17 @@ impl Unpack for OpenDelegationType4 {
     }
 }
 
-/// File creation mode for OPEN/CREATE (RFC 7530 S16.4).
+/// File creation mode for OPEN with OPEN4_CREATE (RFC 7530 S16.16).
 ///
 /// Controls whether the server creates a new file or fails if one exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CreateMode4 {
-    /// Create with no existence check (RFC 7530 S16.4).  Wire value 0.
+    /// Create with no existence check (RFC 7530 S16.16).  Wire value 0.
     Unchecked,
-    /// Fail if the file already exists (RFC 7530 S16.4).  Wire value 1.
+    /// Fail if the file already exists (RFC 7530 S16.16).  Wire value 1.
     Guarded,
-    /// Create exclusively using a verifier (RFC 7530 S16.4).  Wire value 2.
+    /// Create exclusively using a verifier (RFC 7530 S16.16).  Wire value 2.
     Exclusive,
     /// Unrecognized creation mode from the wire.
     Unknown(u32),
@@ -540,7 +538,7 @@ impl Unpack for LockType4 {
 
 // --- Phase 2 compound types ---
 
-/// NFSv4 stateid (RFC 7530 S2.2.11).
+/// NFSv4 stateid (RFC 7530 S2.2.16).
 ///
 /// A stateid identifies a set of locks held by a particular client on a file.
 /// The seqid field is incremented on each state-changing operation; the other
@@ -549,7 +547,7 @@ impl Unpack for LockType4 {
 pub struct Stateid4 {
     /// Monotonically increasing sequence number for this state.
     pub seqid: u32,
-    /// Server-generated opaque identifier (RFC 7530 S2.2.11).
+    /// Server-generated opaque identifier (RFC 7530 S2.2.16).
     pub other: [u8; NFS4_OTHER_SIZE],
 }
 
@@ -617,14 +615,14 @@ impl From<Stateid4> for [u8; 16] {
     }
 }
 
-/// Change information returned by directory-mutating ops (RFC 7530 S2.2.4).
+/// Change information returned by directory-mutating ops (RFC 7530 S2.2.9).
 ///
 /// Contains the change attribute before and after the operation, plus a flag
 /// indicating whether the before/after values were obtained atomically.
 /// Response-only type -- never sent by the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangeInfo4 {
-    /// True if `before` and `after` were captured atomically (RFC 7530 S2.2.4).
+    /// True if `before` and `after` were captured atomically (RFC 7530 S2.2.9).
     pub atomic: bool,
     /// Change attribute value before the operation.
     pub before: u64,
@@ -810,19 +808,19 @@ impl Unpack for LockOwner4 {
     }
 }
 
-/// NFSv4 ACE entry (RFC 7530 S5.11.1).
+/// NFSv4 ACE entry (RFC 7530 S6.2.1).
 ///
 /// Represents one Access Control Entry in an NFSv4 ACL attribute.
 /// The `who` field is a UTF-8 name string (user\@domain or group\@domain).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NfsAce4 {
-    /// ACE type: ALLOW (0), DENY (1), AUDIT (2), ALARM (3) per RFC 7530 S5.11.1.
+    /// ACE type: ALLOW (0), DENY (1), AUDIT (2), ALARM (3) per RFC 7530 S6.2.1.1.
     pub ace_type: u32,
-    /// ACE flags (inheritance, identifier group, etc.) per RFC 7530 S5.11.2.
+    /// ACE flags (inheritance, identifier group, etc.) per RFC 7530 S6.2.1.4.
     pub flag: u32,
-    /// Bitmask of operations this ACE applies to (RFC 7530 S5.11.3).
+    /// Bitmask of operations this ACE applies to (RFC 7530 S6.2.1.3).
     pub access_mask: u32,
-    /// Principal name in "user\@domain" or "group\@domain" form (RFC 7530 S5.11.4).
+    /// Principal name in "user\@domain" or "group\@domain" form (RFC 7530 S6.2.1.5).
     pub who: String,
 }
 
@@ -983,7 +981,7 @@ impl Pack for Locker4 {
 ///
 /// Determines how the client identifies the file to open:
 /// - `Null`: open by name in the current directory (claim_type 0).
-/// - `Previous`: reclaim a delegation after server reboot (claim_type 1).
+/// - `Previous`: reclaim an open after server reboot (claim_type 1).
 /// - `DelegateCur`: open using a current delegation (claim_type 2).
 /// - `DelegatePrev`: open using a previous delegation filename (claim_type 3).
 #[derive(Debug, Clone)]
@@ -1050,7 +1048,7 @@ pub enum OpenFlag4 {
     NoCreate,
     /// Create the file if absent (opentype4 = OPEN4_CREATE = 1).
     Create {
-        /// Creation mode controlling exclusivity (RFC 7530 S16.4).
+        /// Creation mode controlling exclusivity (RFC 7530 S16.16).
         mode: CreateMode4,
         /// Pre-encoded attribute or verifier data.
         ///
@@ -1082,12 +1080,13 @@ impl Pack for OpenFlag4 {
     }
 }
 
-/// Wire-level fattr4 container (RFC 7530 S2.2.6).
+/// Wire-level fattr4 container (RFC 7530 S2.2.8).
 ///
 /// Carries a bitmap indicating which attributes are present, and the XDR-encoded
 /// values of those attributes packed end-to-end in `attrvals`. Decoding the
 /// individual values requires walking the bitmap and unpacking in attribute-number
-/// order -- that is Phase 4 work; this type handles the wire framing only.
+/// order -- `decode_fattr4()` does that for GETATTR and READDIR results,
+/// producing [`Fattr4Decoded`]; this type handles the wire framing only.
 #[derive(Debug, Clone, Default)]
 pub struct Fattr4 {
     /// Bitmap indicating which attributes are present in `attrvals`.
@@ -1122,7 +1121,8 @@ impl Unpack for Fattr4 {
 /// Bitmap of requested NFSv4 attributes (RFC 7530 S5.6).
 ///
 /// Attributes are addressed by bit position across a variable-length word array.
-/// Word 0 covers mandatory attributes 0-31, word 1 covers recommended 32-63.
+/// Word 0 covers attributes 0-31 (every REQUIRED attribute plus the first
+/// RECOMMENDED ones), word 1 covers 32-63, word 2 covers 64-95.
 #[derive(Debug, Clone)]
 pub struct AttrRequest {
     /// Attribute bitmap words (XDR array of uint32_t).
@@ -1159,13 +1159,13 @@ impl AttrRequest {
         Self { words: vec![0, 0, 1 << 16] }
     }
 
-    /// Request just the ACL attribute (bit 12 in word 0, RFC 7530 S5.11).
+    /// Request just the ACL attribute (bit 12 in word 0, RFC 7530 S6.2.1).
     #[must_use]
     pub fn acl_only() -> Self {
         Self { words: vec![1 << 12, 0] }
     }
 
-    /// Request just fs_locations (bit 24 in word 0, RFC 7530 S5.8.1.25).
+    /// Request just fs_locations (bit 24 in word 0, RFC 7530 S5.8.2.10).
     #[must_use]
     pub fn fs_locations_only() -> Self {
         Self { words: vec![1 << 24, 0] }
@@ -1417,7 +1417,7 @@ pub enum ArgOp {
         reclaim: bool,
         /// Starting byte offset of the lock range.
         offset: u64,
-        /// Length of the lock range (0 = to EOF).
+        /// Length of the lock range (`u64::MAX` = to EOF, RFC 7530 S16.10.4).
         length: u64,
         /// Lock owner identity (new or existing).
         locker: Locker4,
@@ -1428,7 +1428,7 @@ pub enum ArgOp {
         locktype: LockType4,
         /// Starting byte offset.
         offset: u64,
-        /// Length (0 = to EOF).
+        /// Length (`u64::MAX` = to EOF).
         length: u64,
         /// Lock owner whose lock to test.
         owner: LockOwner4,
@@ -1443,7 +1443,7 @@ pub enum ArgOp {
         lock_stateid: Stateid4,
         /// Starting byte offset.
         offset: u64,
-        /// Length (0 = to EOF).
+        /// Length (`u64::MAX` = to EOF).
         length: u64,
     },
     /// Verify difference in attributes (op 17, RFC 7530 S16.15).
@@ -1455,9 +1455,9 @@ pub enum ArgOp {
     Open {
         /// Sequence ID for the open-owner.
         seqid: u32,
-        /// Share access mode (RFC 7530 S16.16.3).
+        /// Share access mode (RFC 7530 S16.16.2).
         share_access: u32,
-        /// Share deny mode (RFC 7530 S16.16.3).
+        /// Share deny mode (RFC 7530 S16.16.2).
         share_deny: u32,
         /// Open-owner identity.
         owner: OpenOwner4,
@@ -1808,7 +1808,7 @@ fn pack_opcode_payload(opcode: u32, payload: &[u8], out: &mut impl Write) -> onc
 
 // --- CompoundArgs ---
 
-/// NFSv4 COMPOUND request (RFC 7530 S15.2.3).
+/// NFSv4 COMPOUND request (RFC 7530 S15.2.2).
 ///
 /// The entire NFSv4 RPC API is expressed as sequences of operations batched
 /// inside a single COMPOUND call. The server processes them in order, stopping
@@ -1925,7 +1925,7 @@ impl CompoundBuilder {
     /// - `callback_ident`: 1
     ///
     /// `callback_addr` is the attacker-controlled universal address the server
-    /// will dial back to for delegation recalls (RFC 7530 S16.33.3). Format is
+    /// will dial back to for delegation recalls (RFC 7530 S16.33.4). Format is
     /// "h1.h2.h3.h4.p1.p2" for IPv4.
     #[must_use]
     pub fn setclientid(self, client_name: &str, callback_addr: &str) -> Self {
@@ -1933,7 +1933,7 @@ impl CompoundBuilder {
             // Deterministic verifier for reproducible probes ("nfswolf\0").
             client_verifier: [0x6E, 0x66, 0x73, 0x77, 0x6F, 0x6C, 0x66, 0x00],
             client_id: client_name.as_bytes().to_vec(),
-            // Conventional callback program number (RFC 7530 S16.33.5).
+            // Conventional callback program number, the first in the transient range (RFC 5531 S8.3).
             cb_program: 0x4000_0000,
             cb_netid: "tcp".to_owned(),
             cb_addr: callback_addr.to_owned(),
@@ -2000,8 +2000,8 @@ impl CompoundBuilder {
     pub fn open_read(self, name: &str) -> Self {
         self.op(ArgOp::Open {
             seqid: 1,
-            share_access: 1, // OPEN4_SHARE_ACCESS_READ (RFC 7530 S16.16.3)
-            share_deny: 0,   // OPEN4_SHARE_DENY_NONE (RFC 7530 S16.16.3)
+            share_access: 1, // OPEN4_SHARE_ACCESS_READ (RFC 7530 S9.9)
+            share_deny: 0,   // OPEN4_SHARE_DENY_NONE (RFC 7530 S9.9)
             owner: OpenOwner4 { clientid: 0, owner: b"nfswolf".to_vec() },
             openhow: OpenFlag4::NoCreate,
             claim: OpenClaim4::Null(name.to_owned()),
@@ -2275,11 +2275,11 @@ fn encode_getdevicelist(layout_type: u32) -> Vec<u8> {
 
 // --- CompoundRes ---
 
-/// Pathname component sequence (RFC 7530 S2.2.6).
+/// Pathname component sequence (RFC 7530 S2.1).
 #[derive(Debug, Clone, Default)]
 pub struct Fs4Pathname(pub Vec<String>);
 
-/// One fs_location entry: server names + root path (RFC 7530 S5.8.1.25).
+/// One fs_location entry: server names + root path (RFC 7530 S2.2.6).
 #[derive(Debug, Clone)]
 pub struct Fs4Location {
     /// Server hostnames or addresses for this location.
@@ -2288,7 +2288,7 @@ pub struct Fs4Location {
     pub rootpath: Fs4Pathname,
 }
 
-/// fs_locations attribute value (RFC 7530 S5.8.1.25).
+/// fs_locations attribute value (RFC 7530 S5.8.2.10).
 #[derive(Debug, Clone)]
 pub struct Fs4Locations {
     /// Root of the filesystem on the current server.
@@ -2315,40 +2315,40 @@ pub struct Fattr4Decoded {
     pub fsid: Option<(u64, u64)>,
     /// Lease time in seconds (attr 10, word 0 bit 10, RFC 7530 S5.8.1.11).
     pub lease_time: Option<u32>,
-    /// NFSv4 ACL entries (attr 12, word 0 bit 12, RFC 7530 S5.11).
+    /// NFSv4 ACL entries (attr 12, word 0 bit 12, RFC 7530 S6.2.1).
     pub acl: Option<Vec<NfsAce4>>,
-    /// File handle (attr 19, word 0 bit 19, RFC 7530 S5.8.1.20).
+    /// File handle (attr 19, word 0 bit 19, RFC 7530 S5.8.1.13).
     ///
     /// Requested per entry in READDIR so a listing carries each entry's handle
     /// and no LOOKUP is needed to reach it.
     pub filehandle: Option<Vec<u8>>,
-    /// File ID / inode number (attr 20, word 0 bit 20, RFC 7530 S5.8.1.21).
+    /// File ID / inode number (attr 20, word 0 bit 20, RFC 7530 S5.8.2.6).
     pub fileid: Option<u64>,
-    /// Filesystem locations for referral resolution (attr 24, word 0 bit 24, RFC 7530 S5.8.1.25).
+    /// Filesystem locations for referral resolution (attr 24, word 0 bit 24, RFC 7530 S5.8.2.10).
     pub fs_locations: Option<Fs4Locations>,
     /// Largest READ the server will honour, in bytes (attr 30, word 0 bit 30, RFC 7530 S5.8.2.16).
     pub maxread: Option<u64>,
     /// Largest WRITE the server will honour, in bytes (attr 31, word 0 bit 31, RFC 7530 S5.8.2.17).
     pub maxwrite: Option<u64>,
-    /// POSIX mode bits (attr 33, word 1 bit 1, RFC 7530 S5.8.2.8).
+    /// POSIX mode bits (attr 33, word 1 bit 1, RFC 7530 S6.2.2).
     pub mode: Option<u32>,
-    /// Hard link count (attr 35, word 1 bit 3, RFC 7530 S5.8.2.10).
+    /// Hard link count (attr 35, word 1 bit 3, RFC 7530 S5.8.2.21).
     pub numlinks: Option<u32>,
-    /// Owner name (attr 36, word 1 bit 4, RFC 7530 S5.8.2.11).
+    /// Owner name (attr 36, word 1 bit 4, RFC 7530 S5.8.2.22).
     pub owner: Option<String>,
-    /// Owner group name (attr 37, word 1 bit 5, RFC 7530 S5.8.2.12).
+    /// Owner group name (attr 37, word 1 bit 5, RFC 7530 S5.8.2.23).
     pub owner_group: Option<String>,
-    /// Last access time (attr 47, word 1 bit 15, RFC 7530 S5.8.2.22).
+    /// Last access time (attr 47, word 1 bit 15, RFC 7530 S5.8.2.33).
     pub time_access: Option<(i64, u32)>,
-    /// Metadata change time (attr 52, word 1 bit 20, RFC 7530 S5.8.2.27).
+    /// Metadata change time (attr 52, word 1 bit 20, RFC 7530 S5.8.2.38).
     pub time_metadata: Option<(i64, u32)>,
-    /// Last modify time (attr 53, word 1 bit 21, RFC 7530 S5.8.2.28).
+    /// Last modify time (attr 53, word 1 bit 21, RFC 7530 S5.8.2.39).
     pub time_modify: Option<(i64, u32)>,
-    /// Available space in bytes (attr 42, word 1 bit 10, RFC 7530 S5.8.2.17).
+    /// Available space in bytes (attr 42, word 1 bit 10, RFC 7530 S5.8.2.28).
     pub space_avail: Option<u64>,
-    /// Free space in bytes (attr 43, word 1 bit 11, RFC 7530 S5.8.2.18).
+    /// Free space in bytes (attr 43, word 1 bit 11, RFC 7530 S5.8.2.29).
     pub space_free: Option<u64>,
-    /// Total space in bytes (attr 44, word 1 bit 12, RFC 7530 S5.8.2.19).
+    /// Total space in bytes (attr 44, word 1 bit 12, RFC 7530 S5.8.2.30).
     pub space_total: Option<u64>,
     /// MAC security label (attr 80, word 2 bit 16, RFC 7862 S12.2.4).
     pub sec_label: Option<SecLabel4>,
@@ -2382,10 +2382,11 @@ impl Fattr4Decoded {
 
 /// Decode fattr4 attribute values from raw bytes given a bitmap.
 ///
-/// Walks the bitmap in order (word 0 bit 0 through word N bit 31).
+/// Walks the bitmap in order (word 0 bit 0 through word 2 bit 31; later
+/// words are ignored).
 /// For each set bit, if it maps to a known attribute we decode it and
 /// advance the cursor.  If it maps to an attribute whose wire size we
-/// know but don't care about (e.g. filehandle, rdattr_error), we skip
+/// know but don't care about (e.g. rdattr_error, files_avail), we skip
 /// past it.  If we hit an unknown-size attribute before we've decoded
 /// everything, we stop -- remaining fields stay `None`.
 ///
@@ -2458,7 +2459,7 @@ fn decode_fattr4(bitmap_words: &[u32], attrvals: &[u8]) -> Fattr4Decoded {
         }};
     }
 
-    // nfstime4: i64 seconds + u32 nseconds (RFC 7530 S2.2.7).
+    // nfstime4: i64 seconds + u32 nseconds (RFC 7530 S2.2.1).
     macro_rules! read_nfstime4 {
         () => {{
             let secs = read_i64!();
@@ -2490,7 +2491,7 @@ fn decode_fattr4(bitmap_words: &[u32], attrvals: &[u8]) -> Fattr4Decoded {
     //  16 (case_insensitive): bool(u32) -- skip 4
     //  17 (case_preserving): bool(u32) -- skip 4
     //  18 (chown_restricted): bool(u32) -- skip 4
-    //  19 (filehandle): opaque<> -- variable, skip it
+    //  19 (filehandle): opaque<> -- variable -- DECODED
     //  20 (fileid): u64
     //  21 (files_avail): u64 -- skip 8
     //  22 (files_free): u64 -- skip 8
@@ -2501,8 +2502,8 @@ fn decode_fattr4(bitmap_words: &[u32], attrvals: &[u8]) -> Fattr4Decoded {
     //  27 (maxfilesize): u64 -- skip 8
     //  28 (maxlink): u32 -- skip 4
     //  29 (maxname): u32 -- skip 4
-    //  30 (maxread): u64 -- skip 8
-    //  31 (maxwrite): u64 -- skip 8
+    //  30 (maxread): u64
+    //  31 (maxwrite): u64
 
     // Walk word 0 bits.
     let w0 = bitmap_words.first().copied().unwrap_or(0);
@@ -2553,7 +2554,7 @@ fn decode_fattr4(bitmap_words: &[u32], attrvals: &[u8]) -> Fattr4Decoded {
                 }
             },
             12 => {
-                // acl: list of NfsAce4 entries (RFC 7530 S5.11).
+                // acl: list of NfsAce4 entries (RFC 7530 S6.2.1).
                 // XDR: u32 count, then count x {u32 type, u32 flag, u32 mask, string who}.
                 let count = read_u32!();
                 let mut aces = Vec::with_capacity(count.min(4096) as usize);
@@ -2584,7 +2585,7 @@ fn decode_fattr4(bitmap_words: &[u32], attrvals: &[u8]) -> Fattr4Decoded {
                 }
             },
             24 => {
-                // fs_locations (RFC 7530 S5.8.1.25):
+                // fs_locations (RFC 7530 S5.8.2.10):
                 // pathname4 fs_root, then u32 loc_count x fs_location4.
                 // pathname4 = u32 comp_count x utf8str_component (string).
                 // fs_location4 = u32 server_count x utf8str_cis (string), pathname4 rootpath.
@@ -2637,7 +2638,7 @@ fn decode_fattr4(bitmap_words: &[u32], attrvals: &[u8]) -> Fattr4Decoded {
         }
     }
 
-    // Word 1: bit N is attribute 32 + N (RFC 7530 sec. 5.6, Tables 3 and 4).
+    // Word 1: bit N is attribute 32 + N (RFC 7530 sec. 5.7, Table 4).
     //   0 mimetype(32) string      1 mode(33) u32           2 no_trunc(34) bool
     //   3 numlinks(35) u32         4 owner(36) string       5 owner_group(37) string
     //   6 quota_avail_hard(38) u64 7 quota_avail_soft(39)   8 quota_used(40) u64
@@ -2841,10 +2842,10 @@ impl SecInfoEntry {
 
 /// Decoded payload from a successful NFSv4 operation result.
 ///
-/// Most operations produce no inline data beyond the status code.
-/// GETFH, READDIR, READ, SECINFO, ACCESS, READLINK, COMMIT, and WRITE
-/// carry operation-specific results that are decoded. Other ops' results
-/// are represented as `None`.
+/// Every NFSv4.0 operation that returns data beyond the status code (GETFH,
+/// GETATTR, READ, READDIR, OPEN, WRITE, LOCK, SETCLIENTID, and the rest) has
+/// a typed variant here, as do the four v4.1 recon operations. Ops whose
+/// result is the status alone are represented as `None`.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub enum ResOpData {
@@ -2980,7 +2981,7 @@ pub enum ResOpData {
         stateid: Stateid4,
         /// Change info for the directory (if CLAIM_NULL/CLAIM_DELEGATE_CUR).
         cinfo: ChangeInfo4,
-        /// Result flags (OPEN4_RESULT_* bits, RFC 7530 S16.16.4).
+        /// Result flags (OPEN4_RESULT_* bits, RFC 7530 S16.16.3).
         rflags: u32,
         /// Bitmap of attributes the server set (from createattrs).
         attrset: Vec<u32>,
@@ -3481,7 +3482,7 @@ fn decode_op_result_data(op_code: u32, input: &mut impl Read) -> onc_xdr::Result
 
 /// NFSv4 status codes (RFC 7530 S13.1).
 ///
-/// Common values nfswolf tests for are named variants; anything else is
+/// Every status RFC 7530 defines is a named variant; anything else is
 /// captured as `Unknown(u32)` so callers can still inspect the raw code
 /// rather than silently mapping every unrecognized value to `BadXdr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3489,135 +3490,135 @@ fn decode_op_result_data(op_code: u32, input: &mut impl Read) -> onc_xdr::Result
 pub enum Nfs4Status {
     /// No error (NFS4_OK = 0).
     Ok,
-    /// Not owner (NFS4ERR_PERM = 1, RFC 7530 S13.1.6).
+    /// Not owner (NFS4ERR_PERM = 1, RFC 7530 S13.1.6.2).
     Perm,
-    /// No such file or directory (NFS4ERR_NOENT = 2, RFC 7530 S13.1.6).
+    /// No such file or directory (NFS4ERR_NOENT = 2, RFC 7530 S13.1.4.8).
     NoEnt,
-    /// I/O error (NFS4ERR_IO = 5, RFC 7530 S13.1.6).
+    /// I/O error (NFS4ERR_IO = 5, RFC 7530 S13.1.4.6).
     Io,
-    /// No such device or address (NFS4ERR_NXIO = 6, RFC 7530 S13.1.6).
+    /// No such device or address (NFS4ERR_NXIO = 6, RFC 7530 S13.1.4.11).
     Nxio,
-    /// Permission denied (NFS4ERR_ACCESS = 13, RFC 7530 S13.1.6).
+    /// Permission denied (NFS4ERR_ACCESS = 13, RFC 7530 S13.1.6.1).
     Acces,
-    /// File exists (NFS4ERR_EXIST = 17, RFC 7530 S13.1.6).
+    /// File exists (NFS4ERR_EXIST = 17, RFC 7530 S13.1.4.3).
     Exist,
-    /// Not a directory (NFS4ERR_NOTDIR = 20, RFC 7530 S13.1.6).
+    /// Not a directory (NFS4ERR_NOTDIR = 20, RFC 7530 S13.1.2.6).
     NotDir,
-    /// Is a directory (NFS4ERR_ISDIR = 21, RFC 7530 S13.1.6).
+    /// Is a directory (NFS4ERR_ISDIR = 21, RFC 7530 S13.1.2.3).
     IsDir,
-    /// Invalid argument (NFS4ERR_INVAL = 22, RFC 7530 S13.1.6).
+    /// Invalid argument (NFS4ERR_INVAL = 22, RFC 7530 S13.1.1.4).
     Inval,
-    /// File too large (NFS4ERR_FBIG = 27, RFC 7530 S13.1.6).
+    /// File too large (NFS4ERR_FBIG = 27, RFC 7530 S13.1.4.4).
     Fbig,
-    /// No space on device (NFS4ERR_NOSPC = 28, RFC 7530 S13.1.6).
+    /// No space on device (NFS4ERR_NOSPC = 28, RFC 7530 S13.1.4.9).
     NoSpc,
-    /// Read-only filesystem (NFS4ERR_ROFS = 30, RFC 7530 S13.1.6).
+    /// Read-only filesystem (NFS4ERR_ROFS = 30, RFC 7530 S13.1.4.13).
     Rofs,
-    /// Name too long (NFS4ERR_NAMETOOLONG = 63, RFC 7530 S13.1.6).
+    /// Name too long (NFS4ERR_NAMETOOLONG = 63, RFC 7530 S13.1.7.3).
     NameTooLong,
-    /// Directory not empty (NFS4ERR_NOTEMPTY = 66, RFC 7530 S13.1.6).
+    /// Directory not empty (NFS4ERR_NOTEMPTY = 66, RFC 7530 S13.1.4.10).
     NotEmpty,
-    /// Stale file handle (NFS4ERR_STALE = 70, RFC 7530 S13.1.6).
+    /// Stale file handle (NFS4ERR_STALE = 70, RFC 7530 S13.1.2.7).
     Stale,
-    /// Illegal file handle (NFS4ERR_BADHANDLE = 10001, RFC 7530 S13.1.6).
+    /// Illegal file handle (NFS4ERR_BADHANDLE = 10001, RFC 7530 S13.1.2.1).
     BadHandle,
-    /// Bad cookie for READDIR (NFS4ERR_BAD_COOKIE = 10003, RFC 7530 S13.1.6).
+    /// Bad cookie for READDIR (NFS4ERR_BAD_COOKIE = 10003, RFC 7530 S13.1.1.2).
     BadCookie,
-    /// Operation not supported by server (NFS4ERR_NOTSUPP = 10004, RFC 7530 S13.1.6).
+    /// Operation not supported by server (NFS4ERR_NOTSUPP = 10004, RFC 7530 S13.1.1.5).
     NotSupp,
-    /// Lock request denied (NFS4ERR_DENIED = 10010, RFC 7530 S13.1.6).
+    /// Lock request denied (NFS4ERR_DENIED = 10010, RFC 7530 S13.1.8.4).
     Denied,
-    /// Lock lease expired (NFS4ERR_EXPIRED = 10011, RFC 7530 S13.1.6).
+    /// Lock lease expired (NFS4ERR_EXPIRED = 10011, RFC 7530 S13.1.5.3).
     Expired,
-    /// File is locked (NFS4ERR_LOCKED = 10012, RFC 7530 S13.1.6).
+    /// File is locked (NFS4ERR_LOCKED = 10012, RFC 7530 S13.1.8.5).
     Locked,
-    /// Wrong security flavor for this export (NFS4ERR_WRONGSEC = 10016, RFC 7530 S13.1.6).
+    /// Wrong security flavor for this export (NFS4ERR_WRONGSEC = 10016, RFC 7530 S13.1.6.3).
     WrongSec,
-    /// Filesystem has been moved (NFS4ERR_MOVED = 10019, RFC 7530 S13.1.6).
+    /// Filesystem has been moved (NFS4ERR_MOVED = 10019, RFC 7530 S13.1.2.4).
     Moved,
-    /// Malformed XDR in request (NFS4ERR_BADXDR = 10036, RFC 7530 S13.1.6).
+    /// Malformed XDR in request (NFS4ERR_BADXDR = 10036, RFC 7530 S13.1.1.1).
     BadXdr,
-    /// Cross-device link (NFS4ERR_XDEV = 18, RFC 7530 S13.1.6).
+    /// Cross-device link (NFS4ERR_XDEV = 18, RFC 7530 S13.1.4.14).
     Xdev,
-    /// Too many hard links (NFS4ERR_MLINK = 31, RFC 7530 S13.1.6).
+    /// Too many hard links (NFS4ERR_MLINK = 31, RFC 7530 S13.1.4.7).
     Mlink,
-    /// Disk quota exceeded (NFS4ERR_DQUOT = 69, RFC 7530 S13.1.6).
+    /// Disk quota exceeded (NFS4ERR_DQUOT = 69, RFC 7530 S13.1.4.2).
     Dquot,
-    /// Buffer too small for result (NFS4ERR_TOOSMALL = 10005, RFC 7530 S13.1.6).
+    /// Buffer too small for result (NFS4ERR_TOOSMALL = 10005, RFC 7530 S13.1.1.7).
     TooSmall,
-    /// Internal server error (NFS4ERR_SERVERFAULT = 10006, RFC 7530 S13.1.6).
+    /// Internal server error (NFS4ERR_SERVERFAULT = 10006, RFC 7530 S13.1.1.6).
     ServerFault,
-    /// Object type mismatch (NFS4ERR_BADTYPE = 10007, RFC 7530 S13.1.6).
+    /// Object type mismatch (NFS4ERR_BADTYPE = 10007, RFC 7530 S13.1.4.1).
     BadType,
-    /// Operation delayed, retry later (NFS4ERR_DELAY = 10008, RFC 7530 S13.1.6).
+    /// Operation delayed, retry later (NFS4ERR_DELAY = 10008, RFC 7530 S13.1.1.3).
     Delay,
-    /// Attributes are the same (NFS4ERR_SAME = 10009, RFC 7530 S13.1.6).
+    /// Attributes are the same (NFS4ERR_SAME = 10009, RFC 7530 S13.1.11.4).
     Same,
-    /// Server in grace period (NFS4ERR_GRACE = 10013, RFC 7530 S13.1.6).
+    /// Server in grace period (NFS4ERR_GRACE = 10013, RFC 7530 S13.1.9.1).
     Grace,
-    /// File handle has expired (NFS4ERR_FHEXPIRED = 10014, RFC 7530 S13.1.6).
+    /// File handle has expired (NFS4ERR_FHEXPIRED = 10014, RFC 7530 S13.1.2.2).
     FhExpired,
-    /// Share reservation conflict (NFS4ERR_SHARE_DENIED = 10015, RFC 7530 S13.1.6).
+    /// Share reservation conflict (NFS4ERR_SHARE_DENIED = 10015, RFC 7530 S13.1.8.10).
     ShareDenied,
-    /// Client ID already in use (NFS4ERR_CLID_INUSE = 10017, RFC 7530 S13.1.6).
+    /// Client ID already in use (NFS4ERR_CLID_INUSE = 10017, RFC 7530 S13.1.10.1).
     ClidInuse,
-    /// Server resource exhaustion (NFS4ERR_RESOURCE = 10018, RFC 7530 S13.1.6).
+    /// Server resource exhaustion (NFS4ERR_RESOURCE = 10018, RFC 7530 S13.1.3.4).
     Resource,
-    /// No current file handle set (NFS4ERR_NOFILEHANDLE = 10020, RFC 7530 S13.1.6).
+    /// No current file handle set (NFS4ERR_NOFILEHANDLE = 10020, RFC 7530 S13.1.2.5).
     NoFilehandle,
-    /// Minor version not supported (NFS4ERR_MINOR_VERS_MISMATCH = 10021, RFC 7530 S13.1.6).
+    /// Minor version not supported (NFS4ERR_MINOR_VERS_MISMATCH = 10021, RFC 7530 S13.1.3.2).
     MinorVersMismatch,
-    /// Client ID is stale (NFS4ERR_STALE_CLIENTID = 10022, RFC 7530 S13.1.6).
+    /// Client ID is stale (NFS4ERR_STALE_CLIENTID = 10022, RFC 7530 S13.1.10.2).
     StaleClientid,
-    /// Stateid is stale (NFS4ERR_STALE_STATEID = 10023, RFC 7530 S13.1.6).
+    /// Stateid is stale (NFS4ERR_STALE_STATEID = 10023, RFC 7530 S13.1.5.6).
     StaleStateid,
-    /// Stateid has old seqid (NFS4ERR_OLD_STATEID = 10024, RFC 7530 S13.1.6).
+    /// Stateid has old seqid (NFS4ERR_OLD_STATEID = 10024, RFC 7530 S13.1.5.5).
     OldStateid,
-    /// Stateid is invalid (NFS4ERR_BAD_STATEID = 10025, RFC 7530 S13.1.6).
+    /// Stateid is invalid (NFS4ERR_BAD_STATEID = 10025, RFC 7530 S13.1.5.2).
     BadStateid,
-    /// Sequence ID is invalid (NFS4ERR_BAD_SEQID = 10026, RFC 7530 S13.1.6).
+    /// Sequence ID is invalid (NFS4ERR_BAD_SEQID = 10026, RFC 7530 S13.1.8.2).
     BadSeqid,
-    /// VERIFY found attributes differ (NFS4ERR_NOT_SAME = 10027, RFC 7530 S13.1.6).
+    /// VERIFY found attributes differ (NFS4ERR_NOT_SAME = 10027, RFC 7530 S13.1.11.3).
     NotSame,
-    /// Lock range not supported (NFS4ERR_LOCK_RANGE = 10028, RFC 7530 S13.1.6).
+    /// Lock range not supported (NFS4ERR_LOCK_RANGE = 10028, RFC 7530 S13.1.8.8).
     LockRange,
-    /// Should have followed a symlink (NFS4ERR_SYMLINK = 10029, RFC 7530 S13.1.6).
+    /// Should have followed a symlink (NFS4ERR_SYMLINK = 10029, RFC 7530 S13.1.2.8).
     Symlink,
-    /// RESTOREFH with no saved handle (NFS4ERR_RESTOREFH = 10030, RFC 7530 S13.1.6).
+    /// RESTOREFH with no saved handle (NFS4ERR_RESTOREFH = 10030, RFC 7530 S13.1.4.12).
     RestoreFh,
-    /// Lease has moved to another server (NFS4ERR_LEASE_MOVED = 10031, RFC 7530 S13.1.6).
+    /// Lease has moved to another server (NFS4ERR_LEASE_MOVED = 10031, RFC 7530 S13.1.5.4).
     LeaseMoved,
-    /// Attribute not supported (NFS4ERR_ATTRNOTSUPP = 10032, RFC 7530 S13.1.6).
+    /// Attribute not supported (NFS4ERR_ATTRNOTSUPP = 10032, RFC 7530 S13.1.11.1).
     AttrNotSupp,
-    /// Reclaim outside grace period (NFS4ERR_NO_GRACE = 10033, RFC 7530 S13.1.6).
+    /// Reclaim outside grace period (NFS4ERR_NO_GRACE = 10033, RFC 7530 S13.1.9.2).
     NoGrace,
-    /// Reclaim of bad state (NFS4ERR_RECLAIM_BAD = 10034, RFC 7530 S13.1.6).
+    /// Reclaim of bad state (NFS4ERR_RECLAIM_BAD = 10034, RFC 7530 S13.1.9.3).
     ReclaimBad,
-    /// Reclaim conflict with another client (NFS4ERR_RECLAIM_CONFLICT = 10035, RFC 7530 S13.1.6).
+    /// Reclaim conflict with another client (NFS4ERR_RECLAIM_CONFLICT = 10035, RFC 7530 S13.1.9.4).
     ReclaimConflict,
-    /// Locks are still held (NFS4ERR_LOCKS_HELD = 10037, RFC 7530 S13.1.6).
+    /// Locks are still held (NFS4ERR_LOCKS_HELD = 10037, RFC 7530 S13.1.8.6).
     LocksHeld,
-    /// Conflicting open mode (NFS4ERR_OPENMODE = 10038, RFC 7530 S13.1.6).
+    /// Conflicting open mode (NFS4ERR_OPENMODE = 10038, RFC 7530 S13.1.8.9).
     Openmode,
-    /// Owner translation failed (NFS4ERR_BADOWNER = 10039, RFC 7530 S13.1.6).
+    /// Owner translation failed (NFS4ERR_BADOWNER = 10039, RFC 7530 S13.1.11.2).
     BadOwner,
-    /// Invalid character in name (NFS4ERR_BADCHAR = 10040, RFC 7530 S13.1.6).
+    /// Invalid character in name (NFS4ERR_BADCHAR = 10040, RFC 7530 S13.1.7.1).
     BadChar,
-    /// Invalid name (NFS4ERR_BADNAME = 10041, RFC 7530 S13.1.6).
+    /// Invalid name (NFS4ERR_BADNAME = 10041, RFC 7530 S13.1.7.2).
     BadName,
-    /// Lock range not representable (NFS4ERR_BAD_RANGE = 10042, RFC 7530 S13.1.6).
+    /// Lock range not representable (NFS4ERR_BAD_RANGE = 10042, RFC 7530 S13.1.8.1).
     BadRange,
-    /// Locking not supported (NFS4ERR_LOCK_NOTSUPP = 10043, RFC 7530 S13.1.6).
+    /// Locking not supported (NFS4ERR_LOCK_NOTSUPP = 10043, RFC 7530 S13.1.8.7).
     LockNotSupp,
-    /// Illegal operation code (NFS4ERR_OP_ILLEGAL = 10044, RFC 7530 S13.1.6).
+    /// Illegal operation code (NFS4ERR_OP_ILLEGAL = 10044, RFC 7530 S13.1.3.3).
     OpIllegal,
-    /// Deadlock detected (NFS4ERR_DEADLOCK = 10045, RFC 7530 S13.1.6).
+    /// Deadlock detected (NFS4ERR_DEADLOCK = 10045, RFC 7530 S13.1.8.3).
     Deadlock,
-    /// File is open, operation not allowed (NFS4ERR_FILE_OPEN = 10046, RFC 7530 S13.1.6).
+    /// File is open, operation not allowed (NFS4ERR_FILE_OPEN = 10046, RFC 7530 S13.1.4.5).
     FileOpen,
-    /// State revoked by admin (NFS4ERR_ADMIN_REVOKED = 10047, RFC 7530 S13.1.6).
+    /// State revoked by admin (NFS4ERR_ADMIN_REVOKED = 10047, RFC 7530 S13.1.5.1).
     AdminRevoked,
-    /// Callback path down (NFS4ERR_CB_PATH_DOWN = 10048, RFC 7530 S13.1.6).
+    /// Callback path down (NFS4ERR_CB_PATH_DOWN = 10048, RFC 7530 S13.1.12.1).
     CbPathDown,
     /// Any status code not explicitly listed above.
     Unknown(u32),
@@ -3788,7 +3789,7 @@ impl Nfs4Status {
 
     /// True when the file handle was well-formed but names nothing that exists.
     ///
-    /// NFS4ERR_STALE (70, RFC 7530 S13.1.6) is the positive half of the
+    /// NFS4ERR_STALE (70, RFC 7530 S13.1.2.7) is the positive half of the
     /// handle oracle: the server parsed the handle layout and looked it up,
     /// so only the inode/generation is wrong.
     #[must_use]
@@ -3796,7 +3797,7 @@ impl Nfs4Status {
         matches!(self, Self::Stale)
     }
 
-    /// True for "no such file or directory" (NFS4ERR_NOENT = 2, RFC 7530 S13.1.6).
+    /// True for "no such file or directory" (NFS4ERR_NOENT = 2, RFC 7530 S13.1.4.8).
     #[must_use]
     pub const fn is_not_found(self) -> bool {
         matches!(self, Self::NoEnt)
@@ -3995,9 +3996,10 @@ impl From<NfsFtype4> for Nfs4FileType {
 
 /// Decoded file attributes for shell display.
 ///
-/// Constructed from `Fattr4Decoded` but drops wire-only fields (lease_time,
-/// sec_label) that the shell never needs. This is the version-neutral API
-/// surface the shell's `ShellOps` trait maps into.
+/// Constructed from `Fattr4Decoded` but drops the fields the shell never
+/// needs (lease_time, acl, filehandle, fs_locations, maxread/maxwrite, the
+/// space counters, sec_label). This is the surface nfswolf's NFSv4 shell
+/// backend maps into its version-neutral file info.
 #[derive(Debug, Clone, Default)]
 pub struct Nfs4FileInfo {
     /// File type (regular, directory, symlink, etc.).
@@ -4034,17 +4036,20 @@ impl From<Fattr4Decoded> for Nfs4FileInfo {
 
 /// Directory entry with optional attributes and file handle.
 ///
-/// Built from the raw `DirEntry4` after READDIR + GETATTR + GETFH, carrying
-/// only what the shell and analyzer need for display and traversal.
+/// Built from the raw `DirEntry4` of a READDIR that asked for attributes
+/// inline, carrying only what the shell and analyzer need for display and
+/// traversal.
 #[derive(Debug, Clone)]
 pub struct Nfs4DirEntry {
     /// Entry name (component, not a full path).
     pub name: String,
     /// READDIR cookie for resumption.
     pub cookie: u64,
-    /// File handle, present when GETFH was included in the READDIR attrs.
+    /// File handle, present when the READDIR requested the `filehandle`
+    /// attribute (attr 19) and the server returned it.
     pub fh: Option<Vec<u8>>,
-    /// Decoded attributes, present when GETATTR was included.
+    /// Decoded attributes, present when the server returned inline
+    /// attributes for the entry.
     pub info: Option<Nfs4FileInfo>,
 }
 
@@ -5021,7 +5026,7 @@ mod tests {
     // Golden vector tests -- NFSv4 (RFC 7530)
     // =========================================================================
 
-    /// Golden vector: CompoundArgs encoding (RFC 7530 S15.2.3).
+    /// Golden vector: CompoundArgs encoding (RFC 7530 S15.2.2).
     ///
     /// PUTROOTFH + LOOKUP("etc") + GETFH, empty tag, minorversion 0.
     /// 32 bytes total.
@@ -7019,8 +7024,8 @@ mod tests {
 
     #[test]
     fn decode_fattr4_with_filehandle_skip() {
-        // Verify that filehandle (opaque<>, word 0 bit 19) is properly
-        // skipped and fileid (bit 20) is decoded after it.
+        // Verify that filehandle (opaque<>, word 0 bit 19) is consumed with
+        // its padding and fileid (bit 20) is decoded after it.
         let bitmap = [(1u32 << 19) | (1 << 20)]; // filehandle + fileid
         let mut attrvals = Vec::new();
         // filehandle: opaque<> with 6-byte handle (padded to 8)

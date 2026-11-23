@@ -1319,7 +1319,7 @@ mod tests {
         }
     }
 
-    // --- nfs_fh3: variable-length handle (RFC 1813 sec 2.3.1, max 64 bytes) ---
+    // --- nfs_fh3: variable-length handle (RFC 1813 sec 2.4, max 64 bytes) ---
 
     #[test]
     fn nfs_fh3_round_trip_typical() {
@@ -1340,7 +1340,7 @@ mod tests {
 
     #[test]
     fn nfs_fh3_max_length_handle() {
-        // 64 bytes is the maximum handle size (NFS3_FHSIZE, RFC 1813 sec 2.3.1).
+        // 64 bytes is the maximum handle size (NFS3_FHSIZE, RFC 1813 sec 2.4).
         let data: Vec<u8> = (0..64).collect();
         let fh = nfs_fh3 { data: Opaque::owned(data.clone()) };
         let wire = pack_to_vec(&fh);
@@ -1447,7 +1447,7 @@ mod tests {
         assert_eq!(decoded_some.unwrap(), 0xDEAD_BEEF);
     }
 
-    // --- wcc_attr (RFC 1813 sec 3.3.2, pre_op_attr carries this) ---
+    // --- wcc_attr (RFC 1813 sec 2.6, pre_op_attr carries this) ---
 
     #[test]
     fn wcc_attr_round_trip() {
@@ -1518,7 +1518,7 @@ mod tests {
     // Golden vector tests -- NFSv3 (RFC 1813)
     // =========================================================================
 
-    /// Golden vector: fattr3 for a regular file (RFC 1813 sec 2.5).
+    /// Golden vector: fattr3 for a regular file (RFC 1813 sec 2.6).
     ///
     /// NF3REG, mode 0o644, uid/gid 1000, size 4096, used 8192, fsid 1,
     /// fileid 42, timestamps at 100/200/300 seconds.

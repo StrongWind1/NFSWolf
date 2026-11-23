@@ -78,13 +78,13 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | `Nfs4Error<E>` | Error type with `is_transient()`, `is_permission_denied()`, `is_stale()`, `is_grace()`, `is_stale_clientid()`, `is_expired()` classification predicates |
 | `Nfs4Session` | Client session state: clientid, confirm verifier, open owner, seqid tracking, lease time, renewal detection |
 | `OpenState` | State from a successful OPEN: stateid + file handle |
-| `LockState` | State from a successful LOCK: lock stateid + lock owner + range |
+| `LockState` | State from a successful LOCK: lock stateid + lock owner + lock-owner seqid + ranges |
 
 ### COMPOUND builder and wire types
 
 | Type | Description |
 |------|-------------|
-| `CompoundBuilder` | Chainable builder with a method for every NFSv4.0 operation: `putrootfh()`, `putpubfh()`, `putfh()`, `lookup()`, `lookupp()`, `getfh()`, `getattr()`, `readdir()`, `readlink()`, `read()`, `write()`, `create()`, `remove()`, `rename()`, `link()`, `open()`, `open_confirm()`, `open_downgrade()`, `close()`, `lock()`, `lockt()`, `locku()`, `release_lockowner()`, `delegpurge()`, `delegreturn()`, `setattr()`, `commit()`, `access()`, `nverify()`, `verify()`, `savefh()`, `restorefh()`, `openattr()`, `secinfo()`, `setclientid()`, `setclientid_confirm()`, `renew()`, `illegal()`, plus v4.1/v4.2 extensions |
+| `CompoundBuilder` | Chainable builder with a method for every NFSv4.0 operation: `putrootfh()`, `putpubfh()`, `putfh()`, `lookup()`, `lookupp()`, `getfh()`, `getattr()`, `readdir()`, `readlink()`, `read()`, `write()`, `create()`, `remove()`, `rename()`, `link()`, `open()`, `open_confirm()`, `open_downgrade()`, `close()`, `lock()`, `lockt()`, `locku()`, `release_lockowner()`, `delegpurge()`, `delegreturn()`, `setattr()`, `commit()`, `access()`, `nverify()`, `verify()`, `savefh()`, `restorefh()`, `openattr()`, `secinfo()`, `setclientid()`, `setclientid_confirm()`, `renew()`, `illegal()`, plus the v4.1 recon operations `exchange_id()`, `secinfo_no_name()`, `getdeviceinfo()`, `getdevicelist()` |
 | `CompoundArgs` / `CompoundRes` | Wire-level COMPOUND request and response |
 | `ArgOp` | Enum of all 37 NFSv4.0 operations (ops 3-39) plus ILLEGAL (10044) |
 | `ResOp` / `ResOpData` | Result operation with typed payloads for every operation |
@@ -109,7 +109,7 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | `OpenOwner4` / `LockOwner4` | Owner identifiers for open and lock state |
 | `DirEntry4` | Wire-level directory entry (name, cookie, optional attributes) |
 | `NfsImplId4` | Server implementation ID (NFSv4.1+) |
-| `SecInfoEntry` | SECINFO response entry (flavor, OID, QOP, service, context) |
+| `SecInfoEntry` | SECINFO response entry (flavor, plus OID, QOP and service for RPCSEC_GSS) |
 | `SecLabel4` | Security label (LFS + PI + label bytes, [RFC 7862] S12.2.4) |
 | `FATTR4_SEC_LABEL` | Attribute number 80 for requesting security labels |
 | `LockType4` / `StableHow4` / `CreateMode4` | Protocol enums for lock, write stability, and create modes |
@@ -141,7 +141,7 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 - `read_chunk()` uses the anonymous stateid ([RFC 7530] sec. 9.1.4.3), avoiding the OPEN/CLOSE state machine for read-only access.
 - `Nfs4Error` provides classification predicates for automated decision-making: `is_transient()` for circuit breaker integration, `is_permission_denied()` for expected denials during credential probing, `is_stale()` and `is_stale_clientid()` for handle and session recovery, `is_grace()` for grace-period awareness, `is_expired()` for lease expiration detection.
 - `Nfs4Session::needs_renewal()` checks whether the lease is approaching expiry, enabling proactive `RENEW` calls.
-- `re_establish()` handles crash recovery by performing a fresh SETCLIENTID/SETCLIENTID_CONFIRM cycle with the same client name, allowing the server to merge state.
+- `re_establish()` handles crash recovery by performing a fresh SETCLIENTID/SETCLIENTID_CONFIRM cycle with the same client name. Every `establish()` sends a new verifier, so the server treats the result as a new incarnation of the client and discards the old open and lock state; the caller re-opens its files.
 
 ## Crate position
 
@@ -158,7 +158,7 @@ onc-xdr-derive
 
 ## Provenance
 
-Original NFSWolf work (Apache-2.0). Implements NFSv4.0 directly from the RFC with no upstream-derived code. Builds on `onc-xdr`, which carries code from [Vaiz/nfs3](https://github.com/Vaiz/nfs3); see its NOTICE file.
+Original NFSWolf work (Apache-2.0). Implements NFSv4.0 directly from the RFC with no upstream-derived code. Builds on `onc-xdr` and `onc-rpc-client`, which carry code from [Vaiz/nfs3](https://github.com/Vaiz/nfs3); see their NOTICE files.
 
 ## License
 

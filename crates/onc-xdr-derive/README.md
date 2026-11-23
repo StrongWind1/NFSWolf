@@ -82,6 +82,7 @@ assert_eq!(args.packed_size(), 4 + 8);
 | `#[derive(XdrCodec)]` | Generates `Pack` and `Unpack` for structs and enums |
 | `#[repr(u32)]` | Required on simple enums so discriminants come from variant values |
 | `#[xdr(N)]` | Sets the discriminant on data-carrying enum variants |
+| `#[xdr(other)]` | Marks one `u32` tuple variant as the catch-all that keeps any unlisted discriminant |
 
 ## Encoding rules
 
@@ -107,7 +108,7 @@ onc-xdr-derive             <-- this crate
 
 ## Provenance
 
-Derived from [Vaiz/nfs3](https://github.com/Vaiz/nfs3) (Unlicense / public domain). See [`../onc-xdr/NOTICE`](../onc-xdr/NOTICE).
+Derived from [Vaiz/nfs3](https://github.com/Vaiz/nfs3) (Unlicense / public domain). See [NOTICE](NOTICE).
 
 ## License
 

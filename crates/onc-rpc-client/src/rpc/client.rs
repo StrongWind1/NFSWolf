@@ -33,7 +33,7 @@ pub struct RpcClient<IO> {
     /// Verifier accompanying the credential.
     ///
     /// AUTH_SYS has nothing to verify and always sends AUTH_NONE here
-    /// (RFC 5531 sec. 14.2); the field matters only for RPCSEC_GSS.
+    /// (RFC 5531 Appendix A); the field matters for AUTH_DH and RPCSEC_GSS.
     pub verifier: opaque_auth<'static>,
     /// Reply verifier from the most recent successful call.
     ///

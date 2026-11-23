@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn nfs3_perm_is_not_transient() {
         // Permission denials must never trip the circuit breaker  --  they're expected
-        // during UID spraying (DESIGN.md S3).
+        // during UID spraying (DESIGN.md S11).
         let e = Nfs3Error::from_nfsstat3(nfsstat3::NFS3ERR_PERM).expect("PERM must be Some");
         assert!(!e.is_transient(), "PERM is not a transient error");
         assert!(e.is_permission_denied());

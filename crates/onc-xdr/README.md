@@ -63,8 +63,8 @@ assert_eq!((args.file_id, args.name.as_ref()), (7, &b"etc"[..]));
 | `Unpack` | Trait for decoding a value from XDR bytes |
 | `XdrCodec` | Re-exported derive macro from `onc-xdr-derive` |
 | `Opaque<'a>` | Variable-length opaque byte string (RFC 4506 sec. 4.10) |
-| `List<T>` | Boolean-tagged linked list (RFC 4506 sec. 4.11) |
-| `BoundedList<T>` | A `List` that refuses elements once its packed size exceeds a cap |
+| `List<T>` | Boolean-tagged linked list (RFC 4506 sec. 4.19) |
+| `BoundedList<T>` | A `List` that refuses any element that would take its packed size past a cap |
 | `Void` | Zero-byte type for procedures that take or return nothing |
 | `Error` | Decode/encode error: I/O, invalid enum, bad length, oversized object |
 | `Result<T>` | Type alias for `std::result::Result<T, Error>` |
@@ -73,11 +73,11 @@ assert_eq!((args.file_id, args.name.as_ref()), (7, &b"etc"[..]));
 | `pack_string()` / `unpack_string()` | XDR string helpers with padding |
 | `write_pad()` / `skip_pad()` | Padding write/skip helpers |
 | `string_packed_size()` | Compute the padded wire size of a string |
-| `PREALLOC_CAP` | Maximum speculative allocation (1 MiB) |
+| `PREALLOC_CAP` | Maximum speculative reservation (1 MiB of bytes, or 1 Mi elements) |
 
 ## Codec coverage
 
-Implements the full XDR encoding specified in [RFC 4506]: integers (`u32`, `u64`, `i32`, `i64`, `bool`), opaque data (variable and fixed-length), strings, optional-data (linked lists), discriminated unions, and structs. Primitive `Pack`/`Unpack` implementations cover `u8` through `u64`, `i32`, `i64`, `bool`, and `String`.
+Implements the full XDR encoding specified in [RFC 4506]: integers (`u32`, `u64`, `i32`, `i64`, `bool`), opaque data (variable and fixed-length), strings, optional-data (linked lists), discriminated unions, and structs. Primitive `Pack`/`Unpack` implementations cover `u32`, `u64`, `i32`, `i64`, `f32`, `f64`, `bool`, fixed-length `[u8; N]`, and `Vec<u32>`; strings go through `pack_string()` / `unpack_string()`.
 
 ## Safety and hardening
 
@@ -88,7 +88,7 @@ Every length and count on the wire is chosen by the peer. A four-byte header cla
 | `Vec::with_capacity(len)` then `read_exact` | `read_bytes(input, len)` |
 | `Vec::with_capacity(count)` for an array | `vec_with_capacity(count)` |
 
-Both reserve at most `PREALLOC_CAP` (1 MiB) regardless of what was declared and grow only as real bytes arrive. Honest inputs decode identically -- only the speculative reservation is bounded.
+`read_bytes` reserves at most `PREALLOC_CAP` bytes (1 MiB) and `vec_with_capacity` at most `PREALLOC_CAP` elements, regardless of what was declared, and both grow only as real data arrives. Honest inputs decode identically -- only the speculative reservation is bounded.
 
 ## Crate position
 

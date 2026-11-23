@@ -82,7 +82,7 @@ The MOUNT client lives in [`nfs-mount`](../nfs-mount). `nfs_v3::MountClient` is 
 | `FileType` | File type enum (regular, directory, symlink, block/char, fifo, socket) |
 | `DirEntryPlus` | Directory listing entry: fileid, name, cookie, and optional attributes and handle |
 | `DirEntry` | Deprecated: no method returns it |
-| `DirPage` | A page of directory entries from READDIR/READDIRPLUS |
+| `DirPage` | A page of directory entries from READDIRPLUS |
 | `FsInfo` / `FsStat` | Filesystem info and space statistics |
 | `NfsTime` | Seconds + nanoseconds |
 | `ReadChunk` | Result from a READ operation |
@@ -100,7 +100,7 @@ The MOUNT client lives in [`nfs-mount`](../nfs-mount). `nfs_v3::MountClient` is 
 | `fattr3` / `nfsstat3` / `ftype3` | Core wire types |
 | `Nfs3Result<T, E>` / `Nfs3Option<T>` | Generic result and optional types |
 | `PROGRAM` / `VERSION` | NFS program number (100003) and version (3) |
-| 22 pairs of `*3args` / `*3res` | Wire-level procedure arguments and results |
+| 21 pairs of `*3args` / `*3res` | Wire-level procedure arguments and results (`NULL` takes and returns void) |
 
 ## Protocol coverage
 

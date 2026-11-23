@@ -84,7 +84,7 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 
 **rpcbind v4** ([RFC 1833] sec. 2.2.2): `BCAST`, `GETVERSADDR`, `INDIRECT`, `GETADDRLIST` and `GETSTAT` are implemented on top of the v3 set. `GETSTAT` returns per-procedure call counts and SET/UNSET totals for rpcbind versions 2, 3, and 4; the per-address and rmtcall statistics lists are skipped while decoding.
 
-The program number table covers portmapper, NFS, mountd, ypserv, ypbind, rquotad, nlockmgr, status (NSM), nfs_acl, pcnfsd, netapp_mgmt (400010), and other programs commonly found alongside NFS.
+The program number table covers portmapper, NFS, mountd, ypserv, ypbind, rquotad, nlockmgr, statd (NSM), nfs_acl, pcnfsd, netapp_mgmt (400010), and other programs commonly found alongside NFS.
 
 ## Safety and hardening
 

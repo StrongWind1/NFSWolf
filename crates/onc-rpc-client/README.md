@@ -69,13 +69,13 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | Type | Description |
 | ------ | ------------- |
 | `opaque_auth` | Wire-level credential encoding |
-| `auth_flavor` | Wire enum: `AUTH_NULL`, `AUTH_UNIX`, `AUTH_SHORT`, `AUTH_DES`, `RPCSEC_GSS` (6), `AUTH_TLS` (7, RFC 9289) |
+| `auth_flavor` | Wire enum: `AUTH_NULL`, `AUTH_UNIX`, `AUTH_SHORT`, `AUTH_DES`, `RPCSEC_GSS` (6), `AUTH_TLS` (7, RFC 9289), and `Unknown(u32)` for unlisted flavors |
 | `auth_unix` | AUTH_SYS credential body (stamp, machinename, uid, gid, gids) |
 | `rpc_msg` | Complete RPC message (call or reply) |
 | `call_body` / `accepted_reply` | Call and reply bodies |
 | `msg_type` / `reply_stat` / `accept_stat` | Message classification enums |
 | `RPC_VERSION_2` | Constant `2` |
-| `MAX_AUX_GIDS` | Maximum auxiliary group count (16, per RFC 5531 sec. 14) |
+| `MAX_AUX_GIDS` | Maximum auxiliary group count (16, per RFC 5531 Appendix A) |
 
 ### Transport layer
 
@@ -96,9 +96,9 @@ The transport layer provides async I/O traits (`AsyncRead`/`AsyncWrite`), a toki
 
 ## Safety and hardening
 
-- Reply size is capped at 8 MiB per fragment to prevent allocation exhaustion from forged fragment headers.
+- Reply size is capped at 8 MiB summed across all record-marking fragments, to prevent allocation exhaustion from forged fragment headers.
 - `RpcError::is_connection_reusable()` distinguishes errors that leave the transport in a usable state from those that corrupt the stream.
-- AUTH_SYS group lists are truncated to the RFC 5531 sec. 14 limit of 16 entries.
+- AUTH_SYS group lists are truncated to the RFC 5531 Appendix A limit of 16 entries.
 - `call_as()` unconditionally restores the previous credential after a call, even on failure, so a shared connection is never left carrying a borrowed identity.
 
 ## Crate position

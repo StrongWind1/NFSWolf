@@ -58,7 +58,7 @@ pub mod v1_proc {
     pub const MOUNTPROC_EXPORT: u32 = 5;
 }
 
-/// MOUNT v3 procedure numbers (RFC 1813 Appendix I sec. 4).
+/// MOUNT v3 procedure numbers (RFC 1813 Appendix I sec. 5.2).
 #[derive(Copy, Clone, Debug, XdrCodec)]
 #[non_exhaustive]
 #[repr(u32)]
@@ -133,7 +133,7 @@ pub type exports<'a, 'b> = List<export_node<'a, 'b>>;
 #[derive(Debug, XdrCodec)]
 pub struct fhandle3<'a>(pub Opaque<'a>);
 
-/// MOUNT v3 status codes (RFC 1813 Appendix I sec. 4).
+/// MOUNT v3 status codes (RFC 1813 Appendix I sec. 5.1.5).
 #[derive(Copy, Clone, Debug, Eq, PartialEq, XdrCodec)]
 #[non_exhaustive]
 #[repr(u32)]
@@ -183,7 +183,7 @@ pub struct mountres3_ok<'a> {
     pub auth_flavors: Vec<u32>,
 }
 
-/// MOUNT v3 MNT response union (RFC 1813 Appendix I sec. 4.2).
+/// MOUNT v3 MNT response union (RFC 1813 Appendix I sec. 5.2.1).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum mountres3<'a> {
@@ -228,7 +228,7 @@ impl Unpack for mountres3<'_> {
     }
 }
 
-/// MOUNT v3 DUMP entry (RFC 1813 Appendix I sec. 4.3).
+/// MOUNT v3 DUMP entry (RFC 1813 Appendix I sec. 5.2.2).
 #[derive(Debug, XdrCodec)]
 pub struct mountbody<'a, 'b> {
     pub ml_hostname: name<'a>,

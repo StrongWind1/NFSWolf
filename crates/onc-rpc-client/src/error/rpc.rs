@@ -32,8 +32,9 @@ pub enum RpcError {
         /// Highest supported RPC version.
         high: u32,
     },
-    /// The serialized RPC message length is unusable: either not a multiple of
-    /// 4 bytes, or too large for a single fragment (2 GiB or more).
+    /// The serialized RPC message length is unusable: not a multiple of 4
+    /// bytes, too large for a single fragment (2 GiB or more), or different
+    /// from what the message's `packed_size` promised.
     WrongLength,
     /// The reply XID does not match the request XID.
     UnexpectedXid,

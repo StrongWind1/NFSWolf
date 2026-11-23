@@ -56,7 +56,7 @@ pub struct RpcbindStatEntry {
     /// rpcbind version this entry covers (2, 3, or 4).
     pub rpcb_version: u32,
     /// Per-procedure call counts (index = procedure number).
-    /// RFC 1833 sec 2.2.2: `typedef int rpcbs_proc[RPCBSTAT_HIGHPROC]`.
+    /// RFC 1833 sec 2.1: `typedef int rpcbs_proc[RPCBSTAT_HIGHPROC]`.
     pub info: Vec<i32>,
     /// Total SET calls (RFC 1833: `int setinfo`).
     pub setinfo: i32,
@@ -64,7 +64,7 @@ pub struct RpcbindStatEntry {
     pub unsetinfo: i32,
 }
 
-/// XDR type for `rpcb_stat_byvers` (RFC 1833 sec. 2.2.2): fixed array of
+/// XDR type for `rpcb_stat_byvers` (RFC 1833 sec. 2.1): fixed array of
 /// `RPCBVERS_STAT` (3) `rpcb_stat` elements.  Each element contains
 /// per-procedure call counts, set/unset totals, and linked lists of
 /// per-address and per-rmtcall stats (which we skip).
@@ -85,17 +85,17 @@ impl Unpack for RpcbStatByvers {
         let mut total_bytes = 0usize;
 
         for ver_idx in 0..RPCBVERS_STAT {
-            // info[RPCBSTAT_HIGHPROC]: fixed array of 13 signed ints (RFC 1833 sec 2.2.2)
+            // info[RPCBSTAT_HIGHPROC]: fixed array of 13 signed ints (RFC 1833 sec 2.1)
             let mut info = Vec::with_capacity(RPCBSTAT_HIGHPROC);
             for _ in 0..RPCBSTAT_HIGHPROC {
                 let (v, n) = i32::unpack(input)?;
                 info.push(v);
                 total_bytes += n;
             }
-            // setinfo: int (RFC 1833 sec 2.2.2)
+            // setinfo: int (RFC 1833 sec 2.1)
             let (setinfo, n) = i32::unpack(input)?;
             total_bytes += n;
-            // unsetinfo: int (RFC 1833 sec 2.2.2)
+            // unsetinfo: int (RFC 1833 sec 2.1)
             let (unsetinfo, n) = i32::unpack(input)?;
             total_bytes += n;
             // addrinfo: rpcbs_addrlist* (optional linked list)
@@ -413,9 +413,9 @@ impl Pack for XdrPackString<'_> {
 
 /// Client for rpcbind v3/v4 procedures (RFC 1833).
 ///
-/// Provides `gettime()` (version 3) and `getstat()` (version 4) over
-/// a single TCP connection.  Accepts `AUTH_NONE`, matching the
-/// portmapper convention.
+/// Provides the rpcbind version 3 procedures and the version 4
+/// additions (`gettime()` and `getstat()` among them) over a single
+/// connection.  Accepts `AUTH_NONE`, matching the portmapper convention.
 #[derive(Debug)]
 pub struct RpcbindClient<IO> {
     rpc: RpcClient<IO>,
@@ -491,8 +491,9 @@ where
 
     /// RPCBPROC_BCAST (proc 5, version 4): broadcast call through rpcbind.
     ///
-    /// Same wire format as CALLIT but sent via v4; the server broadcasts
-    /// the call and returns the first response.
+    /// Identical to CALLIT but sent via v4; RFC 1833 sec. 2.2.2 reserves
+    /// the name for broadcast RPC.  Over this client's single connection it
+    /// returns the one server's reply.
     pub async fn bcast(&mut self, program: u32, version: u32, proc: u32, args: &[u8]) -> Result<RpcbRmtCallRes, RpcError> {
         let rmt_args = RpcbRmtCallArgs { program, version, proc, args: Opaque::borrowed(args) };
         self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_CALLIT, &rmt_args).await

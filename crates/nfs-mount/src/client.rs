@@ -5,7 +5,8 @@
 //! the authentication flavors the export accepts.
 //!
 //! [`MountClient`] wraps either version and provides both version-specific
-//! methods (v1_mnt, v3_mnt) and version-neutral methods (null, export, umnt).
+//! methods (v1_mnt, v3_mnt) and version-neutral methods (mnt, null, export,
+//! umnt, dump, umntall).
 
 use onc_rpc_client::RpcTransport;
 use onc_xdr::{Pack, Unpack, Void};
@@ -50,11 +51,12 @@ pub struct MountedHandle {
     /// Authentication flavors the server advertised for this export.
     ///
     /// Raw u32 values from the MNT response. Known values:
-    /// `AUTH_NONE=0`, `AUTH_SYS=1`, `AUTH_SHORT=2`, `RPCSEC_GSS=6`.
+    /// `AUTH_NONE=0`, `AUTH_SYS=1`, `AUTH_SHORT=2`, `RPCSEC_GSS=6`, and the
+    /// Kerberos pseudo-flavors 390003-390005 (RFC 2623 sec. 4.2).
     pub auth_flavors: Vec<u32>,
 }
 
-/// AUTH_SYS flavor constant (RFC 5531 sec. 14).
+/// AUTH_SYS flavor constant (RFC 5531 sec. 8.2).
 const AUTH_SYS: u32 = 1;
 
 impl MountedHandle {
@@ -132,7 +134,7 @@ impl<T: RpcTransport> MountClient<T> {
 
     // --- Version-specific MNT ---
 
-    /// Mount via MOUNT v3 MNT (RFC 1813 Appendix I sec. 4.2).
+    /// Mount via MOUNT v3 MNT (RFC 1813 Appendix I sec. 5.2.1).
     ///
     /// Returns the variable-length handle and auth flavor list.
     pub async fn v3_mnt(&self, path: dirpath<'_>) -> Result<mountres3_ok<'static>, MountError<T::Error>> {
