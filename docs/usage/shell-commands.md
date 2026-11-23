@@ -104,7 +104,7 @@ get [-r] [--verify <sha256>] <remote> [local]
 | `-r` | Recurse into directories (mirrors tree locally with progress spinner) |
 | `--verify HASH` | Assert SHA-256 of downloaded file matches the given hex hash |
 
-If `local` is omitted, saves in the local cwd with the remote basename. If `local` is a directory or ends with `/`, appends the remote basename (scp semantics). Every download reports bytes and SHA-256. A 256 MiB cap per file guards against hostile servers.
+If `local` is omitted, saves in the local cwd with the remote basename. If `local` is a directory or ends with `/`, appends the remote basename (scp semantics). Every download reports bytes and SHA-256. A download stops once it runs 256 MiB past the size GETATTR reported, which guards against a server that never sends end-of-file without limiting large files.
 
 Reads use the transfer size the server advertises (NFSv3 FSINFO, NFSv4 `maxread`; 1 MiB on Linux knfsd, 8 KiB on NFSv2) and keep several READs in flight, about 4 MiB worth (4 to 16 calls), each on its own pooled connection. Hashing and writing the local file run on a separate thread, overlapping the reads. With `-r`, up to 8 files of each directory transfer at once.
 
@@ -400,6 +400,7 @@ root
 ```
 
 !!! warning "NFSv2 only"
+    On an NFSv3 or NFSv4 session the command sends nothing and says that NFSPROC_ROOT exists only in NFSv2. When a server does return a handle, the shell switches to it and shows the path as `<handle>`.
 
 ### verifier
 

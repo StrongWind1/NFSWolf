@@ -47,6 +47,28 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - **Crate README examples did not compile** -- they passed a raw `tokio::net::TcpStream` where the clients take `TokioIo`, and used wrong paths, constructors and field names. Every crate's `README.md` is now compiled as a doctest (`cargo test --doc`, run by `make test-matrix` and CI), so the examples stay correct.
 - **`analyze` found nothing to test on a flat-namespace NFSv4 server** -- when MOUNT returned no exports and the pseudo-FS walk found no fsid boundary below the root, as on Amazon EFS, every per-export check was skipped; with the portmapper closed, the server was not even seen to speak NFSv4. The analyzer now confirms NFSv4 with an RPC NULL on the NFS port when the portmapper reports no versions, and when the pseudo-root lists real entries and SECINFO succeeds on one of them, it analyzes the root as a single `/` export.
 - **F-5.10 called every microsecond `time_delta` a Solaris server**, though NetApp ONTAP reports the same granularity. The finding is now titled "Non-Linux NFS server detected" and names Solaris and ONTAP as known sources.
+- **`escape` labelled root-squashed exports as no_root_squash** -- the access-rank probe read `/etc/shadow` as uid 0 claiming the shadow group, which root_squash keeps, so a squashed root still read it. The probe now claims uid 0 and gid 0 alone; the NFSv4 probe also ran as the operator's identity rather than root.
+- **F-3.8 (RPC-with-TLS) never fired against Linux and could fire without TLS** -- the probe put a STARTTLS verifier in the call, which RFC 9289 forbids, and counted any accepted NULL as TLS support. It now sends the RFC 9289 sec. 4.1 probe and requires the STARTTLS token in the reply verifier.
+- **F-5.15's group quota probe sent its arguments out of order** -- RQUOTA v2 GETQUOTA takes the quota type before the id, so the type went out as the GID.
+- **AUTH_DH timestamps were 59 days old** -- they counted from March 1, 1970, as RFC 1057 says, but deployed AUTH_DH (RFC 2695) counts from the Unix epoch, so every credential fell outside its window.
+- **F-7.1 reported exports found through the NFSv4 pseudo-FS as world-accessible**, with no host list behind it. Those exports carry no ACL on the wire and are no longer judged.
+- **F-2.12 reported an export's own ancestor as a sibling** -- the check climbed to the pseudo-root and compared only the export's last path component, so `/srv/nfs/public` reported `srv`. It now compares at every level on the way up, which also finds siblings below the root.
+- **F-2.3 could not fire for an unsigned Windows NFSv3 handle** -- 32-byte Windows handles were recognised only by a non-zero signature; an export-root handle with signing disabled is now recognised by its layout.
+- **`decode` missed NetApp ONTAP handles below a volume root** (the object and parent blocks differ there), and read an FSID_UUID8 handle's fileid as half of a ZFS UUID.
+- **The EXCHANGE_ID fingerprint tested the wrong pNFS bits** (0x20 and 0x40 instead of RFC 5661's 0x20000 and 0x40000).
+- **The NFSv4 pseudo-FS walk stopped after eleven directories** whatever their depth; depth and directory count are now limited separately.
+- **`--hostname` was ignored on several paths** -- the analyzer's NFSv4, WebNFS, RQUOTA and NFS_ACL probes, `scan`'s pseudo-root listing, `uid-spray`, the `brute-handle` owner retry and `escape --read-shadow` used a fixed `localhost` or `nfswolf` machinename.
+- **`get` aborted on files over 256 MiB** -- the in-memory read cap applied to streamed downloads; a download now stops only once it runs 256 MiB past the size GETATTR reported.
+- **`scan -f FILE` resolved some file names as hostnames** -- a path containing `/` and not ending in `.txt` went to DNS; `-f` now always reads the file.
+- **FUSE reads handed a short server reply to the kernel**, which takes it as end of file; reads now continue to the requested size or the server's EOF flag.
+- **FUSE `mknod` created a character device 0:0 for a FIFO or socket**, and matched sockets on the wrong mode bits; both are now created as themselves over NFSv3 and NFSv4.
+- **`escape-root` set the shell's path to `/ [escaped]`**, which then prefixed every path `find`, `grep` and the scans printed; the marker is now in the prompt only.
+- **`world-writable` listed every symlink** (Linux reports symlinks as 0777), and **`root` on NFSv3/NFSv4** said the server returned no handle without sending anything.
+- **Missing stealth delays** -- `scan` did not wait before UMNT, between the version probes on one connection, or between the pseudo-root's SECINFO calls, and the escape handle probe did not wait before UMNT. That probe also left its MOUNT v1 rmtab entry behind.
+- **`scan` fell back to AUTH_NONE for the NFSv4 pseudo-root only when the TCP connect failed**; it now retries with AUTH_NONE when AUTH_SYS cannot list the root.
+- **NFSv4 seqids wrapped to 0** -- after `u32::MAX` the next seqid is 1 (RFC 7530 sec. 9.1.3). `Fattr4Decoded::is_empty` also ignored the space attributes.
+- **`onc_xdr::vec_with_capacity` capped elements, not bytes** -- a forged count could still reserve 1 Mi elements of a large type (hundreds of MiB for NFSv4 COMPOUND results); the cap is now 1 MiB of memory.
+- **CI did not test the protocol crates** -- the test, clippy and rustdoc jobs ran without `--workspace`, and the MSRV job's `rustup default` was overridden by `rust-toolchain.toml`.
 
 ### Added
 
@@ -55,6 +77,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - **`decode` recognizes handles that are not Linux knfsd's** -- AWS Storage Gateway S3 File Gateway (16 bytes, marker byte 0x43: share index, version field and inode-equivalent), NetApp ONTAP WAFL (44 bytes with a repeated 16-byte file-identifier block: volume ID, flags and generation of the file and its parent) and Amazon EFS (128 opaque bytes). Each gets its own breakdown, OS fingerprint, entropy estimate and assessment; the escape constructors build none of them.
 - **`decode` recognizes ZFS on Linux knfsd** -- a UUID fsid whose high 8 bytes are zero (the 64-bit ZFS GUID) fingerprints as ZFS, the dataset GUID is printed, and the `zfid_short_t` fileid (`zf_len`, `zf_object`, `zf_gen`) is decoded, labelling root object 34 and the gen=0 wildcard.
 - The shell's `id`/`whoami` prints the supplementary groups sent with the credential.
+- **`uid-spray` confirms its hits** -- after the ACCESS sweep, up to 64 hits are proved with a one-byte READ of a file or one READDIRPLUS page of a directory, and each is reported as confirmed, refused, or not checked.
 - `#[xdr(other)]` on one `u32` tuple variant of an `XdrCodec` enum makes it open: unlisted discriminants decode into that variant and pack back unchanged. Unit variants of data-carrying enums may give their discriminant as `= N`. Locals in the expanded code use mixed-site hygiene, and a malformed `#[xdr(...)]` attribute is reported as malformed rather than missing.
 - `AsyncWrite::async_flush` (default no-op, overridden by `TokioIo`), called after every request so a buffered stream cannot hold a request back.
 - `nfs_v3::decode_hex`, `Capped<T>`, `Nfs3Client::list_dir_capped` and `read_all_capped` (report whether the cap cut the result), and `From<WriteStable> for stable_how` (`write_at` accepts either).
@@ -69,6 +92,9 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - **Breaking (`nfs-v4`):** `LockState` has a `seqid` field, and `Nfs4Client::unlock` takes `&mut LockState` and no longer takes the session. `Fattr4Decoded` has `filehandle`, `maxread` and `maxwrite` fields.
 - **Breaking (`nfs-v3`):** `WriteAck` has a `verifier` field carrying the WRITE's write verifier. `Nfs3Client::commit_verifier` is documented as what it is: a COMMIT of the whole file.
 - `nfs_v3::FileType` has an `Unknown(u32)` variant.
+- **F-5.9 is reported at Low**, matching the findings catalog; it was emitted at Info.
+- `onc_rpc_client::RpcClient::reply_verf` keeps an AUTH_NONE reply verifier that has a body (the RFC 9289 STARTTLS token); only an empty AUTH_NONE verifier is `None`.
+- `analyze --json` export entries gain `hosts_known`, false for exports found through the NFSv4 pseudo-FS; older dumps read as true.
 - The six integration test binaries are one, `integration`, so the shared helpers are checked for dead code.
 - **`--timeout` has no single default** -- scan probes default to 3000 ms, analyze probes to 5000 ms, and shell and mount version detection to 2000 ms; an explicit value applies to all of them. Established NFS sessions keep their fixed 30 s per-call deadline.
 - **`--skip-rpc` now means no portmapper traffic in any subcommand**: NFS uses `--nfs-port` or 2049, and MOUNT uses `--mount-port` or probes the well-known mountd ports 2049 and 20048.

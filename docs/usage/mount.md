@@ -77,7 +77,7 @@ When a LOOKUP lands on a symlink, the FUSE layer issues READLINK and re-resolves
 
 ### SUID and device passthrough
 
-The mount is configured with SUID and device passthrough enabled (`MountOption::Suid`, `MountOption::Dev`). This is intentional for security testing: it makes SUID binaries and device nodes on the NFS export functional through the local mount, matching the behavior that findings F-4.2 and F-4.3 describe.
+The mount is configured with SUID and device passthrough enabled (`MountOption::Suid`, `MountOption::Dev`). This is intentional for security testing: it makes SUID binaries and device nodes on the NFS export functional through the local mount, matching the behavior that findings F-4.2 and F-4.3 describe. With `--allow-write`, `mknod` through the mount creates character and block devices, FIFOs and sockets on the server over NFSv3 (MKNOD) and NFSv4 (CREATE); NFSv2 has no MKNOD.
 
 !!! danger "Security testing only"
     SUID/device passthrough means programs on the remote export can execute with elevated privileges on your local machine. Only mount exports from controlled test environments.

@@ -38,6 +38,24 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Recognize AWS Storage Gateway File Gateway, NetApp ONTAP WAFL and Amazon EFS handles in `decode`; fingerprint ZFS on Linux knfsd and decode its `zfid_short_t` fileid
 - Analyze a flat-namespace NFSv4 server (Amazon EFS) as a single `/` export, and confirm NFSv4 directly when the portmapper reports no versions
 - Retitle F-5.10 "Non-Linux NFS server detected": NetApp ONTAP reports the same microsecond `time_delta` as Solaris
+- Fix `escape` labelling root-squashed exports as no_root_squash: the squash probe claimed the shadow group, which root_squash keeps
+- Send the RFC 9289 AUTH_TLS probe for F-3.8 (empty AUTH_NONE verifier) and require the STARTTLS token in the reply; keep that verifier in `RpcClient::reply_verf`
+- Put the quota type before the id in RQUOTA v2 GETQUOTA (F-5.15 group probe)
+- Count AUTH_DH timestamps from the Unix epoch (RFC 2695), not March 1, 1970
+- Stop reporting F-7.1 for exports found through the NFSv4 pseudo-FS, which carry no host list; JSON gains `hosts_known`
+- Fix F-2.12 reporting an export's own ancestor as a sibling; check every level on the way to the pseudo-root
+- Recognise unsigned Windows NFSv3 export-root handles (F-2.3), ONTAP handles below a volume root, and stop reading FSID_UUID8 handles as ZFS
+- Test the RFC 5661 pNFS bits in the EXCHANGE_ID fingerprint, and limit the NFSv4 pseudo-FS walk by depth and directory count separately
+- Use `--hostname` in every AUTH_SYS credential the analyzer, scanner, `uid-spray`, `brute-handle` and `escape --read-shadow` build
+- Let `get` stream files over 256 MiB; stop only 256 MiB past the size GETATTR reported
+- Read `scan -f FILE` whatever the file is called
+- Keep reading in FUSE until the requested size or EOF; create FIFOs and sockets as themselves in FUSE `mknod`
+- Keep `/ [escaped]` out of shell paths, skip symlinks in `world-writable`, and say that `root` is NFSv2-only on v3/v4 sessions
+- Honor stealth delays before UMNT and between version probes in `scan`, unmount the MOUNT v1 entry the escape handle probe leaves, and retry the NFSv4 pseudo-root with AUTH_NONE when AUTH_SYS cannot list it
+- Wrap NFSv4 seqids to 1, not 0; count space attributes in `Fattr4Decoded::is_empty`; cap `onc_xdr::vec_with_capacity` at 1 MiB of memory
+- Report F-5.9 at Low, matching the findings catalog
+- Confirm `uid-spray` hits with a real READ or READDIRPLUS
+- Run CI tests, clippy and rustdoc across the whole workspace, and the MSRV check on the MSRV toolchain
 - Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread` and `maxwrite`
 - Breaking (`nfs-v3`): `WriteAck` gains `verifier`
 - Add `#[xdr(other)]` open enums, `AsyncWrite::async_flush`, `Nfs4Client::transfer_limits`, capped NFSv3 listing and read helpers, and `TooLarge` errors in `nfs-v2` and `nfs-v4`

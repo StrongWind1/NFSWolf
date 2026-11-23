@@ -225,7 +225,7 @@ nfswolf analyze nfs-server.example.com
 # Reports finding F-3.8 ("RPC-with-TLS supported") if the AUTH_TLS probe is accepted
 ```
 
-The analyzer sends a NULL call to the NFS program with an AUTH_TLS credential and the STARTTLS verifier, and reports F-3.8 if the server accepts it. It does not complete the TLS handshake; it only detects whether TLS is available. F-3.8 is an Info finding: it reminds administrators that AUTH_SYS inside the tunnel is still forgeable, so TLS alone does not prevent UID spoofing. `nfswolf scan` does not probe for TLS.
+The analyzer sends a NULL call to the NFS program with an AUTH_TLS credential and an empty AUTH_NONE verifier, and reports F-3.8 only if the reply carries the `STARTTLS` verifier. It does not complete the TLS handshake; it only detects whether TLS is available. F-3.8 is an Info finding: it reminds administrators that AUTH_SYS inside the tunnel is still forgeable, so TLS alone does not prevent UID spoofing. `nfswolf scan` does not probe for TLS.
 
 ## Related pages
 

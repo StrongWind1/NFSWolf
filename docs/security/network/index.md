@@ -51,7 +51,7 @@ AUTH_DH (flavor 3) uses 192-bit Diffie-Hellman key exchange and 56-bit DES encry
 
 ### F-3.8: RPC-with-TLS Supported (RFC 9289)
 
-This is an informational finding. When the server accepts the AUTH_TLS NULL probe with the STARTTLS verifier, it indicates RPC-with-TLS support. TLS encrypts the wire protocol, addressing F-3.1 and F-1.5. However, AUTH_SYS inside TLS still allows UID/GID credential forging (RFC 9289 sec. 6.3). Mutual TLS is recommended but not required. The presence of TLS is a positive security indicator but does not eliminate identity-layer attacks.
+This is an informational finding. When the server answers the AUTH_TLS NULL probe with the STARTTLS reply verifier, it indicates RPC-with-TLS support. TLS encrypts the wire protocol, addressing F-3.1 and F-1.5. However, AUTH_SYS inside TLS still allows UID/GID credential forging (RFC 9289 sec. 6.3). Mutual TLS is recommended but not required. The presence of TLS is a positive security indicator but does not eliminate identity-layer attacks.
 
 ### F-3.9: AUTH_SHORT Session Credentials
 

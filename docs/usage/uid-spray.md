@@ -37,7 +37,7 @@ nfswolf uid-spray 10.0.0.1:/srv/nfs --attempt-delay 100
 
 ## How it works
 
-AUTH_SYS (RFC 5531 S14) is trust-based: the server believes whatever UID, GID, and auxiliary group list the client presents. There is no authentication; the client simply declares its identity in the RPC credential. This makes UID spraying trivial: for each candidate identity, the tool constructs a fresh AUTH_SYS credential with a unique stamp (preventing duplicate-request-cache collisions) and calls the NFSv3 ACCESS procedure to check what permissions the server would grant.
+AUTH_SYS (RFC 5531 Appendix A) is trust-based: the server believes whatever UID, GID, and auxiliary group list the client presents. There is no authentication; the client simply declares its identity in the RPC credential. This makes UID spraying trivial: for each candidate identity, the tool constructs a fresh AUTH_SYS credential and calls the NFSv3 ACCESS procedure to check what permissions the server would grant.
 
 The ACCESS procedure returns a bitmask of granted permissions:
 
@@ -51,7 +51,7 @@ The ACCESS procedure returns a bitmask of granted permissions:
 | `0x0020` | EXECUTE | Execute file or search directory |
 
 !!! note "ACCESS is advisory"
-    NFSv3 ACCESS results are advisory only (RFC 1813 S3.3.4). A credential reported as having write access may still be denied when attempting an actual WRITE, and vice versa. The authoritative test is to use the credential in a shell session and attempt the operation. However, ACCESS is reliable enough for discovery, and it accurately reflects the server's view of the credential's permissions in the vast majority of cases.
+    NFSv3 ACCESS results are advisory only (RFC 1813 S3.3.4). A credential reported as having write access may still be denied when attempting an actual WRITE, and vice versa. After the sweep, `uid-spray` therefore proves read access for up to 64 hits with the real operation: a one-byte READ of a file, or one READDIRPLUS page of a directory, as that identity. Write access is not confirmed, since that would modify the server; test it in a shell session with `--allow-write`.
 
 ## UID/GID sweep modes
 
@@ -87,16 +87,16 @@ Narrow --uid-start/--uid-end or --gid-start/--gid-end, or raise --max-attempts i
 
 ## Output
 
-Each credential that receives any access grant is printed with its UID, GID, and the granted permission bits:
+Each credential that receives any access grant is printed with its UID, GID, the granted permission bits, and whether a real read as that identity worked:
 
 ??? example "Example output"
 
     ```
     [*] Spraying UIDs 0-5000 (gid = uid) on 10.0.0.1:/srv/nfs  --  5001 probes
     [+] 3 credential(s) granted access
-        uid=0 gid=0 [READ|LOOKUP|MODIFY|EXTEND|DELETE|EXECUTE]
-        uid=33 gid=33 [READ|LOOKUP|EXECUTE]
-        uid=1000 gid=1000 [READ|LOOKUP|MODIFY|EXTEND|DELETE|EXECUTE]
+        uid=0 gid=0 [READ|LOOKUP|MODIFY|EXTEND|DELETE|EXECUTE]  read confirmed
+        uid=33 gid=33 [READ|LOOKUP|EXECUTE]  read refused (ACCESS was advisory)
+        uid=1000 gid=1000 [READ|LOOKUP|MODIFY|EXTEND|DELETE|EXECUTE]  read confirmed
     ```
 
 ## NFSv3 only
