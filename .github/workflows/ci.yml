@@ -148,7 +148,7 @@ jobs:
             ubuntu-cargo-
 
       - name: cargo clippy
-        run: cargo clippy --all-targets --all-features -- --deny warnings
+        run: cargo clippy --workspace --all-targets --all-features -- --deny warnings
 
   # ---------------------------------------------------------------------------
   # test -- the real test gate. Runs the same three feature combinations as
@@ -220,7 +220,7 @@ jobs:
             ubuntu-cargo-
 
       - name: cargo test ${{ matrix.flags }}
-        run: cargo test --all-targets ${{ matrix.flags }}
+        run: cargo test --workspace --all-targets ${{ matrix.flags }}
 
       # --all-targets leaves out doctests, which is where the crate README
       # examples are compiled. Once is enough: they do not depend on features.
@@ -347,12 +347,12 @@ jobs:
 
       - name: Install Rust 1.95 toolchain
         # --profile minimal skips extras like miri we don't need. rust-toolchain.toml
-        # pins the exact toolchain for the primary jobs; here we install the MSRV
-        # toolchain side-by-side and make it the default for this job only.
+        # pins the exact toolchain for the primary jobs and overrides
+        # `rustup default`, so the check below selects the MSRV toolchain with
+        # `cargo +1.95.0`, which takes precedence over the file.
         run: |
           set -euo pipefail
           rustup toolchain install 1.95.0 --profile minimal --component clippy
-          rustup default 1.95.0
 
       - name: Fix apt mirror priorities
         run: |
@@ -383,7 +383,7 @@ jobs:
         # `check` not `test` or `build`: compiling all the way to linked
         # binaries adds 30+ seconds for no additional coverage of whether
         # the source uses too-new APIs.
-        run: cargo check --all-targets --all-features
+        run: cargo +1.95.0 check --workspace --all-targets --all-features
 
   # ---------------------------------------------------------------------------
   # hygiene -- repository-hygiene checks that do not involve compiling Rust.
