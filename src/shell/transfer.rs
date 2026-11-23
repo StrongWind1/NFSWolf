@@ -181,7 +181,10 @@ impl<'a, T> Window<'a, T> {
 /// a file that grew is still read to its end. A short reply mid-file is legal
 /// (RFC 1813 sec. 3.3.6): the missing bytes are read again before anything
 /// after them is passed on.
-pub(crate) async fn download<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, out: &Sender<Vec<u8>>, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
+///
+/// `limit` stops a server that never says end-of-file: the transfer fails
+/// once more than `limit` bytes have arrived. See [`stream_limit`].
+pub(crate) async fn download<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, limit: u64, out: &Sender<Vec<u8>>, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
     let chunk = ops.io_sizes(fh).await.read;
     let depth = pipeline_depth(chunk);
     tracing::debug!(chunk, size_hint, depth, "download");
@@ -216,16 +219,24 @@ pub(crate) async fn download<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: 
             },
         };
         report(progress, delivered);
-        if delivered > READ_ALL_MAX {
+        if delivered > limit {
             window.drain().await;
-            anyhow::bail!("download aborted at {delivered} bytes: exceeds {READ_ALL_MAX}-byte cap (untrusted server returning endless non-EOF data)");
+            anyhow::bail!("download aborted at {delivered} bytes: over the {limit}-byte limit for a file whose attributes said {size_hint} bytes (the server kept sending data without end-of-file)");
         }
     }
     window.drain().await;
     Ok(delivered)
 }
 
-/// Read all of `fh` into memory with [`download`].
+/// How far a streamed download may run before it is treated as a server that
+/// never says end-of-file: the size GETATTR reported plus [`READ_ALL_MAX`], so
+/// a large file streams to disk whole and one that grows during the transfer
+/// still finishes.
+pub(crate) const fn stream_limit(size_hint: u64) -> u64 {
+    size_hint.saturating_add(READ_ALL_MAX)
+}
+
+/// Read all of `fh` into memory with [`download`], capped at [`READ_ALL_MAX`].
 ///
 /// `size_hint` comes from the server, so it only seeds the buffer's capacity
 /// up to a bound; the buffer grows with the data actually received.
@@ -234,7 +245,7 @@ pub(crate) async fn read_whole<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint
     let budget = single_file_budget();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(SINK_QUEUE);
     let fetch = async move {
-        let fetched = download(ops, fh, size_hint, &tx, None, &budget).await;
+        let fetched = download(ops, fh, size_hint, READ_ALL_MAX, &tx, None, &budget).await;
         // Closing the channel ends the collector below.
         drop(tx);
         fetched
@@ -829,6 +840,22 @@ mod tests {
         assert_eq!(peak.load(Ordering::SeqCst), 3);
     }
 
+    /// A transfer stops once more than `limit` bytes arrive, and the limit for
+    /// a streamed `get` follows the file's size rather than the in-memory cap.
+    #[tokio::test]
+    async fn download_stops_past_its_limit() {
+        let want = pattern(500_000);
+        let ops = FakeOps::new(Behaviour::nfs3(), want);
+        let budget = single_file_budget();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(SINK_QUEUE);
+        let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let err = download(&ops, &fh(), 0, 100_000, &tx, None, &budget).await.expect_err("past the limit");
+        drop(tx);
+        drain.await.unwrap();
+        assert!(err.to_string().contains("100000-byte limit"), "{err}");
+        assert_eq!(stream_limit(1 << 40), (1 << 40) + READ_ALL_MAX);
+    }
+
     /// A shared budget caps a transfer's calls below its own window depth.
     #[tokio::test]
     async fn budget_caps_calls_in_flight() {
@@ -837,7 +864,7 @@ mod tests {
         let budget = Semaphore::new(2);
         let (tx, mut rx) = tokio::sync::mpsc::channel(SINK_QUEUE);
         let fetch = async move {
-            let fetched = download(&ops, &fh(), want.len() as u64, &tx, None, &budget).await;
+            let fetched = download(&ops, &fh(), want.len() as u64, READ_ALL_MAX, &tx, None, &budget).await;
             drop(tx);
             (fetched, ops.peak.load(Ordering::SeqCst))
         };

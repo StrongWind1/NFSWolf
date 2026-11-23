@@ -251,6 +251,8 @@ impl ShellOps for V3Ops {
         let what = match dev_type {
             ShellDeviceType::Char => mknoddata3::NF3CHR(devdata),
             ShellDeviceType::Block => mknoddata3::NF3BLK(devdata),
+            ShellDeviceType::Fifo => mknoddata3::NF3FIFO(sattr3_with_mode(mode)),
+            ShellDeviceType::Socket => mknoddata3::NF3SOCK(sattr3_with_mode(mode)),
         };
         let args = MKNOD3args { where_: diropargs3 { dir: to_v3_fh(dir).to_nfs_fh3(), name: filename3(Opaque::owned(name.as_bytes().to_vec())) }, what };
         match self.nfs3.mknod(&args).await {

@@ -12,7 +12,8 @@
 /// does not report one ([`IoSizes::DEFAULT`]).
 pub(crate) const CHUNK_SIZE: u32 = 65_536; // 64 KiB
 
-/// Maximum bytes read by `read_file` / `download_file` before bailing.
+/// Maximum bytes `read_file` buffers in memory, and how far past the size
+/// GETATTR reported a streamed `get` may run before it is abandoned.
 pub(crate) const READ_ALL_MAX: u64 = 256 * 1024 * 1024; // 256 MiB
 
 /// Largest READ or WRITE payload `get` and `put` will issue, whatever the
@@ -393,11 +394,18 @@ impl ShellHandle {
     }
 }
 
-/// Device type for `ShellOps::mknod`.
+/// Special-file type for `ShellOps::mknod`: NFSv3 MKNOD (RFC 1813 sec.
+/// 3.3.11) and NFSv4 CREATE (RFC 7530 sec. 16.4) both create all four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellDeviceType {
     Char,
     Block,
+    /// Named pipe; major/minor are ignored.
+    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "created through the FUSE mount; the shell's mknod takes c|b"))]
+    Fifo,
+    /// Unix-domain socket node; major/minor are ignored.
+    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "created through the FUSE mount; the shell's mknod takes c|b"))]
+    Socket,
 }
 
 // ---------------------------------------------------------------------------
@@ -547,12 +555,6 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
     /// READ up to `count` bytes at `offset`, with the server's end-of-file
     /// flag. A short reply mid-file is legal and is not end-of-file.
     fn read_at(&self, fh: &ShellHandle, offset: u64, count: u32) -> impl Future<Output = anyhow::Result<ReadReply>> + Send;
-
-    /// [`read_at`](Self::read_at) without the end-of-file flag.
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "used by the FUSE adapter"))]
-    fn read_chunk(&self, fh: &ShellHandle, offset: u64, count: u32) -> impl Future<Output = anyhow::Result<Vec<u8>>> + Send {
-        async move { Ok(self.read_at(fh, offset, count).await?.data) }
-    }
 
     /// WRITE `data` at `offset`, durably: the reply arrives once the data is
     /// on stable storage. Returns the bytes accepted.

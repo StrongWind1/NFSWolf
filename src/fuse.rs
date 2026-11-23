@@ -648,11 +648,13 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         let perms = mode & 0o7777;
         let name_str = name.to_string_lossy().into_owned();
 
-        // Validate the file-type bits up front.
+        // Validate the file-type bits up front (S_IFCHR, S_IFBLK, S_IFIFO,
+        // S_IFSOCK). Regular files arrive through `create`, not here.
         let dev_type = match kind {
-            0o020_000 => Some(crate::shell::ops::ShellDeviceType::Char),
-            0o060_000 => Some(crate::shell::ops::ShellDeviceType::Block),
-            0o010_000 | 0o014_000 => None, // FIFO / socket -- handled differently
+            0o020_000 => crate::shell::ops::ShellDeviceType::Char,
+            0o060_000 => crate::shell::ops::ShellDeviceType::Block,
+            0o010_000 => crate::shell::ops::ShellDeviceType::Fifo,
+            0o140_000 => crate::shell::ops::ShellDeviceType::Socket,
             _ => {
                 reply.error(Errno::ENOTSUP);
                 return;
@@ -663,23 +665,11 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         let major = (rdev >> 8) & 0xfff;
         let minor = (rdev & 0xff) | ((rdev >> 12) & 0x000f_ff00);
 
-        let result = if let Some(dt) = dev_type {
-            self.block(self.try_with_ladder(parent.0, |ops: O| {
-                let parent_fh = parent_fh.clone();
-                let name_str = name_str.clone();
-                async move { ops.mknod(&parent_fh, &name_str, dt, major, minor, perms).await }
-            }))
-        } else {
-            // FIFO / socket: create via mknod with a dummy device type.
-            // ShellOps::mknod should handle this, but if the version doesn't
-            // support it, fall back to creating as a char device with dev 0,0.
-            // For FIFO specifically, some backends may need special handling.
-            self.block(self.try_with_ladder(parent.0, |ops: O| {
-                let parent_fh = parent_fh.clone();
-                let name_str = name_str.clone();
-                async move { ops.mknod(&parent_fh, &name_str, crate::shell::ops::ShellDeviceType::Char, 0, 0, perms).await }
-            }))
-        };
+        let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
+            let parent_fh = parent_fh.clone();
+            let name_str = name_str.clone();
+            async move { ops.mknod(&parent_fh, &name_str, dev_type, major, minor, perms).await }
+        }));
 
         match result {
             Ok(_new_fh) => {
@@ -920,8 +910,11 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     fn read(&self, _req: &Request, ino: INodeNo, _fh: FuseFileHandle, offset: u64, size: u32, _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyData) {
         let fh = get_fh!(self, ino.0, reply);
 
-        // Loop to handle servers that return fewer bytes than requested before
-        // true EOF (short reads). Each chunk runs through the credential ladder.
+        // The kernel takes a reply shorter than `size` as end-of-file, but a
+        // server may legally return fewer bytes than asked mid-file (RFC 1813
+        // sec. 3.3.6, a transfer size below the kernel's request), so keep
+        // reading until `size` bytes, the server's EOF flag, or an empty reply.
+        // Each READ runs through the credential ladder.
         let mut buf: Vec<u8> = Vec::with_capacity(size as usize);
         loop {
             let want = size.saturating_sub(u32::try_from(buf.len()).unwrap_or(u32::MAX));
@@ -929,20 +922,15 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
                 break;
             }
             let pos = offset.saturating_add(buf.len() as u64);
-            let chunk = self.block(self.try_with_ladder(ino.0, |ops: O| {
+            let got = self.block(self.try_with_ladder(ino.0, |ops: O| {
                 let fh = fh.clone();
-                async move { ops.read_chunk(&fh, pos, want).await }
+                async move { ops.read_at(&fh, pos, want).await }
             }));
-            match chunk {
-                Ok(data) => {
-                    if data.is_empty() {
-                        break;
-                    }
-                    buf.extend_from_slice(&data);
-                    // read_chunk returns up to `want` bytes; if less, the file
-                    // may have ended or the server capped the response. We keep
-                    // looping until we get `size` bytes or an empty page.
-                    if data.len() < want as usize {
+            match got {
+                Ok(got) => {
+                    let data = got.data.get(..want as usize).unwrap_or(&got.data);
+                    buf.extend_from_slice(data);
+                    if got.eof || data.is_empty() {
                         break;
                     }
                 },

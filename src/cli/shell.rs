@@ -200,7 +200,7 @@ async fn run_repl<O: crate::shell::ops::ShellOps>(shell: &mut NfsShell<O>, host:
         // Read uid/gid from the shell so the prompt tracks mid-session
         // `uid` / `gid` / `impersonate` changes (the credential lives on the
         // client, not the captured `uid` local).
-        let prompt = format!("nfswolf@{host}:{} uid={} gid={}{version_tag}> ", shell.cwd_path(), shell.current_uid(), shell.current_gid());
+        let prompt = format!("nfswolf@{host}:{}{} uid={} gid={}{version_tag}> ", shell.cwd_path(), shell.root_marker(), shell.current_uid(), shell.current_gid());
         match rl.readline(&prompt) {
             Ok(line) => {
                 // History add failure is non-fatal (in-memory only).

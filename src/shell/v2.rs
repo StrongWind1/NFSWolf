@@ -597,7 +597,7 @@ mod wire_tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(transfer::SINK_QUEUE);
         let started = Instant::now();
         let fetch = async move {
-            let fetched = transfer::download(ops, &fh, size, &tx, None, budget).await;
+            let fetched = transfer::download(ops, &fh, size, transfer::stream_limit(size), &tx, None, budget).await;
             drop(tx);
             fetched
         };

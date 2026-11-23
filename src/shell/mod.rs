@@ -164,6 +164,9 @@ pub(crate) struct NfsShell<O: ShellOps> {
     export_root: ShellHandle,
     cwd: ShellHandle,
     cwd_path: String,
+    /// Set by `escape-root`: the root is the filesystem's, not the export's.
+    /// Shown in the prompt only, so paths stay real paths.
+    escaped: bool,
     allow_write: bool,
     hostname: String,
     /// Target host IP/name, used by escape-root to call run_fast().
@@ -183,13 +186,20 @@ impl<O: ShellOps> NfsShell<O> {
     pub(crate) fn new(ops: O, root: ShellHandle, allow_write: bool, hostname: String, target_host: String, target_export: String, globals: GlobalOpts) -> Self {
         let commands = ops.commands();
         let tab_cache = Arc::new(Mutex::new(complete::TabCache { cwd: root.as_bytes().to_vec(), entries: Vec::new() }));
-        Self { ops, export_root: root.clone(), cwd: root, cwd_path: "/".to_owned(), allow_write, hostname, target_host, target_export, globals, history: Vec::new(), tab_cache, commands }
+        Self { ops, export_root: root.clone(), cwd: root, cwd_path: "/".to_owned(), escaped: false, allow_write, hostname, target_host, target_export, globals, history: Vec::new(), tab_cache, commands }
     }
 
     /// Return the current directory path for use in the prompt.
     #[must_use]
     pub(crate) fn cwd_path(&self) -> &str {
         &self.cwd_path
+    }
+
+    /// Prompt suffix after the path: ` [escaped]` once `escape-root` has moved
+    /// the root to the filesystem's own root.
+    #[must_use]
+    pub(crate) const fn root_marker(&self) -> &'static str {
+        if self.escaped { " [escaped]" } else { "" }
     }
 
     /// Current AUTH_SYS UID. Reflects mid-session `uid` / `impersonate` changes.
@@ -1300,8 +1310,10 @@ impl<O: ShellOps> NfsShell<O> {
         eprintln!("{}", "[*] scanning for world-writable entries...".blue());
         let filter = |entry: &ShellEntry, path: &str| -> Option<String> {
             let a = entry.info.as_ref()?;
-            // World-write bit = 0o002
-            if a.mode & 0o002 != 0 {
+            // World-write bit = 0o002. Symlinks are skipped: Linux reports
+            // every symlink as 0777 and never checks a link's own mode, so
+            // listing them buries the entries that matter.
+            if a.mode & 0o002 != 0 && a.file_type != ShellFileType::Symlink {
                 let tc = a.file_type.letter();
                 Some(format!("{} {:04o}  uid={}  {path}", format!("[!] world-writable ({tc})").yellow(), a.mode & 0o7777, a.uid))
             } else {
@@ -1578,7 +1590,8 @@ impl<O: ShellOps> NfsShell<O> {
                 }
                 self.export_root = handle.clone();
                 self.cwd = handle;
-                self.cwd_path = String::from("/ [escaped]");
+                self.cwd_path = String::from("/");
+                self.escaped = true;
                 self.refresh_tab_cache().await;
             },
             Ok(None) => {
@@ -1621,14 +1634,20 @@ impl<O: ShellOps> NfsShell<O> {
 
     /// Probe the obsolete NFSPROC_ROOT (proc 3) for a MOUNT bypass.
     async fn cmd_root(&mut self) {
+        if self.ops.version_name() != "NFSv2" {
+            eprintln!("{}", format!("root: NFSPROC_ROOT exists only in NFSv2; this is an {} session (reconnect with --nfs-version 2)", self.ops.version_name()).yellow());
+            return;
+        }
         match self.ops.probe_root().await {
             Ok(Some(fh)) => {
                 eprintln!("{}", "[!] Server returned a root handle via NFSPROC_ROOT -- MOUNT bypass!".red().bold());
                 eprintln!("    handle: {}", fh.to_hex());
-                eprintln!("    This is obsolete per RFC 1094 sec. 2.2.3. A server that");
+                eprintln!("    This is obsolete per RFC 1094 sec. 2.2.4. A server that");
                 eprintln!("    responds to it gives any client the root handle without");
                 eprintln!("    going through MOUNT's export ACL checks.");
                 self.cwd = fh;
+                self.cwd_path = String::from("<handle>");
+                self.refresh_tab_cache().await;
             },
             Ok(None) => println!("{}", "NFSPROC_ROOT: server did not return a handle (expected -- procedure is obsolete since RFC 1094)".yellow()),
             Err(e) => eprintln!("{}", format!("NFSPROC_ROOT: {e}").yellow()),
@@ -1848,7 +1867,7 @@ async fn download_file<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, d
     let writer = tokio::task::spawn_blocking(move || write_and_hash(file, rx));
     // Boxed: the transfer's state is large, and every shell command that
     // downloads would otherwise carry it inline.
-    let fetched = Box::pin(transfer::download(ops, fh, size_hint, &tx, pb, budget)).await;
+    let fetched = Box::pin(transfer::download(ops, fh, size_hint, transfer::stream_limit(size_hint), &tx, pb, budget)).await;
     drop(tx);
     // A local write error closes the channel and fails the download with a
     // vaguer message, so report the writer's error first.

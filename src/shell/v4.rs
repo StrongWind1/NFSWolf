@@ -506,6 +506,8 @@ impl ShellOps for V4Ops {
         let objtype = match dev_type {
             ShellDeviceType::Char => CreateType4::Chr { specdata1: major, specdata2: minor },
             ShellDeviceType::Block => CreateType4::Blk { specdata1: major, specdata2: minor },
+            ShellDeviceType::Fifo => CreateType4::Fifo,
+            ShellDeviceType::Socket => CreateType4::Sock,
         };
         let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Create { objtype, objname: name.to_owned(), createattrs: fattr4_with_mode(mode) }, ArgOp::Getfh];
         let res = self.client.compound(ops).await.map_err(rpc_err)?;
