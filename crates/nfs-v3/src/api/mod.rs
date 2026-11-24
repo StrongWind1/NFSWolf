@@ -1,6 +1,6 @@
 //! Domain types  --  ergonomic wrappers over the raw NFSv3 wire format.
 //!
-//! The `wire` module provides the raw XDR types (nfs_fh3, fattr3, nfsstat3).
+//! The `wire` module provides the raw XDR types (`nfs_fh3`, fattr3, nfsstat3).
 //! This module provides nfswolf-friendly wrappers with hex encoding and
 //! domain methods.
 

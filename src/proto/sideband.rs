@@ -1,4 +1,4 @@
-//! Shared helpers for sideband RPC programs (NFS_ACL, RQUOTA, etc.).
+//! Shared helpers for sideband RPC programs (`NFS_ACL`, RQUOTA, etc.).
 //!
 //! Sideband programs are registered in the portmapper alongside NFS but
 //! use different RPC program numbers. They share the same connection and

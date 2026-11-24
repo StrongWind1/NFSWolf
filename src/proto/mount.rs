@@ -64,7 +64,7 @@ pub(crate) struct ExportEntry {
     pub handle_hex: String,
 }
 
-/// A client that currently has an export mounted (from MNTPROC_DUMP).
+/// A client that currently has an export mounted (from `MNTPROC_DUMP`).
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct MountedClient {
     /// Client hostname (as reported by the server).
@@ -79,7 +79,7 @@ pub(crate) struct NfsMountClient {
     mount_port: Option<u16>,
     /// When true, refuse to fall back to an ephemeral source port. Set when
     /// `--privileged-port` is in effect or when retrying after the server
-    /// returned MNT3ERR_ACCES from an ephemeral source port.
+    /// returned `MNT3ERR_ACCES` from an ephemeral source port.
     privileged_required: bool,
     /// Optional SOCKS5 proxy for all TCP connections.
     proxy: Option<String>,
@@ -152,7 +152,7 @@ impl NfsMountClient {
     ///
     /// A fixed `--mount-port` wins. With the portmapper skipped, the
     /// well-known mountd ports are probed instead; otherwise the portmapper
-    /// is asked (PMAPPROC_GETPORT, RFC 1057 Appendix A).
+    /// is asked (`PMAPPROC_GETPORT`, RFC 1057 Appendix A).
     async fn mount_port_for(&self, addr: SocketAddr, version: u32) -> anyhow::Result<u16> {
         if let Some(p) = self.mount_port {
             return Ok(p);
@@ -182,7 +182,7 @@ impl NfsMountClient {
         }
     }
 
-    /// Mount via PMAPPROC_CALLIT relay (RFC 1057 Appendix A, proc 5).
+    /// Mount via `PMAPPROC_CALLIT` relay (RFC 1057 Appendix A, proc 5).
     ///
     /// Relays the MNT request through the portmapper so mountd sees the
     /// request originating from 127.0.0.1. Bypasses IP-based export ACLs
@@ -203,14 +203,14 @@ impl NfsMountClient {
 
     /// Mount an export and return the root file handle + auth flavors.
     ///
-    /// Calls MNTPROC_MNT. Auth flavors reveal whether the server supports
+    /// Calls `MNTPROC_MNT`. Auth flavors reveal whether the server supports
     /// Kerberos or only AUTH_SYS (F-1.1).
     ///
     /// On `MNT3ERR_ACCES` (13) from an ephemeral source port, retries once
     /// with `privileged_required = true`. Most servers enforce the `secure`
     /// option (RFC 2623 sec. 2.1) by rejecting MNT calls from ports at
     /// or above 1024; if the privileged-port pool was exhausted on the
-    /// first connect (TIME_WAIT pile-up, transient bind contention) we
+    /// first connect (`TIME_WAIT` pile-up, transient bind contention) we
     /// silently fall back to ephemeral and the server then rejects us.
     /// The retry path runs the privileged scan again with the
     /// eager-fallback path disabled, which is the same behaviour that
@@ -304,7 +304,7 @@ impl NfsMountClient {
         Ok(MountResult { handle, auth_flavors: res.auth_flavors, _parsed_flavors: parsed_flavors })
     }
 
-    /// Unmount an export (MNTPROC_UMNT) for stealth cleanup (F-2.5).
+    /// Unmount an export (`MNTPROC_UMNT`) for stealth cleanup (F-2.5).
     pub(crate) async fn unmount(&self, addr: SocketAddr, export: &str) -> anyhow::Result<()> {
         tracing::debug!(%addr, export, "MOUNT v3 UMNT");
         let client = self.connect(addr).await?;
@@ -335,7 +335,7 @@ impl NfsMountClient {
     }
 
     /// Remove all mount entries for this client via MOUNT v3 UMNTALL
-    /// (MNTPROC3_UMNTALL, proc 4, RFC 1813 Appendix I sec. 5.2.4).
+    /// (`MNTPROC3_UMNTALL`, proc 4, RFC 1813 Appendix I sec. 5.2.4).
     ///
     /// Clears every rmtab entry whose client identity matches the caller.
     /// Best-effort: callers should drop the result.
@@ -367,7 +367,7 @@ impl NfsMountClient {
         Ok(())
     }
 
-    /// List all exports with their ACLs via MOUNT v3 EXPORT (MNTPROC_EXPORT).
+    /// List all exports with their ACLs via MOUNT v3 EXPORT (`MNTPROC_EXPORT`).
     ///
     /// A wildcard or empty `allowed_hosts` list means the export is world-accessible (F-7.1).
     /// This queries MOUNT version 3 -- for NFSv2 exports, use `list_exports_v1()`.
@@ -407,7 +407,7 @@ impl NfsMountClient {
         Ok(result.into_inner().into_iter().map(export_entry_from).collect())
     }
 
-    /// List connected clients via MNTPROC_DUMP.
+    /// List connected clients via `MNTPROC_DUMP`.
     ///
     /// Returns hosts that currently have an export mounted.
     pub(crate) async fn dump_clients(&self, addr: SocketAddr) -> anyhow::Result<Vec<MountedClient>> {
@@ -419,7 +419,7 @@ impl NfsMountClient {
         Ok(clients)
     }
 
-    /// List connected clients via MOUNT v1 MNTPROC_DUMP (program 100005, version 1, proc 2).
+    /// List connected clients via MOUNT v1 `MNTPROC_DUMP` (program 100005, version 1, proc 2).
     ///
     /// The wire format (mountlist) is identical between v1 and v3; only the RPC
     /// version header differs.  Follows the same connection pattern as `list_exports_v1`.
@@ -513,7 +513,7 @@ fn downcast_mnt_acces(err: &anyhow::Error) -> bool {
 /// Connect to `addr` from a privileged source port (300-1023), falling back to ephemeral.
 ///
 /// Only `AddrInUse` advances to the next port, which protects against
-/// TIME_WAIT pile-up on busy hosts that would otherwise eat the privileged
+/// `TIME_WAIT` pile-up on busy hosts that would otherwise eat the privileged
 /// range and silently slide us onto an ephemeral port. `PermissionDenied`
 /// (no `CAP_NET_BIND_SERVICE` and not root) and destination-side errors
 /// (refused, reset, timed out), which every source port would hit alike, end

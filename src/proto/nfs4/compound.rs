@@ -87,7 +87,7 @@ impl Nfs4DirectClient {
     ///
     /// Like `connect_with_auth_proxy` but sends up to 16 supplementary GIDs
     /// (RFC 5531 S14), for the shadow-GID trick (e.g. `--aux-gids 42` to read
-    /// /etc/shadow without no_root_squash). `aux_gids` are the auxiliary groups
+    /// /etc/shadow without `no_root_squash`). `aux_gids` are the auxiliary groups
     /// only; the primary `gid` is prepended automatically and the set is
     /// retained for reconnects.
     #[expect(dead_code, reason = "no caller: the NFSv4 shell uses the pooled client")]
@@ -140,9 +140,9 @@ impl Nfs4DirectClient {
 
     /// Send a COMPOUND with minorversion=1 (NFSv4.1).
     ///
-    /// EXCHANGE_ID (op 42, RFC 5661 S18.35) and other v4.1 operations require
+    /// `EXCHANGE_ID` (op 42, RFC 5661 S18.35) and other v4.1 operations require
     /// minorversion=1 in the COMPOUND tag; v4.0-only servers reject them with
-    /// NFS4ERR_MINOR_VERS_MISMATCH or NFS4ERR_OP_ILLEGAL.
+    /// `NFS4ERR_MINOR_VERS_MISMATCH` or `NFS4ERR_OP_ILLEGAL`.
     pub(crate) async fn compound_v41(&mut self, ops: Vec<ArgOp>) -> anyhow::Result<CompoundRes> {
         tracing::debug!(addr = %self.addr, op_count = ops.len(), "NFSv4.1 COMPOUND");
         self.stealth.wait().await;

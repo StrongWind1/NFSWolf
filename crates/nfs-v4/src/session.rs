@@ -1,7 +1,7 @@
 //! NFSv4.0 session state -- client identity, lease tracking, open-owner sequencing.
 //!
 //! NFSv4.0 has no sessions in the v4.1 sense. "Session" here means the
-//! (clientid, verifier) pair negotiated via SETCLIENTID + SETCLIENTID_CONFIRM
+//! (clientid, verifier) pair negotiated via SETCLIENTID + `SETCLIENTID_CONFIRM`
 //! plus the bookkeeping needed to keep the lease alive and sequence open-owner
 //! operations correctly.
 
@@ -13,7 +13,7 @@ use crate::wire::{CompoundRes, OpenOwner4};
 
 /// NFSv4.0 client session state.
 ///
-/// Holds the clientid negotiated via SETCLIENTID + SETCLIENTID_CONFIRM,
+/// Holds the clientid negotiated via SETCLIENTID + `SETCLIENTID_CONFIRM`,
 /// the confirm verifier, and the lease duration reported by the server.
 ///
 /// The open-owner seqid counter is atomic, but that does not make concurrent
@@ -26,14 +26,14 @@ pub struct Nfs4Session {
     clientid: u64,
     /// Confirm verifier from SETCLIENTID response.
     confirm_verifier: [u8; 8],
-    /// Whether SETCLIENTID_CONFIRM has been sent.
+    /// Whether `SETCLIENTID_CONFIRM` has been sent.
     confirmed: bool,
-    /// Server's lease duration (from GETATTR lease_time or default 90s).
+    /// Server's lease duration (from GETATTR `lease_time` or default 90s).
     lease_time: Duration,
     /// Per-session open-owner. NFSv4.0 requires one seqid counter per open-owner.
     open_owner: OpenOwner4,
-    /// Monotonic seqid for open-owner operations (OPEN, CLOSE, OPEN_CONFIRM,
-    /// OPEN_DOWNGRADE, and a LOCK that creates a lock-owner).
+    /// Monotonic seqid for open-owner operations (OPEN, CLOSE, `OPEN_CONFIRM`,
+    /// `OPEN_DOWNGRADE`, and a LOCK that creates a lock-owner).
     /// Starts at 1; 0 is reserved.
     seqid: AtomicU32,
 }
@@ -48,12 +48,12 @@ impl Nfs4Session {
         Self { clientid, confirm_verifier, confirmed: false, lease_time: Duration::from_secs(90), open_owner: OpenOwner4 { clientid, owner: owner_name.to_vec() }, seqid: AtomicU32::new(1) }
     }
 
-    /// Mark the session as confirmed (after SETCLIENTID_CONFIRM succeeds).
+    /// Mark the session as confirmed (after `SETCLIENTID_CONFIRM` succeeds).
     pub fn mark_confirmed(&mut self) {
         self.confirmed = true;
     }
 
-    /// Whether SETCLIENTID_CONFIRM has succeeded.
+    /// Whether `SETCLIENTID_CONFIRM` has succeeded.
     pub fn is_confirmed(&self) -> bool {
         self.confirmed
     }
@@ -73,7 +73,7 @@ impl Nfs4Session {
         self.lease_time
     }
 
-    /// Set the lease time (typically from GETATTR lease_time attribute).
+    /// Set the lease time (typically from GETATTR `lease_time` attribute).
     pub fn set_lease_time(&mut self, d: Duration) {
         self.lease_time = d;
     }
@@ -95,8 +95,8 @@ impl Nfs4Session {
         self.advance_seqid()
     }
 
-    /// The seqid to send on the next open-owner operation (OPEN, OPEN_CONFIRM,
-    /// OPEN_DOWNGRADE, CLOSE, or a LOCK that creates a lock-owner).
+    /// The seqid to send on the next open-owner operation (OPEN, `OPEN_CONFIRM`,
+    /// `OPEN_DOWNGRADE`, CLOSE, or a LOCK that creates a lock-owner).
     ///
     /// Reading it does not advance it. Once the reply is in, pass it to
     /// [`record_outcome`](Self::record_outcome).
@@ -131,7 +131,7 @@ impl Nfs4Session {
 
     // --- Crash recovery helpers ---
 
-    /// Reset the session state for re-establishment after NFS4ERR_STALE_CLIENTID.
+    /// Reset the session state for re-establishment after `NFS4ERR_STALE_CLIENTID`.
     ///
     /// Clears the confirmed flag and resets the seqid counter. The consumer
     /// should call `Nfs4Client::establish()` again to get a new clientid.

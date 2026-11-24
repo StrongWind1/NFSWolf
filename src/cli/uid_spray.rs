@@ -3,7 +3,7 @@
 //! Most of the time you should NOT need this: `shell` and `mount` already
 //! run an automatic credential ladder (the caller with more groups, the
 //! owner, root, observed owners, then common service UIDs, see
-//! `engine::credential`) on every NFS3ERR_ACCES, and `escape` produces a root handle
+//! `engine::credential`) on every `NFS3ERR_ACCES`, and `escape` produces a root handle
 //! that bypasses export-level access checks entirely. Reach for
 //! `uid-spray` only when both of those have failed and you genuinely need
 //! to enumerate the UID/GID space against a single path -- typically to
@@ -38,7 +38,7 @@ pub(crate) struct UidSprayArgs {
     #[arg(help_heading = H_TARGET, value_name = "TARGET")]
     pub target: String,
 
-    /// Export path (alternative to host:/export in the positional target)
+    /// Export path (alternative to <host:/export> in the positional target)
     #[arg(short = 'e', long, value_name = "PATH", help_heading = H_TARGET)]
     pub export: Option<String>,
 

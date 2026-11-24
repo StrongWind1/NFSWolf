@@ -1,4 +1,4 @@
-//! NfsConnection  --  one pooled RPC session to an NFS server.
+//! `NfsConnection`  --  one pooled RPC session to an NFS server.
 //!
 //! One TCP session per (host, export, identity), carrying every NFS version's
 //! calls. Adds AUTH_SYS stamp injection and health tracking on top of the
@@ -312,7 +312,7 @@ impl NfsConnection {
 /// Establish a TCP connection to `target` via a SOCKS5 proxy at `proxy_addr`.
 ///
 /// Implements the minimal SOCKS5 CONNECT handshake (RFC 1928):
-/// 1. Greeting: [VER=5, NMETHODS=1, METHOD=NO_AUTH(0)]
+/// 1. Greeting: [VER=5, NMETHODS=1, `METHOD=NO_AUTH(0)`]
 /// 2. Method selection: server replies [VER=5, METHOD=0]
 /// 3. CONNECT request: [VER, CMD=CONNECT, RSV, ATYP=IPv4, addr(4), port(2)]
 /// 4. Reply: [VER, REP=0(success), RSV, ATYP, BND.ADDR(var), BND.PORT(2)]
@@ -382,7 +382,7 @@ pub(crate) fn parse_proxy_addr(proxy: &str) -> anyhow::Result<SocketAddr> {
 /// option). This mirrors the mount-side logic in `proto::mount`.
 ///
 /// `PermissionDenied` on the first attempt is treated as "cannot bind privileged ports at
-/// all" (non-root, no CAP_NET_BIND_SERVICE) and falls back immediately rather than
+/// all" (non-root, no `CAP_NET_BIND_SERVICE`) and falls back immediately rather than
 /// firing 700+ SYNs against the target. `AddrInUse` is a local source-port conflict and
 /// advances to the next port so a busy local machine does not lose the entire range.
 /// Any other error is a destination-side condition (`ConnectionRefused`/`TimedOut`/

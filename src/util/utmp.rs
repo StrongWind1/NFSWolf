@@ -5,8 +5,8 @@
 //! read out of an NFS export (typically via an `escape-root` handle).
 //!
 //! The on-disk layouts are fixed by the Linux/glibc ABI and are identical on
-//! every common architecture (x86_64, aarch64, armhf, ppc64le) regardless of
-//! native time_t width -- the time fields are explicitly 32-bit. See:
+//! every common architecture (`x86_64`, aarch64, armhf, ppc64le) regardless of
+//! native `time_t` width -- the time fields are explicitly 32-bit. See:
 //!
 //! - util-linux 2.42 `login-utils/last.c` (uses `<utmpx.h>`, reads
 //!   `sizeof(struct utmpx)` per record)

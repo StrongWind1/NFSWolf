@@ -39,7 +39,7 @@ pub(crate) enum Credential {
     Sys(AuthSys),
     /// AUTH_SHORT: server-issued opaque session token (RFC 1057 S9.2).
     Short(Vec<u8>),
-    /// Pre-built opaque_auth for AUTH_DH or other raw credential injection.
+    /// Pre-built `opaque_auth` for AUTH_DH or other raw credential injection.
     #[cfg(feature = "auth-dh")]
     Raw(opaque_auth<'static>),
 }

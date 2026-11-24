@@ -16,29 +16,29 @@ use crate::types::PROGRAM;
 
 // --- Procedure numbers (RFC 1833 sec. 2.1, 2.2.1, 2.2.2) ---
 
-/// RPCBPROC_SET (proc 1, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_SET` (proc 1, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_SET: u32 = 1;
-/// RPCBPROC_UNSET (proc 2, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_UNSET` (proc 2, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_UNSET: u32 = 2;
-/// RPCBPROC_GETADDR (proc 3, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_GETADDR` (proc 3, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_GETADDR: u32 = 3;
-/// RPCBPROC_DUMP (proc 4, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_DUMP` (proc 4, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_DUMP: u32 = 4;
-/// RPCBPROC_CALLIT / RPCBPROC_BCAST (proc 5, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_CALLIT` / `RPCBPROC_BCAST` (proc 5, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_CALLIT: u32 = 5;
-/// RPCBPROC_GETTIME (proc 6, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_GETTIME` (proc 6, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_GETTIME: u32 = 6;
-/// RPCBPROC_UADDR2TADDR (proc 7, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_UADDR2TADDR` (proc 7, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_UADDR2TADDR: u32 = 7;
-/// RPCBPROC_TADDR2UADDR (proc 8, v3/v4, RFC 1833 sec. 2.1).
+/// `RPCBPROC_TADDR2UADDR` (proc 8, v3/v4, RFC 1833 sec. 2.1).
 const RPCBPROC_TADDR2UADDR: u32 = 8;
-/// RPCBPROC_GETVERSADDR (proc 9, v4 only, RFC 1833 sec. 2.2.2).
+/// `RPCBPROC_GETVERSADDR` (proc 9, v4 only, RFC 1833 sec. 2.2.2).
 const RPCBPROC_GETVERSADDR: u32 = 9;
-/// RPCBPROC_INDIRECT (proc 10, v4 only, RFC 1833 sec. 2.2.2).
+/// `RPCBPROC_INDIRECT` (proc 10, v4 only, RFC 1833 sec. 2.2.2).
 const RPCBPROC_INDIRECT: u32 = 10;
-/// RPCBPROC_GETADDRLIST (proc 11, v4 only, RFC 1833 sec. 2.2.2).
+/// `RPCBPROC_GETADDRLIST` (proc 11, v4 only, RFC 1833 sec. 2.2.2).
 const RPCBPROC_GETADDRLIST: u32 = 11;
-/// RPCBPROC_GETSTAT (proc 12, v4 only, RFC 1833 sec. 2.2.2).
+/// `RPCBPROC_GETSTAT` (proc 12, v4 only, RFC 1833 sec. 2.2.2).
 const RPCBPROC_GETSTAT: u32 = 12;
 
 /// rpcbind version 3 -- adds GETTIME, TADDR2UADDR, UADDR2TADDR.
@@ -46,7 +46,7 @@ const RPCBIND_V3: u32 = 3;
 /// rpcbind version 4 -- adds GETSTAT and indirect call helpers.
 const RPCBIND_V4: u32 = 4;
 
-/// One rpcbind version's operational statistics from RPCBPROC_GETSTAT
+/// One rpcbind version's operational statistics from `RPCBPROC_GETSTAT`
 /// (RFC 1833 sec. 2.2.2).
 ///
 /// Each entry covers a single rpcbind version (2, 3, or 4) and carries
@@ -221,10 +221,10 @@ impl Unpack for RpcbEntry {
     }
 }
 
-/// Linked list of rpcbind entries from RPCBPROC_DUMP (RFC 1833 sec. 2.1).
+/// Linked list of rpcbind entries from `RPCBPROC_DUMP` (RFC 1833 sec. 2.1).
 pub type RpcbList = List<RpcbEntry>;
 
-/// Arguments for RPCBPROC_CALLIT / RPCBPROC_BCAST / RPCBPROC_INDIRECT
+/// Arguments for `RPCBPROC_CALLIT` / `RPCBPROC_BCAST` / `RPCBPROC_INDIRECT`
 /// (RFC 1833 sec. 2.1).
 #[derive(Debug, Clone)]
 pub struct RpcbRmtCallArgs<'a> {
@@ -267,7 +267,7 @@ impl Unpack for RpcbRmtCallArgs<'static> {
     }
 }
 
-/// Result of RPCBPROC_CALLIT / RPCBPROC_BCAST / RPCBPROC_INDIRECT
+/// Result of `RPCBPROC_CALLIT` / `RPCBPROC_BCAST` / `RPCBPROC_INDIRECT`
 /// (RFC 1833 sec. 2.1).
 #[derive(Debug, Clone)]
 pub struct RpcbRmtCallRes {
@@ -302,8 +302,8 @@ impl Unpack for RpcbRmtCallRes {
 
 /// Transport address buffer (RFC 1833 sec. 2.1).
 ///
-/// Used by RPCBPROC_UADDR2TADDR (returns a `Netbuf` for a universal address)
-/// and RPCBPROC_TADDR2UADDR (takes a `Netbuf`, returns a universal address).
+/// Used by `RPCBPROC_UADDR2TADDR` (returns a `Netbuf` for a universal address)
+/// and `RPCBPROC_TADDR2UADDR` (takes a `Netbuf`, returns a universal address).
 #[derive(Debug, Clone)]
 pub struct Netbuf {
     /// Maximum buffer size the caller can accept.
@@ -335,14 +335,14 @@ impl Unpack for Netbuf {
     }
 }
 
-/// One entry from RPCBPROC_GETADDRLIST (rpcbind v4, RFC 1833 sec. 2.2.2).
+/// One entry from `RPCBPROC_GETADDRLIST` (rpcbind v4, RFC 1833 sec. 2.2.2).
 #[derive(Debug, Clone)]
 pub struct RpcbAddrEntry {
     /// Merged universal address.
     pub maddr: String,
     /// Network id (e.g., "tcp", "udp").
     pub nc_netid: String,
-    /// Transport semantics (NC_TPI_CLTS=1, NC_TPI_COTS=2, NC_TPI_COTS_ORD=3, NC_TPI_RAW=4).
+    /// Transport semantics (`NC_TPI_CLTS=1`, `NC_TPI_COTS=2`, `NC_TPI_COTS_ORD=3`, `NC_TPI_RAW=4`).
     pub nc_semantics: u32,
     /// Protocol family (e.g., "inet", "inet6", "loopback").
     pub nc_protofmly: String,
@@ -382,7 +382,7 @@ impl Unpack for RpcbAddrEntry {
     }
 }
 
-/// Linked list of address entries from RPCBPROC_GETADDRLIST
+/// Linked list of address entries from `RPCBPROC_GETADDRLIST`
 /// (rpcbind v4, RFC 1833 sec. 2.2.2).
 pub type RpcbAddrList = List<RpcbAddrEntry>;
 
@@ -435,19 +435,19 @@ where
 
     // --- rpcbind v3 procedures (RFC 1833 sec. 2.2.1) ---
 
-    /// RPCBPROC_SET (proc 1, version 3): register a binding.
+    /// `RPCBPROC_SET` (proc 1, version 3): register a binding.
     pub async fn set(&mut self, program: u32, version: u32, netid: &str, addr: &str, owner: &str) -> Result<bool, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: addr, r_owner: owner };
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_SET, &args).await
     }
 
-    /// RPCBPROC_UNSET (proc 2, version 3): unregister a binding.
+    /// `RPCBPROC_UNSET` (proc 2, version 3): unregister a binding.
     pub async fn unset(&mut self, program: u32, version: u32, netid: &str, addr: &str, owner: &str) -> Result<bool, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: addr, r_owner: owner };
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_UNSET, &args).await
     }
 
-    /// RPCBPROC_GETADDR (proc 3, version 3): looks up the universal
+    /// `RPCBPROC_GETADDR` (proc 3, version 3): looks up the universal
     /// address for a given program, version, and network id.
     pub async fn getaddr(&mut self, program: u32, version: u32, netid: &str) -> Result<String, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: "", r_owner: "" };
@@ -455,32 +455,32 @@ where
         Ok(result.0)
     }
 
-    /// RPCBPROC_DUMP (proc 4, version 3): list all registered bindings.
+    /// `RPCBPROC_DUMP` (proc 4, version 3): list all registered bindings.
     pub async fn dump(&mut self) -> Result<Vec<RpcbEntry>, RpcError> {
         let list: RpcbList = self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_DUMP, &Void).await?;
         Ok(list.into_inner())
     }
 
-    /// RPCBPROC_CALLIT (proc 5, version 3): indirect call through rpcbind.
+    /// `RPCBPROC_CALLIT` (proc 5, version 3): indirect call through rpcbind.
     pub async fn callit(&mut self, program: u32, version: u32, proc: u32, args: &[u8]) -> Result<RpcbRmtCallRes, RpcError> {
         let rmt_args = RpcbRmtCallArgs { program, version, proc, args: Opaque::borrowed(args) };
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_CALLIT, &rmt_args).await
     }
 
-    /// RPCBPROC_GETTIME (proc 6, version 3): returns the server's local
+    /// `RPCBPROC_GETTIME` (proc 6, version 3): returns the server's local
     /// time as seconds since the Unix epoch.
     pub async fn gettime(&mut self) -> Result<u32, RpcError> {
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_GETTIME, &Void).await
     }
 
-    /// RPCBPROC_UADDR2TADDR (proc 7, version 3): convert a universal
+    /// `RPCBPROC_UADDR2TADDR` (proc 7, version 3): convert a universal
     /// address to a transport-specific address.
     pub async fn uaddr2taddr(&mut self, uaddr: &str) -> Result<Netbuf, RpcError> {
         let args = XdrPackString(uaddr);
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_UADDR2TADDR, &args).await
     }
 
-    /// RPCBPROC_TADDR2UADDR (proc 8, version 3): convert a transport-specific
+    /// `RPCBPROC_TADDR2UADDR` (proc 8, version 3): convert a transport-specific
     /// address to a universal address.
     pub async fn taddr2uaddr(&mut self, taddr: &Netbuf) -> Result<String, RpcError> {
         let result: XdrString = self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_TADDR2UADDR, taddr).await?;
@@ -489,7 +489,7 @@ where
 
     // --- rpcbind v4 procedures (RFC 1833 sec. 2.2.2) ---
 
-    /// RPCBPROC_BCAST (proc 5, version 4): broadcast call through rpcbind.
+    /// `RPCBPROC_BCAST` (proc 5, version 4): broadcast call through rpcbind.
     ///
     /// Identical to CALLIT but sent via v4; RFC 1833 sec. 2.2.2 reserves
     /// the name for broadcast RPC.  Over this client's single connection it
@@ -499,7 +499,7 @@ where
         self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_CALLIT, &rmt_args).await
     }
 
-    /// RPCBPROC_GETVERSADDR (proc 9, version 4): like GETADDR but
+    /// `RPCBPROC_GETVERSADDR` (proc 9, version 4): like GETADDR but
     /// respects `r_vers` strictly (RFC 1833 sec. 2.2.2).
     pub async fn getversaddr(&mut self, program: u32, version: u32, netid: &str) -> Result<String, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: "", r_owner: "" };
@@ -507,14 +507,14 @@ where
         Ok(result.0)
     }
 
-    /// RPCBPROC_INDIRECT (proc 10, version 4): indirect RPC call with
+    /// `RPCBPROC_INDIRECT` (proc 10, version 4): indirect RPC call with
     /// error reporting (RFC 1833 sec. 2.2.2).
     pub async fn indirect(&mut self, program: u32, version: u32, proc: u32, args: &[u8]) -> Result<RpcbRmtCallRes, RpcError> {
         let rmt_args = RpcbRmtCallArgs { program, version, proc, args: Opaque::borrowed(args) };
         self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_INDIRECT, &rmt_args).await
     }
 
-    /// RPCBPROC_GETADDRLIST (proc 11, version 4): list all addresses
+    /// `RPCBPROC_GETADDRLIST` (proc 11, version 4): list all addresses
     /// for a service across transports (RFC 1833 sec. 2.2.2).
     pub async fn getaddrlist(&mut self, program: u32, version: u32, netid: &str) -> Result<Vec<RpcbAddrEntry>, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: "", r_owner: "" };
@@ -522,7 +522,7 @@ where
         Ok(list.into_inner())
     }
 
-    /// RPCBPROC_GETSTAT (proc 12, version 4): returns operational
+    /// `RPCBPROC_GETSTAT` (proc 12, version 4): returns operational
     /// statistics per rpcbind version.
     pub async fn getstat(&mut self) -> Result<RpcbStatByvers, RpcError> {
         self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_GETSTAT, &Void).await

@@ -38,8 +38,8 @@ pub(crate) struct PoolKey {
 /// Connection pool inner data  --  shared by clones.
 struct PoolInner {
     /// Per-key idle queues. The inner `Mutex<VecDeque>` is wrapped in `Arc` so a
-    /// checkout can clone the queue handle out of the DashMap and drop the
-    /// DashMap shard guard before locking the queue (see `try_pop`).
+    /// checkout can clone the queue handle out of the `DashMap` and drop the
+    /// `DashMap` shard guard before locking the queue (see `try_pop`).
     ///
     /// A blocking `std` mutex, not an async one: it is only ever held for a
     /// push or a pop, never across an `.await`, and `checkin` runs from a

@@ -1,13 +1,13 @@
 //! `clean` subcommand  --  remove your mount list entries from an NFS server.
 //!
-//! Uses MNTPROC_UMNTALL (RFC 1813 Appendix I sec. 5.2.4) and falls back
-//! to looped MNTPROC_UMNT (sec. 5.2.3) to drain reference-counted entries.
+//! Uses `MNTPROC_UMNTALL` (RFC 1813 Appendix I sec. 5.2.4) and falls back
+//! to looped `MNTPROC_UMNT` (sec. 5.2.3) to drain reference-counted entries.
 //! Both v3 and v1 are called so entries from either version are cleaned up.
 //!
-//! `--list` mode calls MNTPROC_DUMP to show the current mount list without
+//! `--list` mode calls `MNTPROC_DUMP` to show the current mount list without
 //! modifying anything.
 //!
-//! Linux mountd identifies the caller by TCP source IP (host_ntop in
+//! Linux mountd identifies the caller by TCP source IP (`host_ntop` in
 //! nfs-utils rmtab.c), not AUTH_SYS machinename. You can only clear
 //! entries that the server stored under your source IP.
 //!
@@ -39,7 +39,7 @@ pub(crate) struct CleanArgs {
     #[arg(value_name = "TARGET")]
     target: String,
 
-    /// Show the current mount list (MNTPROC_DUMP) without removing anything
+    /// Show the current mount list (`MNTPROC_DUMP`) without removing anything
     #[arg(long, help_heading = H_BEHAVIOR)]
     list: bool,
 }
@@ -58,7 +58,7 @@ pub(crate) async fn run(args: CleanArgs, globals: &GlobalOpts) -> anyhow::Result
     Ok(())
 }
 
-/// MNTPROC_DUMP: show the current mount list.
+/// `MNTPROC_DUMP`: show the current mount list.
 async fn run_list(addr: SocketAddr, globals: &GlobalOpts) -> anyhow::Result<()> {
     let mount = cli::probe::make_mount_client(globals);
     let clients = dump_with_fallback(&mount, addr).await?;
@@ -86,12 +86,12 @@ async fn run_list(addr: SocketAddr, globals: &GlobalOpts) -> anyhow::Result<()> 
 ///
 /// UMNTALL removes all entries at once when the server can reverse-resolve
 /// the caller's IP. When it can't (no PTR record), nfs-utils mountd
-/// silently skips the deletion (host_canonname returns NULL). The UMNT
+/// silently skips the deletion (`host_canonname` returns NULL). The UMNT
 /// fallback loop handles that case by decrementing reference counts one
 /// export at a time until the entries disappear from DUMP.
 ///
 /// Linux mountd matches UMNT by the caller's TCP source IP
-/// (host_ntop(sap) in nfs-utils rmtab.c), not by AUTH_SYS machinename.
+/// (`host_ntop(sap)` in nfs-utils rmtab.c), not by AUTH_SYS machinename.
 async fn run_drain(addr: SocketAddr, globals: &GlobalOpts) -> anyhow::Result<()> {
     let mount = cli::probe::make_mount_client(globals);
 

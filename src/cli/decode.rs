@@ -334,10 +334,10 @@ fn print_assessment(fsid_type: u8, fileid_type: u8, bytes: &[u8], fs: crate::eng
     }
 }
 
-/// Decode the ZFS `zfid_short_t` layout within a FILEID_INO32_GEN fileid.
+/// Decode the ZFS `zfid_short_t` layout within a `FILEID_INO32_GEN` fileid.
 ///
-/// ZFS encodes its FID as: zf_len(u16 LE) + zf_object\[6\](LE) + zf_gen\[4\](LE),
-/// totalling 12 bytes.  The standard decode_fileid would interpret the first 4 bytes
+/// ZFS encodes its FID as: `zf_len(u16` LE) + `zf_object`\[6\](LE) + `zf_gen`\[4\](LE),
+/// totalling 12 bytes.  The standard `decode_fileid` would interpret the first 4 bytes
 /// as a u32 inode and the next 4 as a generation, losing the real ZFS object number.
 fn decode_zfs_fileid(data: &[u8]) {
     if data.len() < 12 {
@@ -481,7 +481,7 @@ fn decode_netapp_ontap(raw: &[u8]) {
 /// Decode an Amazon EFS file handle.
 ///
 /// EFS handles are 128-byte opaque tokens with no known internal structure.
-/// They are the maximum NFS handle size (NFS4_FHSIZE) and are not forgeable.
+/// They are the maximum NFS handle size (`NFS4_FHSIZE`) and are not forgeable.
 /// The 64-bit inode numbers reported by GETATTR are large random values, not
 /// sequential, confirming handles cannot be predicted from inode enumeration.
 fn decode_amazon_efs(raw: &[u8]) {

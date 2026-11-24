@@ -12,11 +12,11 @@
 //! Both stateless operations (LOOKUP, GETATTR, READDIR, anonymous READ) and
 //! stateful operations (SETCLIENTID, OPEN, CLOSE, stateid-bearing READ/WRITE,
 //! RENEW) are implemented for NFSv4.0. The [`session`] module tracks the
-//! (clientid, verifier) pair negotiated via SETCLIENTID + SETCLIENTID_CONFIRM,
+//! (clientid, verifier) pair negotiated via SETCLIENTID + `SETCLIENTID_CONFIRM`,
 //! and the [`state`] module tracks per-file open and lock stateids.
 //!
-//! The v4.1 session machinery of [RFC 8881] (CREATE_SESSION, SEQUENCE,
-//! DESTROY_SESSION) is not yet implemented.
+//! The v4.1 session machinery of [RFC 8881] (`CREATE_SESSION`, SEQUENCE,
+//! `DESTROY_SESSION`) is not yet implemented.
 //!
 //! [RFC 7530]: https://www.rfc-editor.org/rfc/rfc7530
 //! [RFC 8881]: https://www.rfc-editor.org/rfc/rfc8881

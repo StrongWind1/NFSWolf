@@ -97,7 +97,7 @@ where
 /// `timeout`.  The same XID is reused across retries so the server's
 /// duplicate-request cache can deduplicate (RFC 5531 sec 5).  Only a
 /// timeout or a reply carrying another call's XID triggers a retry;
-/// definitive server rejections (PROG_UNAVAIL, AUTH_ERROR, etc.) are
+/// definitive server rejections (`PROG_UNAVAIL`, `AUTH_ERROR`, etc.) are
 /// returned immediately.
 pub async fn call_rpc_udp_retry<C, R>(addr: SocketAddr, program: u32, version: u32, proc: u32, args: &C, timeout: Duration, max_retries: u32) -> Result<R, RpcError>
 where

@@ -1,7 +1,7 @@
 //! Deep security analysis of NFS servers.
 //!
 //! Every analysis runs the full read-only check matrix. The only opt-in is
-//! `--allow-write`, which adds the squash and no_root_squash probes: they
+//! `--allow-write`, which adds the squash and `no_root_squash` probes: they
 //! create a test file and remove it again, so without the flag `analyze`
 //! never modifies the server (design rule 8).
 //!
@@ -77,7 +77,7 @@ pub(crate) struct AnalyzeArgs {
 
     /// Run the write probes: create and remove a test file as uid 0 and as
     /// uid 99999 in each writable export. They are the only checks for
-    /// no_root_squash (F-4.1), all_squash with anonuid=0 (F-7.5) and honoured
+    /// `no_root_squash` (F-4.1), `all_squash` with anonuid=0 (F-7.5) and honoured
     /// forged UIDs (F-1.2). Without this flag analyze never writes.
     #[arg(long, help_heading = H_PERMISSIONS)]
     pub allow_write: bool,

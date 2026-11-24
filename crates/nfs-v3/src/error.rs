@@ -1,7 +1,7 @@
 //! NFSv3 status codes, classified.
 //!
-//! The critical distinction for nfswolf is NFS3ERR_STALE (70) vs
-//! NFS3ERR_BADHANDLE (10001)  --  this oracle enables targeted handle
+//! The critical distinction for nfswolf is `NFS3ERR_STALE` (70) vs
+//! `NFS3ERR_BADHANDLE` (10001)  --  this oracle enables targeted handle
 //! brute-force (F-2.2, RFC 1813 S2.6).
 
 use core::fmt;

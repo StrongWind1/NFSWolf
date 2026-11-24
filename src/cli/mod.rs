@@ -85,12 +85,12 @@ pub(crate) struct Cli {
     /// Auxiliary GIDs in AUTH_SYS (comma-separated, e.g. `--aux-gids 42,15`).
     /// Capped at 16 per RFC 1057 S9.2. Useful for the shadow GID trick:
     /// add 42 (Debian/Ubuntu shadow group) or 15 (SUSE shadow) to read
-    /// /etc/shadow without no_root_squash.
+    /// /etc/shadow without `no_root_squash`.
     #[arg(long, global = true, value_delimiter = ',', value_name = "G1,G2,...", help_heading = H_IDENTITY)]
     pub aux_gids: Vec<u32>,
 
     /// Bind from a privileged source port (<1024). Required by servers with
-    /// the `secure` export option. Needs root or CAP_NET_BIND_SERVICE.
+    /// the `secure` export option. Needs root or `CAP_NET_BIND_SERVICE`.
     #[arg(long, global = true, help_heading = H_NETWORK)]
     pub privileged_port: bool,
 
@@ -140,7 +140,7 @@ pub(crate) struct Cli {
     #[arg(long, global = true, default_value = "0", value_name = "MS", help_heading = H_STEALTH)]
     pub jitter: u64,
 
-    /// Disable ANSI colour output (also set by NO_COLOR env var)
+    /// Disable ANSI colour output (also set by `NO_COLOR` env var)
     #[arg(long, global = true, help_heading = H_OUTPUT)]
     pub no_color: bool,
 
@@ -165,7 +165,7 @@ pub(crate) enum Command {
     /// Deep security audit of an NFS server
     Analyze(analyze::AnalyzeArgs),
 
-    /// Escape an export to the filesystem root via subtree_check bypass
+    /// Escape an export to the filesystem root via `subtree_check` bypass
     Escape(escape::EscapeArgs),
 
     // --- Connect: interactive / filesystem access ---
@@ -300,7 +300,7 @@ pub(crate) struct GlobalOpts {
 impl Cli {
     /// Extract the global options into a standalone struct.
     ///
-    /// Called in main() before matching on the subcommand so global
+    /// Called in `main()` before matching on the subcommand so global
     /// values survive the partial move of `cli.command`.
     #[must_use]
     pub(crate) fn global_opts(&self) -> GlobalOpts {

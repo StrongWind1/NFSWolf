@@ -62,7 +62,7 @@ impl QuotaStatus {
     }
 }
 
-/// Quota data returned on Q_OK.
+/// Quota data returned on `Q_OK`.
 #[derive(Debug, Clone)]
 #[expect(dead_code, reason = "the whole GETQUOTA reply is decoded; the analyzer reads only some fields")]
 pub(crate) struct QuotaData {

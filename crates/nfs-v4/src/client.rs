@@ -57,7 +57,7 @@ pub enum Nfs4Error<E> {
     Status(Nfs4Status),
     /// A required result op was missing or had an unexpected type.
     ///
-    /// The server answered NFS4_OK but the expected result data (file handle,
+    /// The server answered `NFS4_OK` but the expected result data (file handle,
     /// directory entries, read data) was absent from the response. This is a
     /// server bug or a wire-level mismatch, not a permissions issue.
     MissingResult,
@@ -342,10 +342,10 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     // --- High-level API: path resolution + attributes ---
 
-    /// Look up a single path component and return (file_handle, file_info).
+    /// Look up a single path component and return (`file_handle`, `file_info`).
     ///
     /// Issues PUTFH + LOOKUP + GETFH + GETATTR in one COMPOUND, avoiding
-    /// the two-round-trip cost of a separate lookup_from_fh + getattr.
+    /// the two-round-trip cost of a separate `lookup_from_fh` + getattr.
     pub async fn lookup(&self, dir_fh: &[u8], name: &str) -> Result<(Vec<u8>, Nfs4FileInfo), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())];
         let res = self.compound(ops).await?;
@@ -561,7 +561,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Establish an NFSv4.0 client identity (RFC 7530 S16.33 + S16.34).
     ///
-    /// Issues SETCLIENTID + SETCLIENTID_CONFIRM in two COMPOUNDs. Returns a
+    /// Issues SETCLIENTID + `SETCLIENTID_CONFIRM` in two COMPOUNDs. Returns a
     /// confirmed session ready for OPEN/LOCK operations.
     ///
     /// Every call sends a new verifier, so each session is a new incarnation
@@ -593,9 +593,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
         Ok(session)
     }
 
-    /// Re-establish a session after NFS4ERR_STALE_CLIENTID.
+    /// Re-establish a session after `NFS4ERR_STALE_CLIENTID`.
     ///
-    /// Issues a new SETCLIENTID + SETCLIENTID_CONFIRM sequence and returns a
+    /// Issues a new SETCLIENTID + `SETCLIENTID_CONFIRM` sequence and returns a
     /// new session; the caller drops the old one. All prior open/lock state
     /// is invalidated by the server -- the consumer must re-open files.
     pub async fn re_establish(&self, client_name: &str, callback_addr: &str) -> Result<Nfs4Session, Nfs4Error<T::Error>> {
@@ -605,7 +605,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Attempt to reclaim an open file after server reboot (grace period).
     ///
-    /// Issues OPEN with CLAIM_PREVIOUS during the server's grace period.
+    /// Issues OPEN with `CLAIM_PREVIOUS` during the server's grace period.
     /// Only succeeds if the server is in grace and the open state is reclaimable.
     pub async fn reclaim_open(&self, session: &Nfs4Session, fh: &[u8], delegation_type: OpenDelegationType4) -> Result<OpenState, Nfs4Error<T::Error>> {
         let seqid = session.current_seqid();
@@ -622,7 +622,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Renew the lease for a session (RFC 7530 S16.28).
     ///
-    /// Must be called before the lease expires (typically every lease_time/2
+    /// Must be called before the lease expires (typically every `lease_time/2`
     /// seconds) or all open/lock state is lost.
     pub async fn renew(&self, session: &Nfs4Session) -> Result<(), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Renew { clientid: session.clientid() }];
@@ -635,8 +635,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Open a file for reading (RFC 7530 S16.16).
     ///
-    /// Issues PUTFH + OPEN(SHARE_ACCESS_READ) + GETFH + GETATTR in one COMPOUND.
-    /// Handles OPEN_CONFIRM automatically on first use per open-owner.
+    /// Issues PUTFH + `OPEN(SHARE_ACCESS_READ)` + GETFH + GETATTR in one COMPOUND.
+    /// Handles `OPEN_CONFIRM` automatically on first use per open-owner.
     pub async fn open_read(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
         self.open_file(session, dir_fh, name, 1, 0).await // OPEN4_SHARE_ACCESS_READ=1, DENY_NONE=0
     }
@@ -653,8 +653,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Open a file with the given share access/deny modes.
     ///
-    /// Automatically issues OPEN_CONFIRM when the server's rflags request it
-    /// (OPEN4_RESULT_CONFIRM, bit 1 of rflags per RFC 7530 S16.16.5).
+    /// Automatically issues `OPEN_CONFIRM` when the server's rflags request it
+    /// (`OPEN4_RESULT_CONFIRM`, bit 1 of rflags per RFC 7530 S16.16.5).
     async fn open_file(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str, share_access: u32, share_deny: u32) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
         let seqid = session.current_seqid();
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Open { seqid, share_access, share_deny, owner: session.open_owner().clone(), openhow: OpenFlag4::NoCreate, claim: OpenClaim4::Null(name.to_owned()) }, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())];
@@ -732,7 +732,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Write file data using an open stateid (RFC 7530 S16.36).
     ///
     /// Returns `(count, committed, writeverf)`. The `stable` parameter controls
-    /// the write stability: 0 = UNSTABLE4, 1 = DATA_SYNC4, 2 = FILE_SYNC4.
+    /// the write stability: 0 = UNSTABLE4, 1 = `DATA_SYNC4`, 2 = `FILE_SYNC4`.
     pub async fn write_via_open(&self, open_state: &OpenState, offset: u64, stable: u32, data: &[u8]) -> Result<(u32, u32, [u8; 8]), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::Write { stateid: open_state.stateid.to_bytes(), offset, stable, data: data.to_vec() }];
         let res = self.compound(ops).await?;

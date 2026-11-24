@@ -27,8 +27,8 @@ pub(crate) enum OsGuess {
 
 /// Detected filesystem type from file handle structure.
 ///
-/// Covers all types nfs_analyze identifies from inode patterns
-/// in Linux file handles (byte 2 = fsid_type, plus inode structure).
+/// Covers all types `nfs_analyze` identifies from inode patterns
+/// in Linux file handles (byte 2 = `fsid_type`, plus inode structure).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FsType {
     Ext4,
@@ -99,8 +99,8 @@ pub(crate) struct HandleVariant {
 /// From a single source handle, produces up to 4 variants:
 ///   raw       -- as-is
 ///   trimmed   -- trailing zero bytes stripped (min 1 byte retained)
-///   padded_32 -- zero-padded to 32 bytes (FHSIZE2, NFSv2 wire format)
-///   padded_64 -- zero-padded to 64 bytes (NFS3_FHSIZE maximum)
+///   `padded_32` -- zero-padded to 32 bytes (FHSIZE2, NFSv2 wire format)
+///   `padded_64` -- zero-padded to 64 bytes (`NFS3_FHSIZE` maximum)
 pub(crate) fn derive_handle_variants(handle: &FileHandle, source: &str) -> Vec<HandleVariant> {
     let bytes = handle.as_bytes();
     let len = bytes.len();
@@ -219,8 +219,8 @@ impl FileHandleAnalyzer {
 
     /// Identify filesystem type from a Linux file handle.
     ///
-    /// Uses the same inode-pattern heuristics as nfs_analyze: fileid_type (byte 3)
-    /// and fsid_type (byte 2) combined with inode numbering patterns to
+    /// Uses the same inode-pattern heuristics as `nfs_analyze`: `fileid_type` (byte 3)
+    /// and `fsid_type` (byte 2) combined with inode numbering patterns to
     /// distinguish ext4/xfs/btrfs, plus the ZFS GUID pattern in UUID fsids.
     pub(crate) fn fingerprint_fs(fh: &FileHandle) -> FsType {
         let data = fh.as_bytes();
@@ -306,7 +306,7 @@ impl FileHandleAnalyzer {
 
     /// Check Windows file handle signing.
     ///
-    /// Two formats exist (discovered by nfs_analyze):
+    /// Two formats exist (discovered by `nfs_analyze)`:
     /// - **NFSv3**: 32-byte handle, last 10 bytes (offset 22..32) are HMAC.
     /// - **NFSv4.1**: 28-byte handle, last 16 bytes (offset 12..28) are HMAC.
     ///
@@ -470,7 +470,7 @@ impl FileHandleAnalyzer {
         Some(EscapeResult { root_handle: FileHandle(handle_data), fs_type: inferred_fs, label: format!("inode {inode} gen={generation}"), confidence: if generation == 0 { 0.7 } else { 0.9 }, inode_number: inode })
     }
 
-    /// INO32_GEN candidate table: all plausible (inode, generation) pairs for
+    /// `INO32_GEN` candidate table: all plausible (inode, generation) pairs for
     /// standard Linux file handles, ordered by likelihood.
     ///
     /// Covers ext2/3/4 (2,0), f2fs (3,0), XFS (128/64/32,0), VFAT (1,0),
@@ -490,10 +490,10 @@ impl FileHandleAnalyzer {
         (7, 0, "inode 7 gen=0 (squashfs)"),
     ];
 
-    /// All plausible INO32_GEN root candidates from the static table.
+    /// All plausible `INO32_GEN` root candidates from the static table.
     ///
-    /// For compound UUID seeds (fsid_type=7), each table entry produces both a
-    /// fsid_type=7 and a fsid_type=6 (UUID-only) variant.
+    /// For compound UUID seeds (`fsid_type=7`), each table entry produces both a
+    /// `fsid_type=7` and a `fsid_type=6` (UUID-only) variant.
     pub(crate) fn construct_root_candidates(export_fh: &FileHandle) -> Vec<EscapeResult> {
         Self::INO32_GEN_CANDIDATES
             .iter()
@@ -509,8 +509,8 @@ impl FileHandleAnalyzer {
 
     /// Produce escape candidates for all fsid variants of the seed handle.
     ///
-    /// For compound UUID seeds (fsid_type=7), generates both the full-context
-    /// variant (fsid_type=7) and the UUID-only variant (fsid_type=6). For all
+    /// For compound UUID seeds (`fsid_type=7`), generates both the full-context
+    /// variant (`fsid_type=7`) and the UUID-only variant (`fsid_type=6`). For all
     /// other seed types, returns a single variant (same as `construct_handle_for_inode`).
     pub(crate) fn construct_candidates_all_variants(export_fh: &FileHandle, inode: u32, generation: u32) -> Vec<EscapeResult> {
         let mut results = Vec::new();
@@ -546,15 +546,15 @@ impl FileHandleAnalyzer {
 
     /// Generate BTRFS subvolume escape handles.
     ///
-    /// BTRFS FILEID_WITHOUT_PARENT (0x4d) layout (per kernel fs/btrfs/export.c):
+    /// BTRFS `FILEID_WITHOUT_PARENT` (0x4d) layout (per kernel fs/btrfs/export.c):
     ///   objectid      (u64 LE) -- inode object ID within the subvolume; always
-    ///                             BTRFS_FIRST_FREE_OBJECTID (256) for the root dir
-    ///   root_objectid (u64 LE) -- subvolume/tree ID
+    ///                             `BTRFS_FIRST_FREE_OBJECTID` (256) for the root dir
+    ///   `root_objectid` (u64 LE) -- subvolume/tree ID
     ///   gen           (u32 LE) -- generation number
     ///
     /// Candidates tried:
-    ///   1. FS_TREE_OBJECTID (5)  -- the default subvolume on any fresh btrfs filesystem
-    ///   2. User subvolumes 256 .. 256 + max_subvols  -- user-created subvolumes
+    ///   1. `FS_TREE_OBJECTID` (5)  -- the default subvolume on any fresh btrfs filesystem
+    ///   2. User subvolumes 256 .. 256 + `max_subvols`  -- user-created subvolumes
     pub(crate) fn construct_btrfs_subvol_handles(export_fh: &FileHandle, max_subvols: u32) -> Vec<EscapeResult> {
         // BTRFS_FIRST_FREE_OBJECTID: the inode object ID of any subvolume root directory.
         const ROOT_OBJECTID: u64 = 256;
@@ -624,19 +624,19 @@ impl FileHandleAnalyzer {
     /// Construct ZFS root handles targeting object 34 (the ZFS root dataset root object).
     ///
     /// ZFS on Linux (OpenZFS via zfs-fuse or the kernel module) uses a completely
-    /// different FID format from the standard Linux FILEID_INO32_GEN:
+    /// different FID format from the standard Linux `FILEID_INO32_GEN`:
     ///
-    ///   zfid_short_t = { zf_len: u16 LE, zf_object: [u8; 6] LE, zf_gen: [u8; 4] LE }
+    ///   `zfid_short_t` = { `zf_len`: u16 LE, `zf_object`: [u8; 6] LE, `zf_gen`: [u8; 4] LE }
     ///
-    /// The root object of every ZFS dataset is object 34 (OBJ_DIR_OBJECTID),
+    /// The root object of every ZFS dataset is object 34 (`OBJ_DIR_OBJECTID`),
     /// and ZFS accepts gen=0 as a wildcard for the root object (bypass).
     ///
     /// The handle header is the standard Linux knfsd format: version(1) + pad(1) +
-    /// fsid_type(1) + fileid_type(1) + fsid data. We preserve the fsid from the
+    /// `fsid_type(1)` + `fileid_type(1)` + fsid data. We preserve the fsid from the
     /// export handle and replace the fileid with the ZFS root FID.
     ///
-    /// For compound UUID seeds (fsid_type=7), produces both fsid_type=7 and
-    /// fsid_type=6 (UUID-only) variants.
+    /// For compound UUID seeds (`fsid_type=7`), produces both `fsid_type=7` and
+    /// `fsid_type=6` (UUID-only) variants.
     pub(crate) fn construct_zfs_root_handle(export_fh: &FileHandle) -> Vec<EscapeResult> {
         let variants = extract_fsid_variants(export_fh);
         if variants.is_empty() {
@@ -667,16 +667,16 @@ impl FileHandleAnalyzer {
             .collect()
     }
 
-    /// Construct EROFS root handle candidates using FILEID_INO64_GEN (0x81).
+    /// Construct EROFS root handle candidates using `FILEID_INO64_GEN` (0x81).
     ///
     /// EROFS encodes a 64-bit nid (node ID) split across two u32 words, plus a
     /// generation that the kernel **ignores** (read-only FS, no staleness).
     /// Root nid is filesystem-specific but commonly small (e.g. 36).
-    /// Since the brute-force INO32_GEN scan can't produce 0x81 handles, this
+    /// Since the brute-force `INO32_GEN` scan can't produce 0x81 handles, this
     /// constructor is needed for EROFS exports.
     ///
-    /// For compound UUID seeds (fsid_type=7), produces both fsid_type=7 and
-    /// fsid_type=6 (UUID-only) variants.
+    /// For compound UUID seeds (`fsid_type=7`), produces both `fsid_type=7` and
+    /// `fsid_type=6` (UUID-only) variants.
     pub(crate) fn construct_erofs_root_handle(export_fh: &FileHandle, root_nid: u64) -> Vec<EscapeResult> {
         let variants = extract_fsid_variants(export_fh);
         if variants.is_empty() {
@@ -704,14 +704,14 @@ impl FileHandleAnalyzer {
             .collect()
     }
 
-    /// Construct NILFS2 root handle candidates using FILEID_NILFS_WITHOUT_PARENT (0x61).
+    /// Construct NILFS2 root handle candidates using `FILEID_NILFS_WITHOUT_PARENT` (0x61).
     ///
-    /// nilfs_fid = { cno: u64, ino: u64, gen: u32 }. The checkpoint number (cno)
+    /// `nilfs_fid` = { cno: u64, ino: u64, gen: u32 }. The checkpoint number (cno)
     /// for the current mount is 0. Gen=0 bypasses the generation check (lenient:
     /// `if (gen && gen != inode->i_generation) return -ESTALE`).
     ///
-    /// For compound UUID seeds (fsid_type=7), generates BOTH fsid_type=7 (full
-    /// context) and fsid_type=6 (UUID-only) variants -- same strategy as BTRFS.
+    /// For compound UUID seeds (`fsid_type=7`), generates BOTH `fsid_type=7` (full
+    /// context) and `fsid_type=6` (UUID-only) variants -- same strategy as BTRFS.
     pub(crate) fn construct_nilfs2_root_handles(export_fh: &FileHandle) -> Vec<EscapeResult> {
         let Some((fsid_type, fsid)) = extract_fsid(export_fh) else { return Vec::new() };
         let is_compound = fsid_type == 7 && fsid.len() == 24;
@@ -737,14 +737,14 @@ impl FileHandleAnalyzer {
         results
     }
 
-    /// Construct UDF root handle candidates using FILEID_UDF_WITHOUT_PARENT (0x51).
+    /// Construct UDF root handle candidates using `FILEID_UDF_WITHOUT_PARENT` (0x51).
     ///
     /// UDF uses logical block addressing, not inodes. The root directory's block
     /// number varies per volume. We try a range of common block numbers since the
     /// gen=0 check is lenient (`if (gen && gen != ...) return -ESTALE`).
     ///
-    /// For compound UUID seeds (fsid_type=7), produces both fsid_type=7 and
-    /// fsid_type=6 (UUID-only) variants per block.
+    /// For compound UUID seeds (`fsid_type=7`), produces both `fsid_type=7` and
+    /// `fsid_type=6` (UUID-only) variants per block.
     pub(crate) fn construct_udf_root_candidates(export_fh: &FileHandle) -> Vec<EscapeResult> {
         let fsid_variants = extract_fsid_variants(export_fh);
         if fsid_variants.is_empty() {
@@ -774,15 +774,15 @@ impl FileHandleAnalyzer {
             .collect()
     }
 
-    /// Construct bcachefs root handle candidates using FILEID_BCACHEFS_WITHOUT_PARENT (0xb1).
+    /// Construct bcachefs root handle candidates using `FILEID_BCACHEFS_WITHOUT_PARENT` (0xb1).
     ///
-    /// bcachefs_fid = { inum: u64, subvol: u32, gen: u32 }.
-    /// Root is inum=4096 (BCACHEFS_ROOT_INO), subvol=1 (BCACHEFS_ROOT_SUBVOL).
+    /// `bcachefs_fid` = { inum: u64, subvol: u32, gen: u32 }.
+    /// Root is inum=4096 (`BCACHEFS_ROOT_INO`), subvol=1 (`BCACHEFS_ROOT_SUBVOL`).
     /// Gen=0 was observed to be accepted on 6.8 kernels despite the kernel source
     /// showing a strict check -- empirically confirmed via live testing.
     ///
-    /// For compound UUID seeds (fsid_type=7), produces both fsid_type=7 and
-    /// fsid_type=6 (UUID-only) variants.
+    /// For compound UUID seeds (`fsid_type=7`), produces both `fsid_type=7` and
+    /// `fsid_type=6` (UUID-only) variants.
     pub(crate) fn construct_bcachefs_root_handle(export_fh: &FileHandle) -> Vec<EscapeResult> {
         let variants = extract_fsid_variants(export_fh);
         if variants.is_empty() {
@@ -815,8 +815,8 @@ impl FileHandleAnalyzer {
     /// the Primary Volume Descriptor. Gen=0 is lenient.
     /// We try common root LBAs since they depend on the ISO authoring tool.
     ///
-    /// For compound UUID seeds (fsid_type=7), produces both fsid_type=7 and
-    /// fsid_type=6 (UUID-only) variants per block.
+    /// For compound UUID seeds (`fsid_type=7`), produces both `fsid_type=7` and
+    /// `fsid_type=6` (UUID-only) variants per block.
     pub(crate) fn construct_iso9660_root_candidates(export_fh: &FileHandle) -> Vec<EscapeResult> {
         let fsid_variants = extract_fsid_variants(export_fh);
         if fsid_variants.is_empty() {
@@ -909,10 +909,10 @@ fn extract_fsid(fh: &FileHandle) -> Option<(u8, &[u8])> {
 
 /// Extract fsid variants from a Linux NFS file handle.
 ///
-/// For compound UUID seeds (fsid_type=7, 24-byte fsid), returns both the full
-/// compound fsid AND the 16-byte UUID-only portion (as fsid_type=6). Some
-/// filesystem drivers expect fsid_type=6 even when the MOUNT handle uses
-/// fsid_type=7. For all other fsid types, returns a single variant.
+/// For compound UUID seeds (`fsid_type=7`, 24-byte fsid), returns both the full
+/// compound fsid AND the 16-byte UUID-only portion (as `fsid_type=6`). Some
+/// filesystem drivers expect `fsid_type=6` even when the MOUNT handle uses
+/// `fsid_type=7`. For all other fsid types, returns a single variant.
 fn extract_fsid_variants(fh: &FileHandle) -> Vec<(u8, Vec<u8>)> {
     let data = fh.as_bytes();
     if data.len() < 4 || data.first().copied() != Some(0x01) || data.get(1).copied() != Some(0x00) {
@@ -935,10 +935,10 @@ fn extract_fsid_variants(fh: &FileHandle) -> Vec<(u8, Vec<u8>)> {
     variants
 }
 
-/// Map Linux knfsd fsid_type to fsid byte length (kernel `key_len()`).
+/// Map Linux knfsd `fsid_type` to fsid byte length (kernel `key_len()`).
 ///
 /// Used by handle constructors that need to locate the fileid within a handle.
-/// Returns `None` for unknown fsid_type values.
+/// Returns `None` for unknown `fsid_type` values.
 pub(crate) fn fsid_len_for_type(fsid_type: usize) -> Option<usize> {
     match fsid_type {
         0 | 3..=5 => Some(8), // dev + inode (0, 3), inode + folded UUID (4), folded UUID (5)
@@ -954,7 +954,7 @@ pub(crate) fn fsid_len_for_type(fsid_type: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// Build a minimal Linux NFSv3 file handle: version=1, auth=0, fsid_type, fileid_type,
+    /// Build a minimal Linux NFSv3 file handle: version=1, auth=0, `fsid_type`, `fileid_type`,
     /// then fsid (device major:minor = 8 bytes) and fileid (inode+gen = 8 bytes).
     fn linux_ext4_handle(inode: u32, generation: u32) -> FileHandle {
         let mut data = vec![
@@ -1327,9 +1327,9 @@ mod tests {
         assert_eq!(FileHandleAnalyzer::fingerprint_fs(&fh), FsType::Xfs);
     }
 
-    /// XFS with device-based exports (fsid_type=0) uses FILEID_INO64_GEN (0x81)
+    /// XFS with device-based exports (`fsid_type=0`) uses `FILEID_INO64_GEN` (0x81)
     /// when the filesystem has 64-bit inodes.  This is the distinguishing marker
-    /// between XFS and ext4 on fsid_type=0 handles.
+    /// between XFS and ext4 on `fsid_type=0` handles.
     #[test]
     fn fingerprint_fs_xfs_fileid_type_0x81() {
         let mut data = vec![
@@ -1421,8 +1421,8 @@ mod tests {
         assert_eq!(generation, 7);
     }
 
-    /// Build a 28-byte compound-UUID MOUNT handle: [01 00 07 00] | export_inode(8) |
-    /// UUID(16). fingerprint_fs returns Unknown for this format unless export_inode
+    /// Build a 28-byte compound-UUID MOUNT handle: [01 00 07 00] | `export_inode(8)` |
+    /// UUID(16). `fingerprint_fs` returns Unknown for this format unless `export_inode`
     /// is a known root inode (2, 5, 32, 64, 128).
     fn compound_uuid_handle(export_inode: u32) -> FileHandle {
         let mut data = vec![0x01, 0x00, 0x07, 0x00];
@@ -1529,7 +1529,7 @@ mod tests {
         assert_ne!(FileHandleAnalyzer::fingerprint_fs(&fh), FsType::Zfs);
     }
 
-    /// FSID_UUID8 (5) carries only 8 bytes of fsid, so bytes 12-19 belong to
+    /// `FSID_UUID8` (5) carries only 8 bytes of fsid, so bytes 12-19 belong to
     /// the fileid; zeros there are not the ZFS high-GUID pattern.
     #[test]
     fn folded_uuid_fsid_is_not_read_as_zfs() {

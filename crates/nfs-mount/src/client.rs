@@ -5,7 +5,7 @@
 //! the authentication flavors the export accepts.
 //!
 //! [`MountClient`] wraps either version and provides both version-specific
-//! methods (v1_mnt, v3_mnt) and version-neutral methods (mnt, null, export,
+//! methods (`v1_mnt`, `v3_mnt`) and version-neutral methods (mnt, null, export,
 //! umnt, dump, umntall).
 
 use onc_rpc_client::RpcTransport;

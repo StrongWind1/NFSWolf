@@ -1580,9 +1580,9 @@ mod tests {
         assert_eq!(repacked, GOLDEN);
     }
 
-    /// Golden vector: GETATTR3res success (RFC 1813 sec 3.3.1).
+    /// Golden vector: `GETATTR3res` success (RFC 1813 sec 3.3.1).
     ///
-    /// NFS3_OK (0) followed by the fattr3 golden vector from above.
+    /// `NFS3_OK` (0) followed by the fattr3 golden vector from above.
     #[test]
     fn golden_getattr3res_ok() {
         // Build the golden wire: status(4) + fattr3(84) = 88 bytes.
@@ -1622,7 +1622,7 @@ mod tests {
 
     /// Golden vector: nfsstat3 error on the wire (RFC 1813 sec 2.5).
     ///
-    /// NFS3ERR_STALE = 70 is the handle oracle's positive signal -- verifies
+    /// `NFS3ERR_STALE` = 70 is the handle oracle's positive signal -- verifies
     /// the codec maps it correctly.
     #[test]
     fn golden_nfsstat3_stale() {

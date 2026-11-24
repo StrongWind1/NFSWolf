@@ -25,7 +25,7 @@ use crate::rpc::{auth_flavor, auth_unix, opaque_auth};
 /// Maximum supplementary GIDs an AUTH_SYS credential may carry.
 ///
 /// RFC 5531 Appendix A caps the list at 16. Linux knfsd rejects a longer
-/// list with AUTH_BADCRED, so the encoder truncates rather than sending a
+/// list with `AUTH_BADCRED`, so the encoder truncates rather than sending a
 /// credential the server will refuse.
 pub const MAX_AUX_GIDS: usize = 16;
 
@@ -429,7 +429,7 @@ mod tests {
 
     // --- AuthFlavor::from_u32 coverage ---
 
-    /// AUTH_NULL=0, AUTH_SYS=1, AUTH_SHORT=2, AUTH_DH=3 per RFC 5531 sec 8.2.
+    /// `AUTH_NULL=0`, `AUTH_SYS=1`, `AUTH_SHORT=2`, `AUTH_DH=3` per RFC 5531 sec 8.2.
     #[test]
     fn auth_flavor_from_u32_covers_all_base_flavors() {
         assert_eq!(AuthFlavor::from_u32(0), AuthFlavor::None);
@@ -464,7 +464,7 @@ mod tests {
     // --- AuthSys encoding details ---
 
     /// RFC 1057 sec 9.2: the stamp is the first four bytes of the
-    /// auth_unix body ("unsigned int stamp").
+    /// `auth_unix` body ("unsigned int stamp").
     #[test]
     fn auth_sys_stamp_is_first_four_bytes_of_body() {
         use onc_xdr::{Pack as _, Unpack as _};
@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(stamp, 0xDEAD_BEEF);
     }
 
-    /// The machinename field from AuthSys must appear in the encoded body.
+    /// The machinename field from `AuthSys` must appear in the encoded body.
     #[test]
     fn auth_sys_machinename_appears_in_encoded_body() {
         use onc_xdr::Pack as _;
@@ -500,7 +500,7 @@ mod tests {
         assert_eq!(MAX_AUX_GIDS, 16);
     }
 
-    /// Verify that with_groups deduplicates the primary GID rather than
+    /// Verify that `with_groups` deduplicates the primary GID rather than
     /// double-counting it (which would waste a slot in the 16-entry limit).
     #[test]
     fn with_groups_deduplicates_primary_gid() {
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(cred.gids, vec![42, 100, 200]);
     }
 
-    /// Verify the encoded auth_unix body round-trips through unpack.
+    /// Verify the encoded `auth_unix` body round-trips through unpack.
     #[test]
     fn auth_sys_to_opaque_auth_body_round_trips() {
         use crate::rpc::auth_unix;

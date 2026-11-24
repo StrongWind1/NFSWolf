@@ -16,6 +16,42 @@ max-fn-params-bools = 10
 avoid-breaking-exported-api = false
 check-private-items = true
 
+# --- doc_markdown -------------------------------------------------------------
+# Proper nouns that look like code to doc_markdown: protocol versions, product
+# and project names, and the RPC authentication flavor names, which RFC 5531
+# and this codebase use as the names of mechanisms ("an AUTH_SYS credential").
+# Everything else that looks like code -- procedure and operation names, status
+# codes, export options, struct fields, Rust types -- goes in backticks.
+# ".." keeps clippy's default list (GitHub, IPv4, macOS, ...).
+doc-valid-idents = [
+  "..",
+  "NFSv2",
+  "NFSv3",
+  "NFSv4",
+  "WebNFS",
+  "NFSWolf",
+  "NetApp",
+  "FSx",
+  "OpenZFS",
+  "SELinux",
+  "SuSE",
+  "VxWorks",
+  "SQLite",
+  "CommonMark",
+  "DoS",
+  "DDoS",
+  "AUTH_NONE",
+  "AUTH_NULL",
+  "AUTH_UNIX",
+  "AUTH_SYS",
+  "AUTH_SHORT",
+  "AUTH_DH",
+  "AUTH_DES",
+  "AUTH_TLS",
+  "AUTH_SPNEGO",
+  "RPCSEC_GSS",
+]
+
 # --- Test-only relaxations ----------------------------------------------------
 allow-unwrap-in-consts = true
 allow-expect-in-tests = true

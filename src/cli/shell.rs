@@ -36,7 +36,7 @@ use crate::util::stealth::StealthConfig;
 ///
 /// Target formats (same shape across every subcommand):
 ///   host              mount root /, no export needed  (rare)
-///   host:/export      mount the named export
+///   <host:/export>      mount the named export
 ///   host --export /p  same, but supplied as a flag
 ///   host --handle HEX bypass MOUNT, use a raw root file handle
 ///
@@ -51,7 +51,7 @@ pub(crate) struct ShellArgs {
     #[arg(help_heading = H_TARGET)]
     pub target: String,
 
-    /// Export path (alternative to host:/export in the positional target)
+    /// Export path (alternative to <host:/export> in the positional target)
     #[arg(short = 'e', long, value_name = "PATH", help_heading = H_TARGET)]
     pub export: Option<String>,
 
@@ -259,7 +259,7 @@ const VERSION_PROBE_TIMEOUT_MS: u64 = 2000;
 /// sufficient: some portmappers register all NFS versions against a single
 /// daemon that only speaks a subset (e.g. v2-only knfsd registered as v2
 /// *and* v3), so every candidate is confirmed with an RPC NULL at the claimed
-/// version. A PROG_MISMATCH reply means the daemon does not speak it. v4 is a
+/// version. A `PROG_MISMATCH` reply means the daemon does not speak it. v4 is a
 /// direct COMPOUND on the NFS port. Each probe is bounded by `--timeout`.
 ///
 /// Shared by `shell` and `mount`.
@@ -313,7 +313,7 @@ pub(crate) async fn detect_nfs_version(host: std::net::IpAddr, globals: &GlobalO
 }
 
 /// Send an RPC NULL (procedure 0) to the NFS program at `host:port` with the
-/// given `version`. Returns `true` if the server accepts (no PROG_MISMATCH),
+/// given `version`. Returns `true` if the server accepts (no `PROG_MISMATCH`),
 /// `false` if the reply indicates a version mismatch or the connection fails.
 pub(crate) async fn verify_nfs_version_tcp(host: std::net::IpAddr, port: u16, version: u32, timeout_dur: Duration, proxy: Option<&str>) -> bool {
     use onc_rpc_client::RpcClient;
@@ -494,7 +494,7 @@ async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
 // NFSv2 connect
 // =============================================================================
 
-/// Connect via NFSv2: MOUNT v1 for the 32-byte handle, then Nfs2Client.
+/// Connect via NFSv2: MOUNT v1 for the 32-byte handle, then `Nfs2Client`.
 ///
 /// The v2 data client uses `PooledTransport`, so `--proxy`, `--delay`/`--jitter`,
 /// and mid-session credential swaps all work the same as the v3 path.

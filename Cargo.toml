@@ -361,8 +361,6 @@ use_self = "warn"
 # Transitive dependency version conflicts are not actionable.
 multiple_crate_versions = "allow"
 # --- Pedantic group: overrides to allow --------------------------------------
-# Protocol identifiers (AUTH_SYS, NFSv2, CRC32) trigger false positives.
-doc_markdown = "allow"
 # Too noisy for internal tools -- every pub fn returning Result would need # Errors.
 missing_errors_doc = "allow"
 # Too noisy for internal tools -- every panicking pub fn would need # Panics.

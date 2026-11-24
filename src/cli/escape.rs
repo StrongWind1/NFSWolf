@@ -43,7 +43,7 @@ use crate::proto::pool::{ConnectionPool, PoolKey};
 use crate::proto::transport::PooledTransport;
 use crate::util::stealth::StealthConfig;
 
-/// Escape an export to the filesystem root via subtree_check bypass.
+/// Escape an export to the filesystem root via `subtree_check` bypass.
 ///
 /// Uses a seven-phase pipeline: gather seeds from every protocol version and
 /// source, construct all plausible filesystem-top handles, probe them against
@@ -68,7 +68,7 @@ pub(crate) struct EscapeArgs {
     #[arg(help_heading = H_TARGET, value_name = "TARGET")]
     pub target: String,
 
-    /// Export path (alternative to host:/export in the positional target)
+    /// Export path (alternative to <host:/export> in the positional target)
     #[arg(short = 'e', long, value_name = "PATH", help_heading = H_TARGET)]
     pub export: Option<String>,
 
@@ -83,7 +83,7 @@ pub(crate) struct EscapeArgs {
     pub max_root_scan: u32,
 
     /// Reduced pipeline: one export, one version, no brute-force, no
-    /// children, no Phase 1a/1c. Requires host:/export.
+    /// children, no Phase 1a/1c. Requires <host:/export>.
     #[arg(long, help_heading = H_BEHAVIOR)]
     pub fast: bool,
 
@@ -98,8 +98,8 @@ pub(crate) struct EscapeArgs {
     /// Show all handles including duplicates across exports. By default,
     /// results are collapsed to one handle per filesystem (dedup by UUID +
     /// inode). Use --all-handles when you need every distinct export path
-    /// because they may carry different permissions (ro vs rw, root_squash
-    /// vs no_root_squash).
+    /// because they may carry different permissions (ro vs rw, `root_squash`
+    /// vs `no_root_squash`).
     #[arg(long, help_heading = H_OUTPUT)]
     pub all_handles: bool,
 }
@@ -1163,13 +1163,13 @@ enum SquashProbe {
 ///
 /// Strategy:
 ///   1. Try reading etc/shadow as uid=0/gid=0 with no other groups. If readable,
-///      the export has no_root_squash (root is not mapped to nobody). The probe
-///      must not claim the shadow group: root_squash remaps only uid 0 and gid 0
+///      the export has `no_root_squash` (root is not mapped to nobody). The probe
+///      must not claim the shadow group: `root_squash` remaps only uid 0 and gid 0
 ///      and keeps every other group (`nfsd_setuser()`), so a squashed root that
 ///      claims gid 42 still reads a 0640 root:shadow file.
 ///   2. If ACCES, retry as uid=1000/gid=42. If readable, the export has
-///      root_squash (root is squashed but regular users are not).
-///   3. If both ACCES, the export has all_squash (every identity is mapped to
+///      `root_squash` (root is squashed but regular users are not).
+///   3. If both ACCES, the export has `all_squash` (every identity is mapped to
 ///      nobody), or the shadow file is not group-readable (mode 0000 on RHEL),
 ///      which this probe cannot tell apart.
 ///   4. Check write access via NFSv3 ACCESS procedure (MODIFY|EXTEND bits).
@@ -1508,7 +1508,7 @@ async fn read_shadow_json(annotated: &[AnnotatedTreeTop], addr: SocketAddr, expo
 /// After a successful escape, automatically try to read /etc/shadow.
 ///
 /// On Debian/Ubuntu, /etc/shadow is mode 0640 owned by root:shadow (GID 42).
-/// On SUSE, shadow GID is 15. Reading succeeds even without no_root_squash
+/// On SUSE, shadow GID is 15. Reading succeeds even without `no_root_squash`
 /// because we can claim GID 42/15 via AUTH_SYS.
 async fn try_read_shadow_post_escape(client: &Nfs3Client, root_fh: &FileHandle) {
     // Shadow GIDs: 42 = Debian/Ubuntu, 15 = SUSE/openSUSE
@@ -1578,7 +1578,7 @@ async fn acquire_v4_lookup_handle(host: &str, export: &str, globals: &GlobalOpts
 }
 
 /// Walk the NFSv4 pseudo-FS, enter every discovered export, LOOKUP a child
-/// to get a real filesystem handle (fileid_type > 0), and return all of them.
+/// to get a real filesystem handle (`fileid_type` > 0), and return all of them.
 async fn gather_v4_export_seeds(host: &str, globals: &GlobalOpts) -> Vec<(String, FileHandle)> {
     use crate::proto::nfs4::Nfs4Client as PooledNfs4Client;
 

@@ -16,7 +16,7 @@ use crate::proto::nfs3::types::FileHandle;
 /// Probe interface for testing escape candidate handles.
 ///
 /// Abstraction over the NFS version and transport so the escape algorithm
-/// is version-neutral. Implemented by `Nfs3EscapeProbe` (wrapping Nfs3Client)
+/// is version-neutral. Implemented by `Nfs3EscapeProbe` (wrapping `Nfs3Client`)
 /// and the analyzer's NFSv4 probe.
 pub(crate) trait EscapeProbe: Send + Sync {
     /// GETATTR on a raw handle. Returns `Ok((is_directory, fileid))` or `Err`.
@@ -266,7 +266,7 @@ impl EscapeProbe for Nfs3EscapeProbe<'_> {
 mod tests {
     use super::*;
 
-    /// Mock probe: inode 2 with fileid_type=1 is a directory root,
+    /// Mock probe: inode 2 with `fileid_type=1` is a directory root,
     /// everything else returns STALE.
     struct MockProbe {
         accept_inode: u32,
@@ -354,7 +354,7 @@ pub(crate) struct DiscoveredExport {
 }
 
 /// A file handle seed from Phase 1, tagged with its provenance and whether
-/// it sits at an export-boundary level (is_root=true) or is a child entry.
+/// it sits at an export-boundary level (`is_root=true`) or is a child entry.
 #[derive(Debug, Clone)]
 pub(crate) struct EscapeSeed {
     pub handle: FileHandle,
@@ -401,7 +401,7 @@ pub(crate) struct VerifiedTreeTop {
     pub rootfs_score: u32,
     /// Directory names found during rootfs detection.
     pub rootfs_dirs: Vec<String>,
-    /// True when rootfs_score >= ROOTFS_THRESHOLD -- this handle reaches the server's root filesystem.
+    /// True when `rootfs_score` >= `ROOTFS_THRESHOLD` -- this handle reaches the server's root filesystem.
     pub os_escape: bool,
     /// Export-level access classification (probed in Phase 4b).
     pub access_rank: AccessRank,
@@ -416,17 +416,17 @@ pub(crate) struct VerifiedTreeTop {
 pub(crate) enum AccessRank {
     /// Not yet probed (sorts lowest).
     Unknown = 0,
-    /// all_squash: every identity is mapped to nobody.
+    /// `all_squash`: every identity is mapped to nobody.
     AllSquash = 1,
-    /// root_squash + ro.
+    /// `root_squash` + ro.
     RootSquashRo = 2,
-    /// all_squash + rw (can write as nobody).
+    /// `all_squash` + rw (can write as nobody).
     AllSquashRw = 3,
-    /// root_squash + rw.
+    /// `root_squash` + rw.
     RootSquashRw = 4,
-    /// no_root_squash + ro.
+    /// `no_root_squash` + ro.
     NoSquashRo = 5,
-    /// no_root_squash + rw.
+    /// `no_root_squash` + rw.
     NoSquashRw = 6,
 }
 
@@ -487,7 +487,7 @@ pub(crate) const TIER2_NAMES: &[&str] = &["boot", "mnt", "media", "srv", "bin", 
 ///
 /// Tier-1 names (proc, sys, dev, run) get +15 each -- these are kernel
 /// mount points that only exist at the real `/`. Tier-2 names get +5 each.
-/// A score >= ROOTFS_THRESHOLD (30) indicates the directory is likely `/`.
+/// A score >= `ROOTFS_THRESHOLD` (30) indicates the directory is likely `/`.
 pub(crate) fn rootfs_score(dir_names: &[&str]) -> u32 {
     let mut score: u32 = 0;
     for name in dir_names {
@@ -502,7 +502,7 @@ pub(crate) fn rootfs_score(dir_names: &[&str]) -> u32 {
 
 /// Score a verified tree-top for ranking. Higher = more useful to the operator.
 ///
-/// Components: fsid_type quality, fileid_type quality, version bonus, rootfs bonus.
+/// Components: `fsid_type` quality, `fileid_type` quality, version bonus, rootfs bonus.
 /// The rootfs bonus (200) ensures OS-ESCAPE handles always sort above others.
 pub(crate) fn score_tree_top(tt: &VerifiedTreeTop) -> u32 {
     let handle_bytes = tt.candidate.handle.as_bytes();
@@ -637,8 +637,8 @@ pub(crate) fn score_and_annotate(tree_tops: Vec<VerifiedTreeTop>) -> Vec<Annotat
 ///
 /// Handles from different exports can reach the same filesystem root via
 /// different fsid bytes -- these are NOT deduped because they may carry
-/// different export-level permissions (ro vs rw, root_squash vs
-/// no_root_squash, all_squash). The operator needs distinct handles for
+/// different export-level permissions (ro vs rw, `root_squash` vs
+/// `no_root_squash`, `all_squash`). The operator needs distinct handles for
 /// distinct access levels. Phase 4b's readability filter removes handles
 /// that can't actually be read with any credential.
 pub(crate) fn dedup_and_filter(tree_tops: Vec<VerifiedTreeTop>, known_boundaries: &HashSet<Vec<u8>>) -> Vec<VerifiedTreeTop> {
@@ -668,8 +668,8 @@ pub(crate) fn dedup_and_filter(tree_tops: Vec<VerifiedTreeTop>, known_boundaries
 /// Collapse results to one handle per filesystem (default behavior).
 ///
 /// Groups by (filesystem UUID, inode number). For each group, keeps the
-/// handle with the best `access_rank` (no_squash+rw > root_squash+rw >
-/// all_squash, etc.). Ties broken by score, then version count.
+/// handle with the best `access_rank` (`no_squash+rw` > `root_squash+rw` >
+/// `all_squash`, etc.). Ties broken by score, then version count.
 pub(crate) fn dedup_by_filesystem(tree_tops: Vec<AnnotatedTreeTop>) -> Vec<AnnotatedTreeTop> {
     let mut seen: std::collections::HashMap<(Vec<u8>, u32), usize> = std::collections::HashMap::new();
     let mut deduped: Vec<AnnotatedTreeTop> = Vec::new();
@@ -707,7 +707,7 @@ fn version_count(att: &AnnotatedTreeTop) -> u8 {
 /// Extract a filesystem identity from a handle for the default per-filesystem
 /// dedup (`dedup_by_filesystem`; `--all-handles` skips it).
 ///
-/// For UUID-based handles (fsid_type 6 or 7), returns the 16-byte UUID.
+/// For UUID-based handles (`fsid_type` 6 or 7), returns the 16-byte UUID.
 /// For the other fsid types (0-5), returns the raw fsid bytes.
 /// Falls back to the full handle bytes for unknown formats.
 fn extract_fs_identity(handle: &FileHandle) -> Vec<u8> {
@@ -735,9 +735,9 @@ fn extract_fs_identity(handle: &FileHandle) -> Vec<u8> {
 /// Extract the generation value embedded in a seed handle's fileid section.
 ///
 /// Supports four fileid layouts:
-///   - fileid_type 1 (INO32_GEN) / 2 (INO32_GEN_PARENT): 4-byte inode + 4-byte gen
-///   - fileid_type 0x81 (INO64_GEN, XFS 64-bit): 8-byte inode + 4-byte gen
-///   - fileid_type 0x4d (BTRFS_WITHOUT_PARENT): objectid(8) + root_objectid(8) + gen(4)
+///   - `fileid_type` 1 (`INO32_GEN`) / 2 (`INO32_GEN_PARENT)`: 4-byte inode + 4-byte gen
+///   - `fileid_type` 0x81 (`INO64_GEN`, XFS 64-bit): 8-byte inode + 4-byte gen
+///   - `fileid_type` 0x4d (`BTRFS_WITHOUT_PARENT)`: objectid(8) + `root_objectid(8)` + gen(4)
 ///
 /// Returns `None` for other fileid types or handles too short to contain a gen.
 pub(crate) fn extract_seed_gen(handle: &FileHandle) -> Option<u32> {
@@ -885,7 +885,7 @@ pub(crate) fn construct_candidates(seeds: &[EscapeSeed], config: &PipelineConfig
     (all, count_before_dedup)
 }
 
-/// Convert an `EscapeResult` from the file_handle constructors into an `EscapeCandidate`.
+/// Convert an `EscapeResult` from the `file_handle` constructors into an `EscapeCandidate`.
 fn escape_result_to_candidate(er: &EscapeResult, seed_source: &str) -> EscapeCandidate {
     EscapeCandidate { handle: er.root_handle.clone(), seed_source: seed_source.to_owned(), fs_type: er.fs_type, label: er.label.clone(), inode_number: er.inode_number }
 }
@@ -935,7 +935,7 @@ mod pipeline_tests {
 
     // --- score_tree_top tests ---
 
-    /// Helper: build a VerifiedTreeTop with the given handle bytes and flags.
+    /// Helper: build a `VerifiedTreeTop` with the given handle bytes and flags.
     fn make_tree_top(handle_bytes: &[u8], v3: bool, v2: bool, v4: bool, os_escape: bool) -> VerifiedTreeTop {
         VerifiedTreeTop {
             candidate: EscapeCandidate { handle: FileHandle::from_bytes(handle_bytes), seed_source: "test".to_owned(), fs_type: FsType::Ext4, label: "test".to_owned(), inode_number: 2 },

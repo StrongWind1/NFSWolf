@@ -38,12 +38,12 @@ impl<T: RpcTransport> Nfs2Client<T> {
         self.transport
     }
 
-    /// NFSPROC_NULL (proc 0)  --  no-op connectivity check.
+    /// `NFSPROC_NULL` (proc 0)  --  no-op connectivity check.
     pub async fn null(&self) -> Result<(), Nfs2Error<T::Error>> {
         self.raw_call::<Void, Void>(proc::NFSPROC_NULL, &Void).await.map(|_| ())
     }
 
-    /// NFSPROC_GETATTR (proc 1)  --  get file attributes.
+    /// `NFSPROC_GETATTR` (proc 1)  --  get file attributes.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
     pub async fn getattr(&self, fh: &Nfs2FileHandle) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
         let res: AttrStatRes = self.raw_call(proc::NFSPROC_GETATTR, fh).await?;
@@ -51,7 +51,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok(res.attrs)
     }
 
-    /// NFSPROC_SETATTR (proc 2)  --  set file attributes.
+    /// `NFSPROC_SETATTR` (proc 2)  --  set file attributes.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
     pub async fn setattr(&self, fh: &Nfs2FileHandle, attrs: &Nfs2SetAttr) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
         // Wire format: fhandle || sattr
@@ -91,7 +91,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
         self.raw_call::<Void, Void>(proc::NFSPROC_WRITECACHE, &Void).await.map(|_| ())
     }
 
-    /// NFSPROC_LOOKUP (proc 4)  --  look up filename in directory.
+    /// `NFSPROC_LOOKUP` (proc 4)  --  look up filename in directory.
     pub async fn lookup(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let args = DirOpArgs { dir: *dir, name: name.to_owned() };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_LOOKUP, &args).await?;
@@ -99,14 +99,14 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok((res.handle, res.attrs))
     }
 
-    /// NFSPROC_READLINK (proc 5)  --  read symbolic link target.
+    /// `NFSPROC_READLINK` (proc 5)  --  read symbolic link target.
     pub async fn readlink(&self, fh: &Nfs2FileHandle) -> Result<String, Nfs2Error<T::Error>> {
         let res: readlinkres = self.raw_call(proc::NFSPROC_READLINK, fh).await?;
         check_status(res.status)?;
         Ok(res.data)
     }
 
-    /// NFSPROC_READ (proc 6)  --  read data from file.
+    /// `NFSPROC_READ` (proc 6)  --  read data from file.
     pub async fn read(&self, fh: &Nfs2FileHandle, offset: u32, count: u32) -> Result<(Nfs2FileAttr, Vec<u8>), Nfs2Error<T::Error>> {
         let args = ReadArgs { file: *fh, offset, count, totalcount: 0 };
         let res: ReadRes = self.raw_call(proc::NFSPROC_READ, &args).await?;
@@ -114,7 +114,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok((res.attrs, res.data))
     }
 
-    /// NFSPROC_WRITE (proc 8)  --  write data to file.
+    /// `NFSPROC_WRITE` (proc 8)  --  write data to file.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
     pub async fn write(&self, fh: &Nfs2FileHandle, offset: u32, data: Vec<u8>) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
         let args = WriteArgs { file: *fh, beginoffset: 0, offset, totalcount: 0, data };
@@ -123,7 +123,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok(res.attrs)
     }
 
-    /// NFSPROC_CREATE (proc 9)  --  create a file.
+    /// `NFSPROC_CREATE` (proc 9)  --  create a file.
     pub async fn create(&self, dir: &Nfs2FileHandle, name: &str, attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let combined = createargs { args: DirOpArgs { dir: *dir, name: name.to_owned() }, attrs: *attrs };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_CREATE, &combined).await?;
@@ -131,35 +131,35 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok((res.handle, res.attrs))
     }
 
-    /// NFSPROC_REMOVE (proc 10)  --  remove a file.
+    /// `NFSPROC_REMOVE` (proc 10)  --  remove a file.
     pub async fn remove(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = DirOpArgs { dir: *dir, name: name.to_owned() };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_REMOVE, &args).await?;
         check_status(status)
     }
 
-    /// NFSPROC_RENAME (proc 11)  --  rename a file.
+    /// `NFSPROC_RENAME` (proc 11)  --  rename a file.
     pub async fn rename(&self, from_dir: &Nfs2FileHandle, from: &str, to_dir: &Nfs2FileHandle, to: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = renameargs { from: DirOpArgs { dir: *from_dir, name: from.to_owned() }, to: DirOpArgs { dir: *to_dir, name: to.to_owned() } };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_RENAME, &args).await?;
         check_status(status)
     }
 
-    /// NFSPROC_LINK (proc 12)  --  create a hard link.
+    /// `NFSPROC_LINK` (proc 12)  --  create a hard link.
     pub async fn link(&self, fh: &Nfs2FileHandle, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = linkargs { fh: *fh, to: DirOpArgs { dir: *dir, name: name.to_owned() } };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_LINK, &args).await?;
         check_status(status)
     }
 
-    /// NFSPROC_SYMLINK (proc 13)  --  create a symbolic link.
+    /// `NFSPROC_SYMLINK` (proc 13)  --  create a symbolic link.
     pub async fn symlink(&self, dir: &Nfs2FileHandle, name: &str, target: &str, attrs: &Nfs2SetAttr) -> Result<(), Nfs2Error<T::Error>> {
         let args = symlinkargs { from: DirOpArgs { dir: *dir, name: name.to_owned() }, target: target.to_owned(), attrs: *attrs };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_SYMLINK, &args).await?;
         check_status(status)
     }
 
-    /// NFSPROC_MKDIR (proc 14)  --  create a directory.
+    /// `NFSPROC_MKDIR` (proc 14)  --  create a directory.
     pub async fn mkdir(&self, dir: &Nfs2FileHandle, name: &str, attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let combined = createargs { args: DirOpArgs { dir: *dir, name: name.to_owned() }, attrs: *attrs };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_MKDIR, &combined).await?;
@@ -167,14 +167,14 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok((res.handle, res.attrs))
     }
 
-    /// NFSPROC_RMDIR (proc 15)  --  remove a directory.
+    /// `NFSPROC_RMDIR` (proc 15)  --  remove a directory.
     pub async fn rmdir(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = DirOpArgs { dir: *dir, name: name.to_owned() };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_RMDIR, &args).await?;
         check_status(status)
     }
 
-    /// NFSPROC_READDIR (proc 16)  --  list directory entries.
+    /// `NFSPROC_READDIR` (proc 16)  --  list directory entries.
     pub async fn readdir(&self, dir: &Nfs2FileHandle, cookie: u32, count: u32) -> Result<Vec<ReaddirEntry>, Nfs2Error<T::Error>> {
         let args = ReaddirArgs { dir: *dir, cookie, count };
         let res: readdirres = self.raw_call(proc::NFSPROC_READDIR, &args).await?;
@@ -182,7 +182,7 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok(res.entries)
     }
 
-    /// NFSPROC_STATFS (proc 17)  --  get filesystem statistics.
+    /// `NFSPROC_STATFS` (proc 17)  --  get filesystem statistics.
     pub async fn statfs(&self, fh: &Nfs2FileHandle) -> Result<StatFsRes, Nfs2Error<T::Error>> {
         let res: StatFsRes = self.raw_call(proc::NFSPROC_STATFS, fh).await?;
         check_status(res.status)?;
@@ -351,7 +351,7 @@ impl<E> Nfs2Error<E> {
         }
     }
 
-    /// Whether the server denied access (NFSERR_ACCES or NFSERR_PERM).
+    /// Whether the server denied access (`NFSERR_ACCES` or `NFSERR_PERM`).
     ///
     /// Expected during identity probing -- these must never trip a circuit
     /// breaker.
@@ -360,7 +360,7 @@ impl<E> Nfs2Error<E> {
         matches!(self, Self::Status(Nfs2Stat::Acces | Nfs2Stat::Perm))
     }
 
-    /// Whether the server returned NFSERR_STALE (70).
+    /// Whether the server returned `NFSERR_STALE` (70).
     ///
     /// NFSv2 has no BADHANDLE counterpart, so there is no oracle split, but
     /// STALE still means the handle format was accepted and only the inode
@@ -370,7 +370,7 @@ impl<E> Nfs2Error<E> {
         matches!(self, Self::Status(Nfs2Stat::Stale))
     }
 
-    /// Whether the server returned NFSERR_NOENT (2).
+    /// Whether the server returned `NFSERR_NOENT` (2).
     #[must_use]
     pub const fn is_not_found(&self) -> bool {
         matches!(self, Self::Status(Nfs2Stat::NoEnt))

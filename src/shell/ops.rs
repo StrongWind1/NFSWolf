@@ -127,7 +127,7 @@ pub(crate) struct ShellFileInfo {
 
 /// Typed NFS error for FUSE errno mapping.
 ///
-/// Embedded in `anyhow::Error` chains by ShellOps implementations so the FUSE
+/// Embedded in `anyhow::Error` chains by `ShellOps` implementations so the FUSE
 /// adapter can downcast to a specific errno instead of defaulting to EIO.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellError {
@@ -420,7 +420,7 @@ pub(crate) use crate::engine::credential::{Identity, ObservedIdentities};
 
 /// Caches the winning identity for each file handle so the escalation
 /// ladder is only walked once per file, and counts the identities seen
-/// owning files so the ladder can try them. Shared across V2Ops, V3Ops, V4Ops.
+/// owning files so the ladder can try them. Shared across `V2Ops`, `V3Ops`, `V4Ops`.
 pub(crate) struct CredCache {
     map: Mutex<std::collections::HashMap<Vec<u8>, Identity>>,
     /// Owners and groups seen in listings and lookups (READDIRPLUS, LOOKUP).
@@ -637,7 +637,7 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
 
     fn make_completer(&self) -> Box<dyn crate::shell::complete::RemoteCompleter>;
 
-    /// V2-only: probe NFSPROC_ROOT (obsolete MOUNT bypass check).
+    /// V2-only: probe `NFSPROC_ROOT` (obsolete MOUNT bypass check).
     /// Returns `Ok(None)` on versions that don't support it.
     fn probe_root(&self) -> impl Future<Output = anyhow::Result<Option<ShellHandle>>> + Send {
         async { Ok(None) }
@@ -658,7 +658,7 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
     /// Advisory permission check (NFSv3 ACCESS / NFSv4 ACCESS).
     ///
     /// Returns the subset of `mask` bits the server grants. NFSv2 has no
-    /// ACCESS procedure, so V2Ops returns `Ok(mask)` (all granted).
+    /// ACCESS procedure, so `V2Ops` returns `Ok(mask)` (all granted).
     #[cfg(feature = "fuse")]
     fn access(&self, _fh: &ShellHandle, mask: u32) -> impl Future<Output = anyhow::Result<u32>> + Send {
         async move { Ok(mask) }
@@ -743,7 +743,7 @@ mod tests {
     }
 
     /// `--aux-gids` must reach the server on the very first attempt: the
-    /// reported failure was uid 0 with group 522 under root_squash, where only
+    /// reported failure was uid 0 with group 522 under `root_squash`, where only
     /// the group grants access.
     #[tokio::test]
     async fn escalation_sends_the_operators_groups() {

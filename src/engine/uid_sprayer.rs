@@ -28,7 +28,7 @@ pub(crate) struct SprayResult {
     pub uid: u32,
     /// GID that was tested.
     pub gid: u32,
-    /// Raw ACCESS bits returned by the server (bitmask of access_bits::*).
+    /// Raw ACCESS bits returned by the server (bitmask of `access_bits::`*).
     /// Callers filter this to find the access types they care about.
     pub access: u32,
     /// Whether a real read as this identity worked -- a one-byte READ of a

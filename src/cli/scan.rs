@@ -68,7 +68,7 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_delimiter = ',', value_name = "PORT,...", help_heading = H_BEHAVIOR)]
     pub probe_port: Vec<u16>,
 
-    /// After discovery, automatically attempt an export escape (subtree_check
+    /// After discovery, automatically attempt an export escape (`subtree_check`
     /// bypass) against every discovered export path. On success, prints a
     /// ready-to-run `nfswolf shell --handle` command for the escaped filesystem
     /// root. Each attempt is the `escape --fast` pipeline, run as the global
@@ -449,7 +449,7 @@ const fn port_proto_str(tcp: bool, udp: bool) -> &'static str {
     }
 }
 
-/// Render the Hint column (PROG_MISMATCH version range).
+/// Render the Hint column (`PROG_MISMATCH` version range).
 ///
 /// Hidden (returns "--") when all versions in the hinted range are already
 /// confirmed by direct probes -- the hint adds no new information in that case.
@@ -844,7 +844,7 @@ fn write_csv(path: &PathBuf, results: &[HostResult], interrupted: bool) -> anyho
     Ok(())
 }
 
-/// Build the HostInfo CSV column.
+/// Build the `HostInfo` CSV column.
 fn build_host_info(r: &HostResult) -> String {
     let mut parts = Vec::new();
 

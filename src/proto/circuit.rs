@@ -69,7 +69,7 @@ impl HostHealth {
         f64::from(u32::try_from(self.failures).unwrap_or(u32::MAX)) / f64::from(u32::try_from(self.events.len()).unwrap_or(u32::MAX))
     }
 
-    /// Success rate = 1 - error_rate.
+    /// Success rate = 1 - `error_rate`.
     fn success_rate(&self) -> f64 {
         1.0 - self.error_rate()
     }

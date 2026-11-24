@@ -1,7 +1,7 @@
 //! Credential escalation ladder shared by every subcommand that performs
 //! NFS operations.
 //!
-//! When the server returns NFS3ERR_ACCES, callers retry through a
+//! When the server returns `NFS3ERR_ACCES`, callers retry through a
 //! consistent sequence of identities: the caller's own UID and GID claiming
 //! more groups first, then the file owner, then the caller with the file's
 //! group, then root, then identities seen owning files on the export, then
@@ -183,10 +183,10 @@ pub(crate) fn identity_ladder(caller: &Identity, owner: Option<(u32, u32)>, mode
 /// `owner` is the file/directory owner from GETATTR, if available.
 ///
 /// Priority:
-///   1. (owner_uid, owner_gid)  -- file owner; works on uid-protected files
-///   2. (caller_uid, owner_gid) -- caller claiming the file group; works for
+///   1. (`owner_uid`, `owner_gid`)  -- file owner; works on uid-protected files
+///   2. (`caller_uid`, `owner_gid`) -- caller claiming the file group; works for
 ///      group-readable files when root is squashed (e.g. chrony gid=989)
-///   3. (0, 0)                  -- root, works when export has no_root_squash
+///   3. (0, 0)                  -- root, works when export has `no_root_squash`
 ///   4. Common service UIDs (nobody, 1000, www-data, mysql, postgres, 1001, 1002)
 ///
 /// Test-only wrapper over [`credential_ladder_with`] with no mode and no
@@ -399,7 +399,7 @@ mod identity_tests {
         assert_eq!(groups, vec![1000, 30, 522, 42]);
     }
 
-    /// The reported case: uid 0 under root_squash with group 522. knfsd keeps
+    /// The reported case: uid 0 under `root_squash` with group 522. knfsd keeps
     /// every non-zero group, so every rung must still claim 522, whatever UID
     /// it tries -- including the file owner's.
     #[test]
@@ -504,7 +504,7 @@ mod knfsd_model_tests {
     }
 
     /// The reported case: uid 1000 gid 1000 reading a root:522 file that only
-    /// its group may read, under root_squash.
+    /// its group may read, under `root_squash`.
     #[test]
     fn group_only_file_owned_by_root_is_read_on_the_first_rung() {
         let caller = Identity::new(1000, 1000, &[]);
@@ -543,7 +543,7 @@ mod knfsd_model_tests {
     }
 
     /// A file no group or other may read, owned by root, stays unreadable
-    /// under root_squash -- the ladder must not claim otherwise.
+    /// under `root_squash` -- the ladder must not claim otherwise.
     #[test]
     fn root_only_file_under_root_squash_is_out_of_reach() {
         let caller = Identity::new(1000, 1000, &[522]);

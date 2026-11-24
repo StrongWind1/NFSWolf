@@ -23,25 +23,25 @@ where
         Self { rpc: RpcClient::new(io) }
     }
 
-    /// PMAPPROC_NULL (proc 0, RFC 1057 appendix A): no-op connectivity check.
+    /// `PMAPPROC_NULL` (proc 0, RFC 1057 appendix A): no-op connectivity check.
     pub async fn null(&mut self) -> Result<(), RpcError> {
         let _ = self.call::<Void, Void>(PMAP_PROG::PMAPPROC_NULL, Void).await?;
         Ok(())
     }
 
-    /// PMAPPROC_SET (proc 1, RFC 1057 appendix A): register a mapping.
+    /// `PMAPPROC_SET` (proc 1, RFC 1057 appendix A): register a mapping.
     pub async fn set(&mut self, prog: u32, vers: u32, protocol: u32, port: u32) -> Result<bool, RpcError> {
         let args = mapping { prog, vers, prot: protocol, port };
         self.call::<mapping, bool>(PMAP_PROG::PMAPPROC_SET, args).await
     }
 
-    /// PMAPPROC_UNSET (proc 2, RFC 1057 appendix A): unregister a mapping.
+    /// `PMAPPROC_UNSET` (proc 2, RFC 1057 appendix A): unregister a mapping.
     pub async fn unset(&mut self, prog: u32, vers: u32, protocol: u32, port: u32) -> Result<bool, RpcError> {
         let args = mapping { prog, vers, prot: protocol, port };
         self.call::<mapping, bool>(PMAP_PROG::PMAPPROC_UNSET, args).await
     }
 
-    /// PMAPPROC_GETPORT (proc 3, RFC 1057 appendix A): look up the port
+    /// `PMAPPROC_GETPORT` (proc 3, RFC 1057 appendix A): look up the port
     /// registered for `prog` with `vers` over transport `protocol`.
     pub async fn getport(&mut self, prog: u32, vers: u32, protocol: u32) -> Result<u16, PortmapError> {
         let args = mapping { prog, vers, prot: protocol, port: 0 };
@@ -56,13 +56,13 @@ where
         }
     }
 
-    /// PMAPPROC_DUMP (proc 4, RFC 1057 appendix A): retrieve all registered mappings.
+    /// `PMAPPROC_DUMP` (proc 4, RFC 1057 appendix A): retrieve all registered mappings.
     pub async fn dump(&mut self) -> Result<Vec<mapping>, RpcError> {
         let mappings = self.call::<Void, pmaplist>(PMAP_PROG::PMAPPROC_DUMP, Void).await?;
         Ok(mappings.into_inner())
     }
 
-    /// PMAPPROC_CALLIT (proc 5, RFC 1057 appendix A): indirect call
+    /// `PMAPPROC_CALLIT` (proc 5, RFC 1057 appendix A): indirect call
     /// through the portmapper.
     ///
     /// Forwards `args` to `(prog, vers, procedure)` on the local host over

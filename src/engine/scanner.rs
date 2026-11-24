@@ -1,14 +1,14 @@
 //! Parallel NFS network scanner.
 //!
 //! Discovers NFS services across network ranges using async I/O.
-//! Architecture: JoinSet fan-out gated by a Semaphore. The permit is acquired
+//! Architecture: `JoinSet` fan-out gated by a Semaphore. The permit is acquired
 //! before each task spawns, so live task count (and memory) is bounded by the
-//! concurrency cap rather than the target-list size. StealthConfig is honored
+//! concurrency cap rather than the target-list size. `StealthConfig` is honored
 //! before every outbound probe (critical rule 10), not once per host.
 //!
 //! Per-host probe pipeline (3 phases):
 //!
-//!   Phase 1 -- Port Discovery (parallel via tokio::join!):
+//!   Phase 1 -- Port Discovery (parallel via `tokio::join!)`:
 //!     RPC port (111 or --rpc-port) TCP [+UDP]   (skipped with --skip-rpc)
 //!     NFS port 2049 TCP [+UDP]                   (always)
 //!     Extra --nfs-port entries TCP [+UDP]
@@ -23,7 +23,7 @@
 //!     MOUNT v1/v3 EXPORT + MNT + DUMP           (gated on !--skip-mountd)
 //!     NFSv4 pseudo-FS READDIR                    (always when v4 confirmed)
 //!     RDMA detection                             (rpcbind GETADDR + port 20049)
-//!     Assembly -> HostResult
+//!     Assembly -> `HostResult`
 
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs as _};
@@ -720,7 +720,7 @@ async fn is_port_open(addr: SocketAddr, probe_timeout: Duration, proxy: Option<&
 ///
 /// Sends NULL v2, NULL v3, and COMPOUND(PUTROOTFH) for v4 sequentially over one
 /// TCP connection so only one connect is needed.  Returns `(v2, v3, v4, hint)`.
-/// The hint is the first PROG_MISMATCH version range seen, if any. The caller
+/// The hint is the first `PROG_MISMATCH` version range seen, if any. The caller
 /// waits before the first call; `stealth` paces the second and third.
 async fn probe_nfs_versions_tcp(addr: SocketAddr, probe_timeout: Duration, proxy: Option<&str>, stealth: &StealthConfig) -> (bool, bool, bool, Option<VersionRange>) {
     let connect_result = if let Some(p) = proxy {

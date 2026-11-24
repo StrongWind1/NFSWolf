@@ -1,6 +1,6 @@
-//! Portmapper client  --  wraps onc_rpcbind::PortmapperClient for service enumeration.
+//! Portmapper client  --  wraps `onc_rpcbind::PortmapperClient` for service enumeration.
 //!
-//! Exposes PMAPPROC_DUMP (all registered RPC services) and PMAPPROC_GETPORT
+//! Exposes `PMAPPROC_DUMP` (all registered RPC services) and `PMAPPROC_GETPORT`
 //! (port resolution for NFS/mountd). Also estimates the UDP amplification
 //! factor from the DUMP entry count (F-3.2) and detects NIS (F-5.3).
 
@@ -24,7 +24,7 @@ const PROG_NFS: u32 = 100_003;
 const PROG_YPSERV: u32 = 100_004;
 /// NIS ypbind (program 100007).
 const PROG_YPBIND: u32 = 100_007;
-/// One entry returned by PMAPPROC_DUMP.
+/// One entry returned by `PMAPPROC_DUMP`.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct PortmapEntry {
     /// RPC program number.
@@ -93,7 +93,7 @@ impl PortmapClient {
         }
     }
 
-    /// Resolve the port for `program`/`version` via PMAPPROC_GETPORT (TCP).
+    /// Resolve the port for `program`/`version` via `PMAPPROC_GETPORT` (TCP).
     pub(crate) async fn query_port(&self, addr: SocketAddr, program: u32, version: u32) -> anyhow::Result<u16> {
         let pmap_addr = SocketAddr::new(addr.ip(), self.port);
         let io = self.connect_tcp(pmap_addr).await.with_context(|| format!("connect to portmapper at {pmap_addr}"))?;
@@ -103,7 +103,7 @@ impl PortmapClient {
         Ok(port)
     }
 
-    /// Enumerate all registered RPC services via PMAPPROC_DUMP.
+    /// Enumerate all registered RPC services via `PMAPPROC_DUMP`.
     pub(crate) async fn dump(&self, addr: SocketAddr) -> anyhow::Result<Vec<PortmapEntry>> {
         let pmap_addr = SocketAddr::new(addr.ip(), self.port);
         let io = self.connect_tcp(pmap_addr).await.with_context(|| format!("connect to portmapper at {pmap_addr}"))?;
@@ -150,7 +150,7 @@ impl PortmapClient {
         Ok(PortmapAmplificationResult { request_bytes, response_bytes, factor })
     }
 
-    /// Enumerate all registered RPC services via PMAPPROC_DUMP over UDP.
+    /// Enumerate all registered RPC services via `PMAPPROC_DUMP` over UDP.
     ///
     /// Fallback for environments where TCP/111 is firewalled but UDP/111 is open
     /// (RFC 1057 Appendix A.2: the portmapper answers on port 111 over both UDP
@@ -165,7 +165,7 @@ impl PortmapClient {
         Ok(entries)
     }
 
-    /// Relay a MOUNT v3 MNT request through PMAPPROC_CALLIT (RFC 1057 Appendix A, proc 5).
+    /// Relay a MOUNT v3 MNT request through `PMAPPROC_CALLIT` (RFC 1057 Appendix A, proc 5).
     ///
     /// The portmapper forwards the RPC to mountd on localhost, so mountd sees
     /// the request from 127.0.0.1. On systems where localhost passes the export
@@ -184,7 +184,7 @@ impl PortmapClient {
         decode_mnt3_response(result.res.as_ref()).with_context(|| format!("decode CALLIT MNT v3 response for {export}"))
     }
 
-    /// Relay a MOUNT v1 MNT request through PMAPPROC_CALLIT.
+    /// Relay a MOUNT v1 MNT request through `PMAPPROC_CALLIT`.
     ///
     /// Returns a fixed 32-byte NFSv2 handle (RFC 1094 Appendix A).
     pub(crate) async fn callit_mount_v1(&self, addr: SocketAddr, export: &str) -> anyhow::Result<MountResult> {
@@ -200,7 +200,7 @@ impl PortmapClient {
         decode_mnt1_response(result.res.as_ref()).with_context(|| format!("decode CALLIT MNT v1 response for {export}"))
     }
 
-    /// Resolve the port for `program`/`version` via PMAPPROC_GETPORT over UDP.
+    /// Resolve the port for `program`/`version` via `PMAPPROC_GETPORT` over UDP.
     pub(crate) async fn query_port_udp(&self, addr: SocketAddr, program: u32, version: u32, probe_timeout: Duration) -> anyhow::Result<u16> {
         let pmap_addr = SocketAddr::new(addr.ip(), self.port);
         let query = portmap::mapping { prog: program, vers: version, prot: IPPROTO_TCP, port: 0 };

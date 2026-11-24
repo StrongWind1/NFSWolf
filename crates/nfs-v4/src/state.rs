@@ -16,7 +16,7 @@ pub(crate) const fn next_seqid_after(seqid: u32) -> u32 {
 /// State for an opened file (OPEN result + subsequent mutations).
 #[derive(Debug, Clone)]
 pub struct OpenState {
-    /// Open stateid from the OPEN response (or updated by OPEN_DOWNGRADE/CLOSE).
+    /// Open stateid from the OPEN response (or updated by `OPEN_DOWNGRADE/CLOSE`).
     pub stateid: Stateid4,
     /// File handle obtained from GETFH after OPEN.
     pub fh: Vec<u8>,
@@ -26,7 +26,7 @@ pub struct OpenState {
     pub share_deny: u32,
     /// Delegation granted by the server, if any.
     pub delegation: OpenDelegation4,
-    /// Whether OPEN_CONFIRM has been sent for this open-owner (RFC 7530 S16.18).
+    /// Whether `OPEN_CONFIRM` has been sent for this open-owner (RFC 7530 S16.18).
     pub confirmed: bool,
 }
 
@@ -83,7 +83,7 @@ impl LockState {
 pub struct LockRange {
     /// Starting offset.
     pub offset: u64,
-    /// Length (u64::MAX means entire file, RFC 7530 S16.10.4).
+    /// Length (`u64::MAX` means entire file, RFC 7530 S16.10.4).
     pub length: u64,
     /// Lock type.
     pub locktype: LockType4,

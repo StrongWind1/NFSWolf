@@ -449,7 +449,7 @@ mod tests {
 
     // --- msg_type (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 9: "enum msg_type { CALL = 0, REPLY = 1 };"
+    /// RFC 5531 sec 9: "enum `msg_type` { CALL = 0, REPLY = 1 };"
     #[test]
     fn msg_type_call_is_zero() {
         let (buf, _) = round_trip(&msg_type::CALL);
@@ -494,7 +494,7 @@ mod tests {
 
     // --- accept_stat (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 9 defines the six accept_stat values as 0-5.
+    /// RFC 5531 sec 9 defines the six `accept_stat` values as 0-5.
     #[test]
     fn accept_stat_all_six_variants_round_trip() {
         let variants = [(accept_stat::SUCCESS, 0_u32), (accept_stat::PROG_UNAVAIL, 1), (accept_stat::PROG_MISMATCH, 2), (accept_stat::PROC_UNAVAIL, 3), (accept_stat::GARBAGE_ARGS, 4), (accept_stat::SYSTEM_ERR, 5)];
@@ -529,7 +529,7 @@ mod tests {
 
     // --- auth_stat (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 9 defines auth_stat values 0-7.
+    /// RFC 5531 sec 9 defines `auth_stat` values 0-7.
     #[test]
     fn auth_stat_all_variants_round_trip() {
         let variants = [(auth_stat::AUTH_OK, 0_u32), (auth_stat::AUTH_BADCRED, 1), (auth_stat::AUTH_REJECTEDCRED, 2), (auth_stat::AUTH_BADVERF, 3), (auth_stat::AUTH_REJECTEDVERF, 4), (auth_stat::AUTH_TOOWEAK, 5), (auth_stat::AUTH_INVALIDRESP, 6), (auth_stat::AUTH_FAILED, 7)];
@@ -542,7 +542,7 @@ mod tests {
 
     // --- auth_flavor (RFC 5531 sec 8.2) ---
 
-    /// RFC 5531 sec 8.2: AUTH_NULL=0, AUTH_UNIX/AUTH_SYS=1, AUTH_SHORT=2, AUTH_DES=3.
+    /// RFC 5531 sec 8.2: `AUTH_NULL=0`, `AUTH_UNIX/AUTH_SYS=1`, `AUTH_SHORT=2`, `AUTH_DES=3`.
     #[test]
     fn auth_flavor_all_variants_round_trip() {
         let variants = [(auth_flavor::AUTH_NULL, 0_u32), (auth_flavor::AUTH_UNIX, 1), (auth_flavor::AUTH_SHORT, 2), (auth_flavor::AUTH_DES, 3)];
@@ -643,7 +643,7 @@ mod tests {
 
     // --- accept_stat_data PROG_MISMATCH (RFC 5531 sec 9) ---
 
-    /// RFC 5531 sec 9: when the server denies with PROG_MISMATCH, it
+    /// RFC 5531 sec 9: when the server denies with `PROG_MISMATCH`, it
     /// includes the low and high supported versions.
     #[test]
     fn accept_stat_data_prog_mismatch_carries_version_range() {
@@ -773,9 +773,9 @@ mod tests {
         assert_eq!(repacked, GOLDEN);
     }
 
-    /// Golden vector: RPC REPLY MSG_ACCEPTED SUCCESS (RFC 5531 sec 9).
+    /// Golden vector: RPC REPLY `MSG_ACCEPTED` SUCCESS (RFC 5531 sec 9).
     ///
-    /// xid=0x42, REPLY, MSG_ACCEPTED, AUTH_NULL verf, SUCCESS.
+    /// xid=0x42, REPLY, `MSG_ACCEPTED`, AUTH_NULL verf, SUCCESS.
     #[test]
     fn golden_rpc_reply_accepted_success() {
         #[rustfmt::skip]
@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(repacked, GOLDEN);
     }
 
-    /// Golden vector: auth_unix body (RFC 5531 Appendix A).
+    /// Golden vector: `auth_unix` body (RFC 5531 Appendix A).
     ///
     /// stamp=1, machinename="host", uid=1000, gid=1000, gids=[1000].
     #[test]

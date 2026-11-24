@@ -26,7 +26,7 @@ impl V2Ops {
         self.client.with_credential(id.credential(self.client.machinename()), id.uid, id.gid)
     }
 
-    /// Probe NFSPROC_ROOT (proc 3) -- obsolete MOUNT bypass check.
+    /// Probe `NFSPROC_ROOT` (proc 3) -- obsolete MOUNT bypass check.
     pub(crate) async fn probe_root(&self) -> anyhow::Result<Option<ShellHandle>> {
         match self.client.root().await {
             Ok(Some(fh)) => Ok(Some(from_v2_fh(&fh))),

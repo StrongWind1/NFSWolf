@@ -1,8 +1,8 @@
 //! NFS file-handle brute force using the STALE/BADHANDLE oracle.
 //!
 //! NFSv3's error semantics distinguish two failure modes for an unknown
-//! handle (RFC 1813 S2.6): NFS3ERR_STALE means the format is correct but
-//! the inode/generation pair is wrong, while NFS3ERR_BADHANDLE means the
+//! handle (RFC 1813 S2.6): `NFS3ERR_STALE` means the format is correct but
+//! the inode/generation pair is wrong, while `NFS3ERR_BADHANDLE` means the
 //! format itself is unrecognised. That distinction is an oracle: feed
 //! candidate handles, count STALE responses, and you have positive
 //! confirmation that the handle layout is right -- the search reduces to
@@ -13,8 +13,8 @@
 //! with `--seed-handle HEX`. Candidates rewrite the seed's inode and
 //! generation across the requested range, in ascending order (a BTRFS seed
 //! sweeps subvolume IDs instead; an unrecognised seed tries that after the
-//! inode sweep, then NFSv2), and a hit is accepted on NFS3_OK *or*
-//! NFS3ERR_ACCES (a squashed root is still a valid handle).
+//! inode sweep, then NFSv2), and a hit is accepted on `NFS3_OK` *or*
+//! `NFS3ERR_ACCES` (a squashed root is still a valid handle).
 //!
 //! This is a read-only discovery tool: it never writes to the server. A
 //! handle is not itself read-write or read-only -- writability is a property
@@ -47,7 +47,7 @@ enum NfsVersion {
 /// export, or from an explicit `--seed-handle`, then sweeps the
 /// inode/generation range (subvolume IDs for a BTRFS seed) and reports every
 /// valid handle, the first root directory as the primary result. A hit is
-/// accepted on NFS3_OK or NFS3ERR_ACCES (a squashed root is still a valid
+/// accepted on `NFS3_OK` or `NFS3ERR_ACCES` (a squashed root is still a valid
 /// handle), matching `escape`.
 ///
 /// Read-only: never writes to the server. Each hit carries a non-destructive
@@ -65,7 +65,7 @@ pub(crate) struct BruteHandleArgs {
     #[arg(help_heading = H_TARGET, value_name = "TARGET")]
     pub target: String,
 
-    /// Export path (alternative to host:/export); mounted to derive the seed handle.
+    /// Export path (alternative to <host:/export>); mounted to derive the seed handle.
     #[arg(short = 'e', long, value_name = "PATH", help_heading = H_TARGET)]
     pub export: Option<String>,
 
@@ -91,7 +91,7 @@ pub(crate) struct BruteHandleArgs {
     pub gen_start: u32,
 
     /// End of the generation range, inclusive (default: 0 = only gen 0).
-    /// The full search space is (inode_end - inode_start + 1) * (gen_end - gen_start + 1).
+    /// The full search space is (`inode_end` - `inode_start` + 1) * (`gen_end` - `gen_start` + 1).
     #[arg(long, default_value = "0", value_name = "GEN", help_heading = H_BEHAVIOR)]
     pub gen_end: u32,
 
@@ -249,7 +249,7 @@ async fn probe(client: &Nfs3Client, fh: &FileHandle) -> Probe {
 /// Writability is a property of the export (ro/rw) and the credential, not the
 /// handle. This never writes: it reads the advisory ACCESS bitmask
 /// (RFC 1813 S3.3.4) as uid=0 and, if that grants nothing, as the object's
-/// owner -- so a root_squash'd rw export still shows as writable. Advisory only;
+/// owner -- so a `root_squash`'d rw export still shows as writable. Advisory only;
 /// confirm by actually writing via `shell`/`mount`.
 async fn writability_hint(client: &Nfs3Client, fh: &FileHandle) -> String {
     if access_grants_write(client, fh).await {
@@ -288,7 +288,7 @@ async fn report_hit(client: &Nfs3Client, candidate: &EscapeResult, note: &str, h
     println!();
 }
 
-/// Cross-product sweep: (inode_start..=inode_end) x (gen_start..=gen_end).
+/// Cross-product sweep: (`inode_start..=inode_end`) x (`gen_start..=gen_end`).
 ///
 /// Every valid handle is reported. The first root directory is printed as the
 /// primary result with writability hint and next-steps; all other hits
@@ -429,9 +429,9 @@ async fn sweep_btrfs(client: &Nfs3Client, seed: &FileHandle, max_attempts: u64, 
     found_root
 }
 
-/// NFSv2 inode sweep using the pooled Nfs2Client.
+/// NFSv2 inode sweep using the pooled `Nfs2Client`.
 ///
-/// NFSv2 has no BADHANDLE oracle (all rejections are NFSERR_STALE per
+/// NFSv2 has no BADHANDLE oracle (all rejections are `NFSERR_STALE` per
 /// RFC 1094 S2.3.1), so we can't distinguish format errors from wrong
 /// inode/gen. Handles are fixed 32 bytes, zero-padded.
 async fn sweep_inodes_v2(addr: std::net::SocketAddr, seed: &FileHandle, max_attempts: u64, inode_start: u64, inode_end: u64, gen_start: u32, gen_end: u32, host: &str, globals: &GlobalOpts, quiet: bool) -> bool {

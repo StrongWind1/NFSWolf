@@ -59,9 +59,9 @@ const OP_NVERIFY: u32 = 17;
 const OP_OPEN: u32 = 18;
 /// OPENATTR  --  open named attribute directory (op 19, RFC 7530 S16.17).
 const OP_OPENATTR: u32 = 19;
-/// OPEN_CONFIRM  --  confirm open (op 20, RFC 7530 S16.18).
+/// `OPEN_CONFIRM`  --  confirm open (op 20, RFC 7530 S16.18).
 const OP_OPEN_CONFIRM: u32 = 20;
-/// OPEN_DOWNGRADE  --  reduce open file access (op 21, RFC 7530 S16.19).
+/// `OPEN_DOWNGRADE`  --  reduce open file access (op 21, RFC 7530 S16.19).
 const OP_OPEN_DOWNGRADE: u32 = 21;
 /// PUTFH  --  make an existing FH current (op 22, RFC 7530 S16.20).
 const OP_PUTFH: u32 = 22;
@@ -91,26 +91,26 @@ const OP_SECINFO: u32 = 33;
 const OP_SETATTR: u32 = 34;
 /// SETCLIENTID  --  negotiate client ID (op 35, RFC 7530 S16.33).
 const OP_SETCLIENTID: u32 = 35;
-/// SETCLIENTID_CONFIRM  --  confirm client ID (op 36, RFC 7530 S16.34).
+/// `SETCLIENTID_CONFIRM`  --  confirm client ID (op 36, RFC 7530 S16.34).
 const OP_SETCLIENTID_CONFIRM: u32 = 36;
 /// VERIFY  --  verify same attributes (op 37, RFC 7530 S16.35).
 const OP_VERIFY: u32 = 37;
 /// WRITE  --  write to file (op 38, RFC 7530 S16.36).
 const OP_WRITE: u32 = 38;
-/// RELEASE_LOCKOWNER  --  release lock-owner state (op 39, RFC 7530 S16.37).
+/// `RELEASE_LOCKOWNER`  --  release lock-owner state (op 39, RFC 7530 S16.37).
 const OP_RELEASE_LOCKOWNER: u32 = 39;
 /// ILLEGAL  --  illegal operation (op 10044, RFC 7530 S16.38).
 const OP_ILLEGAL: u32 = 10044;
 
 // --- NFSv4.1 operation codes (RFC 5661 S18) ---
 
-/// EXCHANGE_ID  --  establish client identity (op 42, RFC 5661 S18.35).
+/// `EXCHANGE_ID`  --  establish client identity (op 42, RFC 5661 S18.35).
 const OP_EXCHANGE_ID: u32 = 42;
 /// GETDEVICEINFO  --  retrieve pNFS device info (op 47, RFC 5661 S18.40).
 const OP_GETDEVICEINFO: u32 = 47;
 /// GETDEVICELIST  --  enumerate pNFS devices (op 48, RFC 5661 S18.41).
 const OP_GETDEVICELIST: u32 = 48;
-/// SECINFO_NO_NAME  --  get security info for current FH (op 52, RFC 5661 S18.45).
+/// `SECINFO_NO_NAME`  --  get security info for current FH (op 52, RFC 5661 S18.45).
 const OP_SECINFO_NO_NAME: u32 = 52;
 
 // --- NFSv4 wire-format size constants ---
@@ -209,9 +209,9 @@ impl Unpack for StableHow4 {
 /// delegated access.
 #[derive(Debug, Clone)]
 pub enum OpenDelegation4 {
-    /// No delegation granted (OPEN_DELEGATE_NONE, wire value 0).
+    /// No delegation granted (`OPEN_DELEGATE_NONE`, wire value 0).
     None,
-    /// Read delegation (OPEN_DELEGATE_READ, wire value 1, RFC 7530 S16.16.5).
+    /// Read delegation (`OPEN_DELEGATE_READ`, wire value 1, RFC 7530 S16.16.5).
     Read {
         /// Stateid for this delegation.
         stateid: Stateid4,
@@ -220,7 +220,7 @@ pub enum OpenDelegation4 {
         /// ACE describing permitted access under the delegation.
         ace: NfsAce4,
     },
-    /// Write delegation (OPEN_DELEGATE_WRITE, wire value 2, RFC 7530 S16.16.5).
+    /// Write delegation (`OPEN_DELEGATE_WRITE`, wire value 2, RFC 7530 S16.16.5).
     Write {
         /// Stateid for this delegation.
         stateid: Stateid4,
@@ -238,9 +238,9 @@ pub enum OpenDelegation4 {
 /// Decoded from the `nfs_space_limit4` union in write delegation results.
 #[derive(Debug, Clone, Copy)]
 pub enum SpaceLimit4 {
-    /// Absolute size limit in bytes (NFS_LIMIT_SIZE, wire value 1).
+    /// Absolute size limit in bytes (`NFS_LIMIT_SIZE`, wire value 1).
     Size(u64),
-    /// Block-based limit (NFS_LIMIT_BLOCKS, wire value 2).
+    /// Block-based limit (`NFS_LIMIT_BLOCKS`, wire value 2).
     Blocks {
         /// Number of blocks allowed.
         num_blocks: u64,
@@ -306,7 +306,7 @@ impl Unpack for OpenDelegationType4 {
     }
 }
 
-/// File creation mode for OPEN with OPEN4_CREATE (RFC 7530 S16.16).
+/// File creation mode for OPEN with `OPEN4_CREATE` (RFC 7530 S16.16).
 ///
 /// Controls whether the server creates a new file or fails if one exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -980,24 +980,24 @@ impl Pack for Locker4 {
 /// Claim argument for the OPEN operation (RFC 7530 S16.16).
 ///
 /// Determines how the client identifies the file to open:
-/// - `Null`: open by name in the current directory (claim_type 0).
-/// - `Previous`: reclaim an open after server reboot (claim_type 1).
-/// - `DelegateCur`: open using a current delegation (claim_type 2).
-/// - `DelegatePrev`: open using a previous delegation filename (claim_type 3).
+/// - `Null`: open by name in the current directory (`claim_type` 0).
+/// - `Previous`: reclaim an open after server reboot (`claim_type` 1).
+/// - `DelegateCur`: open using a current delegation (`claim_type` 2).
+/// - `DelegatePrev`: open using a previous delegation filename (`claim_type` 3).
 #[derive(Debug, Clone)]
 pub enum OpenClaim4 {
-    /// Open by name in the current directory (CLAIM_NULL, wire value 0).
+    /// Open by name in the current directory (`CLAIM_NULL`, wire value 0).
     Null(String),
-    /// Reclaim after reboot with the given delegation type (CLAIM_PREVIOUS, wire value 1).
+    /// Reclaim after reboot with the given delegation type (`CLAIM_PREVIOUS`, wire value 1).
     Previous(OpenDelegationType4),
-    /// Open using a current delegation stateid (CLAIM_DELEGATE_CUR, wire value 2).
+    /// Open using a current delegation stateid (`CLAIM_DELEGATE_CUR`, wire value 2).
     DelegateCur {
         /// Delegation stateid being used.
         delegate_stateid: Stateid4,
         /// Filename to open.
         file: String,
     },
-    /// Open using a previous delegation filename (CLAIM_DELEGATE_PREV, wire value 3).
+    /// Open using a previous delegation filename (`CLAIM_DELEGATE_PREV`, wire value 3).
     DelegatePrev(String),
 }
 
@@ -1044,9 +1044,9 @@ impl Pack for OpenClaim4 {
 /// - `Create`: create the file with the given mode and attributes.
 #[derive(Debug, Clone)]
 pub enum OpenFlag4 {
-    /// Open existing file, do not create (opentype4 = OPEN4_NOCREATE = 0).
+    /// Open existing file, do not create (opentype4 = `OPEN4_NOCREATE` = 0).
     NoCreate,
-    /// Create the file if absent (opentype4 = OPEN4_CREATE = 1).
+    /// Create the file if absent (opentype4 = `OPEN4_CREATE` = 1).
     Create {
         /// Creation mode controlling exclusivity (RFC 7530 S16.16).
         mode: CreateMode4,
@@ -1125,7 +1125,7 @@ impl Unpack for Fattr4 {
 /// RECOMMENDED ones), word 1 covers 32-63, word 2 covers 64-95.
 #[derive(Debug, Clone)]
 pub struct AttrRequest {
-    /// Attribute bitmap words (XDR array of uint32_t).
+    /// Attribute bitmap words (XDR array of `uint32_t`).
     pub words: Vec<u32>,
 }
 
@@ -1149,7 +1149,7 @@ impl AttrRequest {
         Self { words: vec![1 << 8, 0] }
     }
 
-    /// Request the SEC_LABEL attribute (attribute 80, RFC 7862 S12.2.4).
+    /// Request the `SEC_LABEL` attribute (attribute 80, RFC 7862 S12.2.4).
     ///
     /// Produces a bitmap with only bit 80 set (word 2, bit 16). The response
     /// contains a `SecLabel4` value when the server supports labeled NFS.
@@ -1165,7 +1165,7 @@ impl AttrRequest {
         Self { words: vec![1 << 12, 0] }
     }
 
-    /// Request just fs_locations (bit 24 in word 0, RFC 7530 S5.8.2.10).
+    /// Request just `fs_locations` (bit 24 in word 0, RFC 7530 S5.8.2.10).
     #[must_use]
     pub fn fs_locations_only() -> Self {
         Self { words: vec![1 << 24, 0] }
@@ -1181,8 +1181,8 @@ impl AttrRequest {
     /// Request the standard set of file attributes for shell display.
     ///
     /// Includes type, change, size, fsid, fileid (word 0) and mode,
-    /// numlinks, owner, owner_group, time_access, time_metadata,
-    /// time_modify (word 1).  This matches what `ls -la` needs.
+    /// numlinks, owner, `owner_group`, `time_access`, `time_metadata`,
+    /// `time_modify` (word 1).  This matches what `ls -la` needs.
     #[must_use]
     pub fn shell_attrs() -> Self {
         // Word 0: type(1) | change(3) | size(4) | fsid(8) | fileid(20)
@@ -1197,7 +1197,7 @@ impl AttrRequest {
 
     /// Request shell attrs plus filehandle for READDIR (avoids per-entry LOOKUP).
     ///
-    /// Adds FATTR4_FILEHANDLE (word 0 bit 19) so READDIR entries carry their
+    /// Adds `FATTR4_FILEHANDLE` (word 0 bit 19) so READDIR entries carry their
     /// file handles inline, eliminating the need for a separate LOOKUP per entry.
     #[must_use]
     #[expect(clippy::indexing_slicing, reason = "shell_attrs() always returns exactly 2 words")]
@@ -1245,8 +1245,8 @@ impl Unpack for AttrRequest {
 ///
 /// All 37 NFSv4.0 operations (ops 3-39) plus ILLEGAL (op 10044) are
 /// representable, each with typed arguments. The NFSv4.1 operations used
-/// for fingerprinting (EXCHANGE_ID, GETDEVICEINFO, GETDEVICELIST,
-/// SECINFO_NO_NAME) carry pre-encoded XDR payloads instead.
+/// for fingerprinting (`EXCHANGE_ID`, GETDEVICEINFO, GETDEVICELIST,
+/// `SECINFO_NO_NAME`) carry pre-encoded XDR payloads instead.
 ///
 /// Wire format is: 4-byte op code + op-specific data.
 #[derive(Debug, Clone)]
@@ -1255,7 +1255,7 @@ pub enum ArgOp {
     // --- Fully typed operations (hot path) ---
     /// Check access rights (op 3, RFC 7530 S16.1).
     Access {
-        /// Bitmask of requested access checks (ACCESS4_READ, etc.).
+        /// Bitmask of requested access checks (`ACCESS4_READ`, etc.).
         access: u32,
     },
     /// Return attributes for the current FH (op 9, RFC 7530 S16.7).
@@ -1393,7 +1393,7 @@ pub enum ArgOp {
         stateid: [u8; 16],
         /// Byte offset to start writing at.
         offset: u64,
-        /// Stability level: 0 = UNSTABLE4, 1 = DATA_SYNC4, 2 = FILE_SYNC4.
+        /// Stability level: 0 = UNSTABLE4, 1 = `DATA_SYNC4`, 2 = `FILE_SYNC4`.
         stable: u32,
         /// File data to write.
         data: Vec<u8>,
@@ -1507,20 +1507,20 @@ pub enum ArgOp {
     ExchangeId(Vec<u8>),
     /// Retrieve pNFS device info (op 47, RFC 5661 S18.40).
     ///
-    /// Payload: pre-encoded `GETDEVICEINFO4args` body (deviceid + layout_type + maxcount).
+    /// Payload: pre-encoded `GETDEVICEINFO4args` body (deviceid + `layout_type` + maxcount).
     /// Returns data-server addresses, including RDMA endpoints when the file layout
     /// uses the NFSv4.1/files layout type.
     Getdeviceinfo(Vec<u8>),
     /// Enumerate pNFS device IDs (op 48, RFC 5661 S18.41).
     ///
-    /// Payload: pre-encoded `GETDEVICELIST4args` body (layout_type + maxdevices + cookie).
+    /// Payload: pre-encoded `GETDEVICELIST4args` body (`layout_type` + maxdevices + cookie).
     /// Lists all device IDs known to the server for a given layout type.
     Getdevicelist(Vec<u8>),
     /// Get security info for the current FH's export (op 52, RFC 5661 S18.45).
     ///
-    /// Unlike SECINFO (which takes a child name), SECINFO_NO_NAME queries the
+    /// Unlike SECINFO (which takes a child name), `SECINFO_NO_NAME` queries the
     /// security policies on the current file handle itself. The argument is a
-    /// single u32 style: 0 = SECINFO_STYLE4_CURRENT_FH, 1 = SECINFO_STYLE4_PARENT.
+    /// single u32 style: 0 = `SECINFO_STYLE4_CURRENT_FH`, 1 = `SECINFO_STYLE4_PARENT`.
     SecinfoNoName {
         /// 0 = current FH, 1 = parent directory.
         style: u32,
@@ -1528,7 +1528,7 @@ pub enum ArgOp {
 
     /// Illegal operation sentinel (op 10044, RFC 7530 S16.38).
     ///
-    /// Servers return NFS4ERR_OP_ILLEGAL for this. No arguments.
+    /// Servers return `NFS4ERR_OP_ILLEGAL` for this. No arguments.
     Illegal,
 }
 
@@ -1921,7 +1921,7 @@ impl CompoundBuilder {
     ///
     /// Constructs a typed `ArgOp::Setclientid`:
     /// - `nfs_client_id4`: 8-byte verifier (deterministic) + client name as opaque id
-    /// - `cb_client4`: callback program 0x40000000 + clientaddr4(netid="tcp", addr=callback_addr)
+    /// - `cb_client4`: callback program 0x40000000 + clientaddr4(netid="tcp", `addr=callback_addr`)
     /// - `callback_ident`: 1
     ///
     /// `callback_addr` is the attacker-controlled universal address the server
@@ -1941,9 +1941,9 @@ impl CompoundBuilder {
         })
     }
 
-    /// SECINFO_NO_NAME -- query auth flavors for the current FH (op 52, RFC 5661 S18.45).
+    /// `SECINFO_NO_NAME` -- query auth flavors for the current FH (op 52, RFC 5661 S18.45).
     ///
-    /// `style`: 0 = SECINFO_STYLE4_CURRENT_FH, 1 = SECINFO_STYLE4_PARENT.
+    /// `style`: 0 = `SECINFO_STYLE4_CURRENT_FH`, 1 = `SECINFO_STYLE4_PARENT`.
     /// Unlike SECINFO (which takes a child name), this queries the security
     /// policies on the current file handle itself.
     #[must_use]
@@ -1951,9 +1951,9 @@ impl CompoundBuilder {
         self.op(ArgOp::SecinfoNoName { style })
     }
 
-    /// EXCHANGE_ID -- establish client identity (op 42, RFC 5661 S18.35).
+    /// `EXCHANGE_ID` -- establish client identity (op 42, RFC 5661 S18.35).
     ///
-    /// Constructs the pre-encoded EXCHANGE_ID4args payload. The response reveals
+    /// Constructs the pre-encoded `EXCHANGE_ID4args` payload. The response reveals
     /// the server's implementation id (vendor string, version) and capability flags
     /// (pNFS support, migration, referrals).
     #[must_use]
@@ -1965,7 +1965,7 @@ impl CompoundBuilder {
     /// GETDEVICEINFO -- retrieve pNFS device info (op 47, RFC 5661 S18.40).
     ///
     /// `device_id` is the 16-byte device ID, `layout_type` is the layout type
-    /// (1 = LAYOUT4_NFSV4_1_FILES). Returns data-server addresses including
+    /// (1 = `LAYOUT4_NFSV4_1_FILES`). Returns data-server addresses including
     /// any RDMA endpoints.
     #[must_use]
     pub fn getdeviceinfo(self, device_id: &[u8; 16], layout_type: u32) -> Self {
@@ -1975,7 +1975,7 @@ impl CompoundBuilder {
 
     /// GETDEVICELIST -- enumerate pNFS device IDs (op 48, RFC 5661 S18.41).
     ///
-    /// `layout_type` is the layout type (1 = LAYOUT4_NFSV4_1_FILES).
+    /// `layout_type` is the layout type (1 = `LAYOUT4_NFSV4_1_FILES`).
     /// Returns a list of device IDs that can be passed to GETDEVICEINFO.
     #[must_use]
     pub fn getdevicelist(self, layout_type: u32) -> Self {
@@ -1983,19 +1983,19 @@ impl CompoundBuilder {
         self.op(ArgOp::Getdevicelist(payload))
     }
 
-    /// OPEN with OPEN4_SHARE_ACCESS_READ -- open a file for reading (op 18, RFC 7530 S16.16).
+    /// OPEN with `OPEN4_SHARE_ACCESS_READ` -- open a file for reading (op 18, RFC 7530 S16.16).
     ///
     /// Constructs a typed `ArgOp::Open` for a read-only open:
     /// - `seqid`: 1 (first open in the sequence)
-    /// - `share_access`: OPEN4_SHARE_ACCESS_READ (1)
-    /// - `share_deny`: OPEN4_SHARE_DENY_NONE (0)
+    /// - `share_access`: `OPEN4_SHARE_ACCESS_READ` (1)
+    /// - `share_deny`: `OPEN4_SHARE_DENY_NONE` (0)
     /// - `open_owner4`: clientid=0, owner="nfswolf"
-    /// - `openhow4`: OPEN4_NOCREATE (0)
-    /// - `open_claim4`: CLAIM_NULL (0) + filename
+    /// - `openhow4`: `OPEN4_NOCREATE` (0)
+    /// - `open_claim4`: `CLAIM_NULL` (0) + filename
     ///
-    /// Requires SETCLIENTID + SETCLIENTID_CONFIRM first, or the server rejects
-    /// with NFS4ERR_STALE_CLIENTID. For the "honest write test" use case, the
-    /// write probe can try OPEN with OPEN4_SHARE_ACCESS_WRITE instead.
+    /// Requires SETCLIENTID + `SETCLIENTID_CONFIRM` first, or the server rejects
+    /// with `NFS4ERR_STALE_CLIENTID`. For the "honest write test" use case, the
+    /// write probe can try OPEN with `OPEN4_SHARE_ACCESS_WRITE` instead.
     #[must_use]
     pub fn open_read(self, name: &str) -> Self {
         self.op(ArgOp::Open {
@@ -2096,13 +2096,13 @@ impl CompoundBuilder {
         self.op(ArgOp::Openattr { createdir })
     }
 
-    /// OPEN_CONFIRM -- confirm an OPEN (op 20, RFC 7530 S16.18).
+    /// `OPEN_CONFIRM` -- confirm an OPEN (op 20, RFC 7530 S16.18).
     #[must_use]
     pub fn open_confirm(self, stateid: Stateid4, seqid: u32) -> Self {
         self.op(ArgOp::OpenConfirm { stateid: stateid.to_bytes(), seqid })
     }
 
-    /// OPEN_DOWNGRADE -- reduce open file access/deny modes (op 21, RFC 7530 S16.19).
+    /// `OPEN_DOWNGRADE` -- reduce open file access/deny modes (op 21, RFC 7530 S16.19).
     #[must_use]
     pub fn open_downgrade(self, stateid: Stateid4, seqid: u32, share_access: u32, share_deny: u32) -> Self {
         self.op(ArgOp::OpenDowngrade { stateid: stateid.to_bytes(), seqid, share_access, share_deny })
@@ -2164,7 +2164,7 @@ impl CompoundBuilder {
         self.op(ArgOp::Setattr { stateid, obj_attributes })
     }
 
-    /// SETCLIENTID_CONFIRM -- confirm a client ID (op 36, RFC 7530 S16.34).
+    /// `SETCLIENTID_CONFIRM` -- confirm a client ID (op 36, RFC 7530 S16.34).
     #[must_use]
     pub fn setclientid_confirm(self, clientid: u64, verifier: [u8; 8]) -> Self {
         self.op(ArgOp::SetclientidConfirm { clientid, verifier })
@@ -2182,7 +2182,7 @@ impl CompoundBuilder {
         self.op(ArgOp::Write { stateid: stateid.to_bytes(), offset, stable: stable.as_u32(), data })
     }
 
-    /// RELEASE_LOCKOWNER -- release lock-owner state (op 39, RFC 7530 S16.37).
+    /// `RELEASE_LOCKOWNER` -- release lock-owner state (op 39, RFC 7530 S16.37).
     #[must_use]
     pub fn release_lockowner(self, lock_owner: LockOwner4) -> Self {
         self.op(ArgOp::ReleaseLockowner { lock_owner })
@@ -2195,13 +2195,13 @@ impl CompoundBuilder {
     }
 }
 
-/// Pre-encode EXCHANGE_ID4args body (RFC 5661 S18.35).
+/// Pre-encode `EXCHANGE_ID4args` body (RFC 5661 S18.35).
 ///
 /// Wire layout:
-///   eia_clientowner: co_verifier(8 bytes) + co_ownerid(opaque<NFS4_OPAQUE_LIMIT>)
-///   eia_flags: u32 (0 = no special capabilities requested)
-///   eia_state_protect: state_protect_how4(u32=0 SP4_NONE)
-///   eia_client_impl_id: nfs_impl_id4<1> (optional, 0-element array = absent)
+///   `eia_clientowner`: `co_verifier(8` bytes) + `co_ownerid(opaque`<`NFS4_OPAQUE_LIMIT`>)
+///   `eia_flags`: u32 (0 = no special capabilities requested)
+///   `eia_state_protect`: `state_protect_how4(u32=0` `SP4_NONE`)
+///   `eia_client_impl_id`: `nfs_impl_id4`<1> (optional, 0-element array = absent)
 fn encode_exchange_id(client_name: &str) -> Vec<u8> {
     let mut buf = Vec::with_capacity(64);
 
@@ -2223,13 +2223,13 @@ fn encode_exchange_id(client_name: &str) -> Vec<u8> {
     buf
 }
 
-/// Pre-encode GETDEVICEINFO4args body (RFC 5661 S18.40).
+/// Pre-encode `GETDEVICEINFO4args` body (RFC 5661 S18.40).
 ///
 /// Wire layout:
-///   gdia_device_id: deviceid4 (16 bytes, fixed)
-///   gdia_layout_type: layouttype4 (u32)
-///   gdia_maxcount: u32 (max response size, 0 = server default)
-///   gdia_notify_types: bitmap4 (0-word bitmap = no notifications)
+///   `gdia_device_id`: deviceid4 (16 bytes, fixed)
+///   `gdia_layout_type`: layouttype4 (u32)
+///   `gdia_maxcount`: u32 (max response size, 0 = server default)
+///   `gdia_notify_types`: bitmap4 (0-word bitmap = no notifications)
 fn encode_getdeviceinfo(device_id: &[u8; 16], layout_type: u32) -> Vec<u8> {
     let mut buf = Vec::with_capacity(32);
 
@@ -2248,13 +2248,13 @@ fn encode_getdeviceinfo(device_id: &[u8; 16], layout_type: u32) -> Vec<u8> {
     buf
 }
 
-/// Pre-encode GETDEVICELIST4args body (RFC 5661 S18.41).
+/// Pre-encode `GETDEVICELIST4args` body (RFC 5661 S18.41).
 ///
 /// Wire layout:
-///   gdla_layout_type: layouttype4 (u32)
-///   gdla_maxdevices: u32 (max devices to return)
-///   gdla_cookie: u64 (0 for first call)
-///   gdla_cookieverf: verifier4 (8 bytes, all-zeros for first call)
+///   `gdla_layout_type`: layouttype4 (u32)
+///   `gdla_maxdevices`: u32 (max devices to return)
+///   `gdla_cookie`: u64 (0 for first call)
+///   `gdla_cookieverf`: verifier4 (8 bytes, all-zeros for first call)
 fn encode_getdevicelist(layout_type: u32) -> Vec<u8> {
     let mut buf = Vec::with_capacity(24);
 
@@ -2279,7 +2279,7 @@ fn encode_getdevicelist(layout_type: u32) -> Vec<u8> {
 #[derive(Debug, Clone, Default)]
 pub struct Fs4Pathname(pub Vec<String>);
 
-/// One fs_location entry: server names + root path (RFC 7530 S2.2.6).
+/// One `fs_location` entry: server names + root path (RFC 7530 S2.2.6).
 #[derive(Debug, Clone)]
 pub struct Fs4Location {
     /// Server hostnames or addresses for this location.
@@ -2288,7 +2288,7 @@ pub struct Fs4Location {
     pub rootpath: Fs4Pathname,
 }
 
-/// fs_locations attribute value (RFC 7530 S5.8.2.10).
+/// `fs_locations` attribute value (RFC 7530 S5.8.2.10).
 #[derive(Debug, Clone)]
 pub struct Fs4Locations {
     /// Root of the filesystem on the current server.
@@ -2389,7 +2389,7 @@ impl Fattr4Decoded {
 /// words are ignored).
 /// For each set bit, if it maps to a known attribute we decode it and
 /// advance the cursor.  If it maps to an attribute whose wire size we
-/// know but don't care about (e.g. rdattr_error, files_avail), we skip
+/// know but don't care about (e.g. `rdattr_error`, `files_avail`), we skip
 /// past it.  If we hit an unknown-size attribute before we've decoded
 /// everything, we stop -- remaining fields stay `None`.
 ///
@@ -2780,7 +2780,7 @@ pub struct DirEntry4 {
 
 /// Server implementation identity (RFC 8881 S18.35).
 ///
-/// Returned inside the EXCHANGE_ID response. The domain and name fields
+/// Returned inside the `EXCHANGE_ID` response. The domain and name fields
 /// reveal the NFS server vendor and product version -- high-value recon
 /// data for fingerprinting the server stack.
 #[derive(Debug, Clone)]
@@ -2795,7 +2795,7 @@ pub struct NfsImplId4 {
 
 // --- NFSv4.2 types (RFC 7862) ---
 
-/// FATTR4_SEC_LABEL attribute number (attribute 80, RFC 7862 S12.2.4).
+/// `FATTR4_SEC_LABEL` attribute number (attribute 80, RFC 7862 S12.2.4).
 ///
 /// Bit 80 in the attribute bitmap = word 2, bit 16.
 pub const FATTR4_SEC_LABEL: u32 = 80;
@@ -2815,7 +2815,7 @@ pub struct SecLabel4 {
     pub label: Vec<u8>,
 }
 
-/// One entry from a SECINFO / SECINFO_NO_NAME response (RFC 7530 S16.31).
+/// One entry from a SECINFO / `SECINFO_NO_NAME` response (RFC 7530 S16.31).
 ///
 /// Simple flavors (AUTH_NONE, AUTH_SYS, AUTH_DH) carry only the flavor number.
 /// RPCSEC_GSS (flavor 6) additionally carries the GSS mechanism OID, QOP hint,
@@ -2829,9 +2829,9 @@ pub struct SecInfoEntry {
     /// Quality-of-protection hint, when flavor == 6 (usually 0 = default).
     pub gss_qop: Option<u32>,
     /// GSS service level, when flavor == 6. RFC 2203 S5.2.2:
-    /// 1 = rpc_gss_svc_none (auth only, no per-message protection),
-    /// 2 = rpc_gss_svc_integrity (MIC on every message),
-    /// 3 = rpc_gss_svc_privacy (encrypted payload).
+    /// 1 = `rpc_gss_svc_none` (auth only, no per-message protection),
+    /// 2 = `rpc_gss_svc_integrity` (MIC on every message),
+    /// 3 = `rpc_gss_svc_privacy` (encrypted payload).
     pub gss_service: Option<u32>,
 }
 
@@ -2880,7 +2880,7 @@ pub enum ResOpData {
         /// File data bytes.
         data: Vec<u8>,
     },
-    /// Security info entries from SECINFO / SECINFO_NO_NAME (RFC 7530 S16.31).
+    /// Security info entries from SECINFO / `SECINFO_NO_NAME` (RFC 7530 S16.31).
     ///
     /// Each entry carries the auth flavor and, for RPCSEC_GSS (flavor 6), the
     /// mechanism OID, QOP, and service level from the `rpcsec_gss_info` struct.
@@ -2900,13 +2900,13 @@ pub enum ResOpData {
     WriteRes {
         /// Number of bytes actually written.
         count: u32,
-        /// Stability level committed: 0 = UNSTABLE4, 1 = DATA_SYNC4, 2 = FILE_SYNC4.
+        /// Stability level committed: 0 = UNSTABLE4, 1 = `DATA_SYNC4`, 2 = `FILE_SYNC4`.
         committed: u32,
         /// 8-byte write verifier for detecting server reboots.
         writeverf: [u8; 8],
     },
     // --- NFSv4.1 result variants (RFC 8881) ---
-    /// EXCHANGE_ID result: server identity and capabilities (op 42, RFC 8881 S18.35).
+    /// `EXCHANGE_ID` result: server identity and capabilities (op 42, RFC 8881 S18.35).
     ///
     /// Contains the server's client ID assignment, capability flags, and
     /// implementation identity (vendor, version, build date).
@@ -2915,7 +2915,7 @@ pub enum ResOpData {
         clientid: u64,
         /// Sequence ID for the client ID slot.
         sequenceid: u32,
-        /// Server capability flags (EXCHGID4_FLAG_* bits, RFC 8881 S18.35.3).
+        /// Server capability flags (`EXCHGID4_FLAG`_* bits, RFC 8881 S18.35.3).
         flags: u32,
         /// Server owner major ID (identifies the server instance).
         server_owner: Vec<u8>,
@@ -2960,7 +2960,7 @@ pub enum ResOpData {
         /// Change info for the target directory.
         target: ChangeInfo4,
     },
-    /// Stateid from CLOSE, OPEN_CONFIRM, OPEN_DOWNGRADE, LOCK, LOCKU (RFC 7530 S16.2/S16.10/S16.12).
+    /// Stateid from CLOSE, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, LOCK, LOCKU (RFC 7530 S16.2/S16.10/S16.12).
     Stateid(Stateid4),
     /// Bitmap from SETATTR result (RFC 7530 S16.32).
     Bitmap(Vec<u32>),
@@ -2968,7 +2968,7 @@ pub enum ResOpData {
     Setclientid {
         /// Server-assigned client ID.
         clientid: u64,
-        /// Verifier to pass to SETCLIENTID_CONFIRM.
+        /// Verifier to pass to `SETCLIENTID_CONFIRM`.
         confirm_verifier: [u8; 8],
     },
     /// CREATE result: change info + attributes set bitmap (RFC 7530 S16.4).
@@ -2982,9 +2982,9 @@ pub enum ResOpData {
     Open {
         /// Stateid for the opened file.
         stateid: Stateid4,
-        /// Change info for the directory (if CLAIM_NULL/CLAIM_DELEGATE_CUR).
+        /// Change info for the directory (if `CLAIM_NULL/CLAIM_DELEGATE_CUR`).
         cinfo: ChangeInfo4,
-        /// Result flags (OPEN4_RESULT_* bits, RFC 7530 S16.16.3).
+        /// Result flags (`OPEN4_RESULT`_* bits, RFC 7530 S16.16.3).
         rflags: u32,
         /// Bitmap of attributes the server set (from createattrs).
         attrset: Vec<u32>,
@@ -2994,7 +2994,7 @@ pub enum ResOpData {
 
     /// No result data  --  PUTPUBFH, PUTROOTFH, PUTFH, LOOKUP, LOOKUPP,
     /// DELEGPURGE, DELEGRETURN, OPENATTR, RENEW, RESTOREFH, SAVEFH,
-    /// SETCLIENTID_CONFIRM, LOCKT, RELEASE_LOCKOWNER, ILLEGAL, NVERIFY,
+    /// `SETCLIENTID_CONFIRM`, LOCKT, `RELEASE_LOCKOWNER`, ILLEGAL, NVERIFY,
     /// VERIFY, and other ops with no result payload beyond status.
     #[default]
     None,
@@ -3007,7 +3007,7 @@ pub enum ResOpData {
 pub struct ResOp {
     /// Operation code that produced this result.
     pub op_code: u32,
-    /// NFS4 status (0 = NFS4_OK, non-zero = error).
+    /// NFS4 status (0 = `NFS4_OK`, non-zero = error).
     pub status: u32,
     /// Decoded operation-specific result data.
     pub data: ResOpData,
@@ -3016,7 +3016,7 @@ pub struct ResOp {
 /// NFSv4 COMPOUND response (RFC 7530 S15.2.3).
 #[derive(Debug, Clone)]
 pub struct CompoundRes {
-    /// Top-level status  --  status of the first failing op, or NFS4_OK.
+    /// Top-level status  --  status of the first failing op, or `NFS4_OK`.
     pub status: u32,
     /// Echo of the request tag.
     pub tag: String,
@@ -3078,7 +3078,7 @@ impl Unpack for CompoundRes {
 /// at that point; all results collected before the error are valid.
 ///
 /// All 37 NFSv4.0 ops (3-39) plus ILLEGAL (10044) are fully decoded.
-/// NFSv4.1 ops (EXCHANGE_ID, GETDEVICEINFO, GETDEVICELIST, SECINFO_NO_NAME)
+/// NFSv4.1 ops (`EXCHANGE_ID`, GETDEVICEINFO, GETDEVICELIST, `SECINFO_NO_NAME`)
 /// are also handled.
 fn decode_op_result_data(op_code: u32, input: &mut impl Read) -> onc_xdr::Result<(ResOpData, usize)> {
     match op_code {
@@ -3491,137 +3491,137 @@ fn decode_op_result_data(op_code: u32, input: &mut impl Read) -> onc_xdr::Result
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Nfs4Status {
-    /// No error (NFS4_OK = 0).
+    /// No error (`NFS4_OK` = 0).
     Ok,
-    /// Not owner (NFS4ERR_PERM = 1, RFC 7530 S13.1.6.2).
+    /// Not owner (`NFS4ERR_PERM` = 1, RFC 7530 S13.1.6.2).
     Perm,
-    /// No such file or directory (NFS4ERR_NOENT = 2, RFC 7530 S13.1.4.8).
+    /// No such file or directory (`NFS4ERR_NOENT` = 2, RFC 7530 S13.1.4.8).
     NoEnt,
-    /// I/O error (NFS4ERR_IO = 5, RFC 7530 S13.1.4.6).
+    /// I/O error (`NFS4ERR_IO` = 5, RFC 7530 S13.1.4.6).
     Io,
-    /// No such device or address (NFS4ERR_NXIO = 6, RFC 7530 S13.1.4.11).
+    /// No such device or address (`NFS4ERR_NXIO` = 6, RFC 7530 S13.1.4.11).
     Nxio,
-    /// Permission denied (NFS4ERR_ACCESS = 13, RFC 7530 S13.1.6.1).
+    /// Permission denied (`NFS4ERR_ACCESS` = 13, RFC 7530 S13.1.6.1).
     Acces,
-    /// File exists (NFS4ERR_EXIST = 17, RFC 7530 S13.1.4.3).
+    /// File exists (`NFS4ERR_EXIST` = 17, RFC 7530 S13.1.4.3).
     Exist,
-    /// Not a directory (NFS4ERR_NOTDIR = 20, RFC 7530 S13.1.2.6).
+    /// Not a directory (`NFS4ERR_NOTDIR` = 20, RFC 7530 S13.1.2.6).
     NotDir,
-    /// Is a directory (NFS4ERR_ISDIR = 21, RFC 7530 S13.1.2.3).
+    /// Is a directory (`NFS4ERR_ISDIR` = 21, RFC 7530 S13.1.2.3).
     IsDir,
-    /// Invalid argument (NFS4ERR_INVAL = 22, RFC 7530 S13.1.1.4).
+    /// Invalid argument (`NFS4ERR_INVAL` = 22, RFC 7530 S13.1.1.4).
     Inval,
-    /// File too large (NFS4ERR_FBIG = 27, RFC 7530 S13.1.4.4).
+    /// File too large (`NFS4ERR_FBIG` = 27, RFC 7530 S13.1.4.4).
     Fbig,
-    /// No space on device (NFS4ERR_NOSPC = 28, RFC 7530 S13.1.4.9).
+    /// No space on device (`NFS4ERR_NOSPC` = 28, RFC 7530 S13.1.4.9).
     NoSpc,
-    /// Read-only filesystem (NFS4ERR_ROFS = 30, RFC 7530 S13.1.4.13).
+    /// Read-only filesystem (`NFS4ERR_ROFS` = 30, RFC 7530 S13.1.4.13).
     Rofs,
-    /// Name too long (NFS4ERR_NAMETOOLONG = 63, RFC 7530 S13.1.7.3).
+    /// Name too long (`NFS4ERR_NAMETOOLONG` = 63, RFC 7530 S13.1.7.3).
     NameTooLong,
-    /// Directory not empty (NFS4ERR_NOTEMPTY = 66, RFC 7530 S13.1.4.10).
+    /// Directory not empty (`NFS4ERR_NOTEMPTY` = 66, RFC 7530 S13.1.4.10).
     NotEmpty,
-    /// Stale file handle (NFS4ERR_STALE = 70, RFC 7530 S13.1.2.7).
+    /// Stale file handle (`NFS4ERR_STALE` = 70, RFC 7530 S13.1.2.7).
     Stale,
-    /// Illegal file handle (NFS4ERR_BADHANDLE = 10001, RFC 7530 S13.1.2.1).
+    /// Illegal file handle (`NFS4ERR_BADHANDLE` = 10001, RFC 7530 S13.1.2.1).
     BadHandle,
-    /// Bad cookie for READDIR (NFS4ERR_BAD_COOKIE = 10003, RFC 7530 S13.1.1.2).
+    /// Bad cookie for READDIR (`NFS4ERR_BAD_COOKIE` = 10003, RFC 7530 S13.1.1.2).
     BadCookie,
-    /// Operation not supported by server (NFS4ERR_NOTSUPP = 10004, RFC 7530 S13.1.1.5).
+    /// Operation not supported by server (`NFS4ERR_NOTSUPP` = 10004, RFC 7530 S13.1.1.5).
     NotSupp,
-    /// Lock request denied (NFS4ERR_DENIED = 10010, RFC 7530 S13.1.8.4).
+    /// Lock request denied (`NFS4ERR_DENIED` = 10010, RFC 7530 S13.1.8.4).
     Denied,
-    /// Lock lease expired (NFS4ERR_EXPIRED = 10011, RFC 7530 S13.1.5.3).
+    /// Lock lease expired (`NFS4ERR_EXPIRED` = 10011, RFC 7530 S13.1.5.3).
     Expired,
-    /// File is locked (NFS4ERR_LOCKED = 10012, RFC 7530 S13.1.8.5).
+    /// File is locked (`NFS4ERR_LOCKED` = 10012, RFC 7530 S13.1.8.5).
     Locked,
-    /// Wrong security flavor for this export (NFS4ERR_WRONGSEC = 10016, RFC 7530 S13.1.6.3).
+    /// Wrong security flavor for this export (`NFS4ERR_WRONGSEC` = 10016, RFC 7530 S13.1.6.3).
     WrongSec,
-    /// Filesystem has been moved (NFS4ERR_MOVED = 10019, RFC 7530 S13.1.2.4).
+    /// Filesystem has been moved (`NFS4ERR_MOVED` = 10019, RFC 7530 S13.1.2.4).
     Moved,
-    /// Malformed XDR in request (NFS4ERR_BADXDR = 10036, RFC 7530 S13.1.1.1).
+    /// Malformed XDR in request (`NFS4ERR_BADXDR` = 10036, RFC 7530 S13.1.1.1).
     BadXdr,
-    /// Cross-device link (NFS4ERR_XDEV = 18, RFC 7530 S13.1.4.14).
+    /// Cross-device link (`NFS4ERR_XDEV` = 18, RFC 7530 S13.1.4.14).
     Xdev,
-    /// Too many hard links (NFS4ERR_MLINK = 31, RFC 7530 S13.1.4.7).
+    /// Too many hard links (`NFS4ERR_MLINK` = 31, RFC 7530 S13.1.4.7).
     Mlink,
-    /// Disk quota exceeded (NFS4ERR_DQUOT = 69, RFC 7530 S13.1.4.2).
+    /// Disk quota exceeded (`NFS4ERR_DQUOT` = 69, RFC 7530 S13.1.4.2).
     Dquot,
-    /// Buffer too small for result (NFS4ERR_TOOSMALL = 10005, RFC 7530 S13.1.1.7).
+    /// Buffer too small for result (`NFS4ERR_TOOSMALL` = 10005, RFC 7530 S13.1.1.7).
     TooSmall,
-    /// Internal server error (NFS4ERR_SERVERFAULT = 10006, RFC 7530 S13.1.1.6).
+    /// Internal server error (`NFS4ERR_SERVERFAULT` = 10006, RFC 7530 S13.1.1.6).
     ServerFault,
-    /// Object type mismatch (NFS4ERR_BADTYPE = 10007, RFC 7530 S13.1.4.1).
+    /// Object type mismatch (`NFS4ERR_BADTYPE` = 10007, RFC 7530 S13.1.4.1).
     BadType,
-    /// Operation delayed, retry later (NFS4ERR_DELAY = 10008, RFC 7530 S13.1.1.3).
+    /// Operation delayed, retry later (`NFS4ERR_DELAY` = 10008, RFC 7530 S13.1.1.3).
     Delay,
-    /// Attributes are the same (NFS4ERR_SAME = 10009, RFC 7530 S13.1.11.4).
+    /// Attributes are the same (`NFS4ERR_SAME` = 10009, RFC 7530 S13.1.11.4).
     Same,
-    /// Server in grace period (NFS4ERR_GRACE = 10013, RFC 7530 S13.1.9.1).
+    /// Server in grace period (`NFS4ERR_GRACE` = 10013, RFC 7530 S13.1.9.1).
     Grace,
-    /// File handle has expired (NFS4ERR_FHEXPIRED = 10014, RFC 7530 S13.1.2.2).
+    /// File handle has expired (`NFS4ERR_FHEXPIRED` = 10014, RFC 7530 S13.1.2.2).
     FhExpired,
-    /// Share reservation conflict (NFS4ERR_SHARE_DENIED = 10015, RFC 7530 S13.1.8.10).
+    /// Share reservation conflict (`NFS4ERR_SHARE_DENIED` = 10015, RFC 7530 S13.1.8.10).
     ShareDenied,
-    /// Client ID already in use (NFS4ERR_CLID_INUSE = 10017, RFC 7530 S13.1.10.1).
+    /// Client ID already in use (`NFS4ERR_CLID_INUSE` = 10017, RFC 7530 S13.1.10.1).
     ClidInuse,
-    /// Server resource exhaustion (NFS4ERR_RESOURCE = 10018, RFC 7530 S13.1.3.4).
+    /// Server resource exhaustion (`NFS4ERR_RESOURCE` = 10018, RFC 7530 S13.1.3.4).
     Resource,
-    /// No current file handle set (NFS4ERR_NOFILEHANDLE = 10020, RFC 7530 S13.1.2.5).
+    /// No current file handle set (`NFS4ERR_NOFILEHANDLE` = 10020, RFC 7530 S13.1.2.5).
     NoFilehandle,
-    /// Minor version not supported (NFS4ERR_MINOR_VERS_MISMATCH = 10021, RFC 7530 S13.1.3.2).
+    /// Minor version not supported (`NFS4ERR_MINOR_VERS_MISMATCH` = 10021, RFC 7530 S13.1.3.2).
     MinorVersMismatch,
-    /// Client ID is stale (NFS4ERR_STALE_CLIENTID = 10022, RFC 7530 S13.1.10.2).
+    /// Client ID is stale (`NFS4ERR_STALE_CLIENTID` = 10022, RFC 7530 S13.1.10.2).
     StaleClientid,
-    /// Stateid is stale (NFS4ERR_STALE_STATEID = 10023, RFC 7530 S13.1.5.6).
+    /// Stateid is stale (`NFS4ERR_STALE_STATEID` = 10023, RFC 7530 S13.1.5.6).
     StaleStateid,
-    /// Stateid has old seqid (NFS4ERR_OLD_STATEID = 10024, RFC 7530 S13.1.5.5).
+    /// Stateid has old seqid (`NFS4ERR_OLD_STATEID` = 10024, RFC 7530 S13.1.5.5).
     OldStateid,
-    /// Stateid is invalid (NFS4ERR_BAD_STATEID = 10025, RFC 7530 S13.1.5.2).
+    /// Stateid is invalid (`NFS4ERR_BAD_STATEID` = 10025, RFC 7530 S13.1.5.2).
     BadStateid,
-    /// Sequence ID is invalid (NFS4ERR_BAD_SEQID = 10026, RFC 7530 S13.1.8.2).
+    /// Sequence ID is invalid (`NFS4ERR_BAD_SEQID` = 10026, RFC 7530 S13.1.8.2).
     BadSeqid,
-    /// VERIFY found attributes differ (NFS4ERR_NOT_SAME = 10027, RFC 7530 S13.1.11.3).
+    /// VERIFY found attributes differ (`NFS4ERR_NOT_SAME` = 10027, RFC 7530 S13.1.11.3).
     NotSame,
-    /// Lock range not supported (NFS4ERR_LOCK_RANGE = 10028, RFC 7530 S13.1.8.8).
+    /// Lock range not supported (`NFS4ERR_LOCK_RANGE` = 10028, RFC 7530 S13.1.8.8).
     LockRange,
-    /// Should have followed a symlink (NFS4ERR_SYMLINK = 10029, RFC 7530 S13.1.2.8).
+    /// Should have followed a symlink (`NFS4ERR_SYMLINK` = 10029, RFC 7530 S13.1.2.8).
     Symlink,
-    /// RESTOREFH with no saved handle (NFS4ERR_RESTOREFH = 10030, RFC 7530 S13.1.4.12).
+    /// RESTOREFH with no saved handle (`NFS4ERR_RESTOREFH` = 10030, RFC 7530 S13.1.4.12).
     RestoreFh,
-    /// Lease has moved to another server (NFS4ERR_LEASE_MOVED = 10031, RFC 7530 S13.1.5.4).
+    /// Lease has moved to another server (`NFS4ERR_LEASE_MOVED` = 10031, RFC 7530 S13.1.5.4).
     LeaseMoved,
-    /// Attribute not supported (NFS4ERR_ATTRNOTSUPP = 10032, RFC 7530 S13.1.11.1).
+    /// Attribute not supported (`NFS4ERR_ATTRNOTSUPP` = 10032, RFC 7530 S13.1.11.1).
     AttrNotSupp,
-    /// Reclaim outside grace period (NFS4ERR_NO_GRACE = 10033, RFC 7530 S13.1.9.2).
+    /// Reclaim outside grace period (`NFS4ERR_NO_GRACE` = 10033, RFC 7530 S13.1.9.2).
     NoGrace,
-    /// Reclaim of bad state (NFS4ERR_RECLAIM_BAD = 10034, RFC 7530 S13.1.9.3).
+    /// Reclaim of bad state (`NFS4ERR_RECLAIM_BAD` = 10034, RFC 7530 S13.1.9.3).
     ReclaimBad,
-    /// Reclaim conflict with another client (NFS4ERR_RECLAIM_CONFLICT = 10035, RFC 7530 S13.1.9.4).
+    /// Reclaim conflict with another client (`NFS4ERR_RECLAIM_CONFLICT` = 10035, RFC 7530 S13.1.9.4).
     ReclaimConflict,
-    /// Locks are still held (NFS4ERR_LOCKS_HELD = 10037, RFC 7530 S13.1.8.6).
+    /// Locks are still held (`NFS4ERR_LOCKS_HELD` = 10037, RFC 7530 S13.1.8.6).
     LocksHeld,
-    /// Conflicting open mode (NFS4ERR_OPENMODE = 10038, RFC 7530 S13.1.8.9).
+    /// Conflicting open mode (`NFS4ERR_OPENMODE` = 10038, RFC 7530 S13.1.8.9).
     Openmode,
-    /// Owner translation failed (NFS4ERR_BADOWNER = 10039, RFC 7530 S13.1.11.2).
+    /// Owner translation failed (`NFS4ERR_BADOWNER` = 10039, RFC 7530 S13.1.11.2).
     BadOwner,
-    /// Invalid character in name (NFS4ERR_BADCHAR = 10040, RFC 7530 S13.1.7.1).
+    /// Invalid character in name (`NFS4ERR_BADCHAR` = 10040, RFC 7530 S13.1.7.1).
     BadChar,
-    /// Invalid name (NFS4ERR_BADNAME = 10041, RFC 7530 S13.1.7.2).
+    /// Invalid name (`NFS4ERR_BADNAME` = 10041, RFC 7530 S13.1.7.2).
     BadName,
-    /// Lock range not representable (NFS4ERR_BAD_RANGE = 10042, RFC 7530 S13.1.8.1).
+    /// Lock range not representable (`NFS4ERR_BAD_RANGE` = 10042, RFC 7530 S13.1.8.1).
     BadRange,
-    /// Locking not supported (NFS4ERR_LOCK_NOTSUPP = 10043, RFC 7530 S13.1.8.7).
+    /// Locking not supported (`NFS4ERR_LOCK_NOTSUPP` = 10043, RFC 7530 S13.1.8.7).
     LockNotSupp,
-    /// Illegal operation code (NFS4ERR_OP_ILLEGAL = 10044, RFC 7530 S13.1.3.3).
+    /// Illegal operation code (`NFS4ERR_OP_ILLEGAL` = 10044, RFC 7530 S13.1.3.3).
     OpIllegal,
-    /// Deadlock detected (NFS4ERR_DEADLOCK = 10045, RFC 7530 S13.1.8.3).
+    /// Deadlock detected (`NFS4ERR_DEADLOCK` = 10045, RFC 7530 S13.1.8.3).
     Deadlock,
-    /// File is open, operation not allowed (NFS4ERR_FILE_OPEN = 10046, RFC 7530 S13.1.4.5).
+    /// File is open, operation not allowed (`NFS4ERR_FILE_OPEN` = 10046, RFC 7530 S13.1.4.5).
     FileOpen,
-    /// State revoked by admin (NFS4ERR_ADMIN_REVOKED = 10047, RFC 7530 S13.1.5.1).
+    /// State revoked by admin (`NFS4ERR_ADMIN_REVOKED` = 10047, RFC 7530 S13.1.5.1).
     AdminRevoked,
-    /// Callback path down (NFS4ERR_CB_PATH_DOWN = 10048, RFC 7530 S13.1.12.1).
+    /// Callback path down (`NFS4ERR_CB_PATH_DOWN` = 10048, RFC 7530 S13.1.12.1).
     CbPathDown,
     /// Any status code not explicitly listed above.
     Unknown(u32),
@@ -3776,13 +3776,13 @@ impl Nfs4Status {
         }
     }
 
-    /// True when the server returned success (NFS4_OK = 0, RFC 7530 S13.1).
+    /// True when the server returned success (`NFS4_OK` = 0, RFC 7530 S13.1).
     #[must_use]
     pub const fn is_ok(self) -> bool {
         matches!(self, Self::Ok)
     }
 
-    /// True for permission errors (NFS4ERR_PERM, NFS4ERR_ACCESS).
+    /// True for permission errors (`NFS4ERR_PERM`, `NFS4ERR_ACCESS`).
     ///
     /// Expected during credential probing -- must never trip the circuit breaker.
     #[must_use]
@@ -3792,7 +3792,7 @@ impl Nfs4Status {
 
     /// True when the file handle was well-formed but names nothing that exists.
     ///
-    /// NFS4ERR_STALE (70, RFC 7530 S13.1.2.7) is the positive half of the
+    /// `NFS4ERR_STALE` (70, RFC 7530 S13.1.2.7) is the positive half of the
     /// handle oracle: the server parsed the handle layout and looked it up,
     /// so only the inode/generation is wrong.
     #[must_use]
@@ -3800,7 +3800,7 @@ impl Nfs4Status {
         matches!(self, Self::Stale)
     }
 
-    /// True for "no such file or directory" (NFS4ERR_NOENT = 2, RFC 7530 S13.1.4.8).
+    /// True for "no such file or directory" (`NFS4ERR_NOENT` = 2, RFC 7530 S13.1.4.8).
     #[must_use]
     pub const fn is_not_found(self) -> bool {
         matches!(self, Self::NoEnt)
@@ -3858,7 +3858,7 @@ impl Nfs4Status {
     /// advance (RFC 7530 sec. 9.1.7).
     ///
     /// After any other result -- success or failure -- of CLOSE, LOCK, LOCKU,
-    /// OPEN, OPEN_CONFIRM or OPEN_DOWNGRADE, the server expects the next
+    /// OPEN, `OPEN_CONFIRM` or `OPEN_DOWNGRADE`, the server expects the next
     /// seqid. After these, it still expects the same one.
     #[must_use]
     pub const fn leaves_seqid_unchanged(self) -> bool {
@@ -4000,8 +4000,8 @@ impl From<NfsFtype4> for Nfs4FileType {
 /// Decoded file attributes for shell display.
 ///
 /// Constructed from `Fattr4Decoded` but drops the fields the shell never
-/// needs (lease_time, acl, filehandle, fs_locations, maxread/maxwrite, the
-/// space counters, sec_label). This is the surface nfswolf's NFSv4 shell
+/// needs (`lease_time`, acl, filehandle, `fs_locations`, maxread/maxwrite, the
+/// space counters, `sec_label`). This is the surface nfswolf's NFSv4 shell
 /// backend maps into its version-neutral file info.
 #[derive(Debug, Clone, Default)]
 pub struct Nfs4FileInfo {

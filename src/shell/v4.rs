@@ -4,7 +4,7 @@
 //! 46 commands. Stateless operations (LOOKUP, GETATTR, READDIR, anonymous READ)
 //! work without OPEN. WRITE goes out without an OPEN too, under the anonymous
 //! stateid and then the read-bypass stateid (RFC 7530 S9.1.4.3). Only file
-//! creation lazily establishes a session (SETCLIENTID + SETCLIENTID_CONFIRM),
+//! creation lazily establishes a session (SETCLIENTID + `SETCLIENTID_CONFIRM`),
 //! for its OPEN(CREATE) + CLOSE.
 
 use std::sync::Arc;
@@ -27,11 +27,11 @@ static V4_INSTANCE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 ///
 /// READ uses the anonymous stateid and WRITE the anonymous or read-bypass
 /// stateid, so neither needs an OPEN. Creating a file lazily creates an
-/// `Nfs4Session` on first use for the OPEN(CREATE) + OPEN_CONFIRM + CLOSE it
+/// `Nfs4Session` on first use for the OPEN(CREATE) + `OPEN_CONFIRM` + CLOSE it
 /// needs.
 pub(crate) struct V4Ops {
     client: Arc<Nfs4Client>,
-    /// Lazily initialized session for the stateful OPEN/OPEN_CONFIRM/CLOSE of file creation.
+    /// Lazily initialized session for the stateful `OPEN/OPEN_CONFIRM/CLOSE` of file creation.
     session: tokio::sync::Mutex<Option<Nfs4Session>>,
     cred_cache: CredCache,
     /// Unique instance ID to prevent SETCLIENTID collisions between ephemeral
@@ -67,7 +67,7 @@ impl V4Ops {
         Ok(())
     }
 
-    /// OPEN(CREATE) + OPEN_CONFIRM + CLOSE on the current session.
+    /// OPEN(CREATE) + `OPEN_CONFIRM` + CLOSE on the current session.
     ///
     /// Each seqid-bearing reply is recorded against the session, so a COMPOUND
     /// that failed before OPEN ran (a stale directory handle, say) does not
@@ -181,7 +181,7 @@ fn v4_info(info: &Nfs4FileInfo) -> ShellFileInfo {
     }
 }
 
-/// Parse an NFSv4 owner/owner_group string to a numeric uid/gid.
+/// Parse an NFSv4 `owner/owner_group` string to a numeric uid/gid.
 ///
 /// NFSv4 uses string identities ("user@domain" or bare numeric strings).
 /// Try parsing as a bare number first, then extract the user part before '@'.
@@ -247,10 +247,10 @@ fn xdr_encode_string(buf: &mut Vec<u8>, s: &str) {
     buf.extend(std::iter::repeat_n(0u8, pad));
 }
 
-/// Build an `Fattr4` containing owner and/or owner_group strings.
+/// Build an `Fattr4` containing owner and/or `owner_group` strings.
 ///
 /// NFSv4 SETATTR uses string identities for owner (attr 36, word 1 bit 4)
-/// and owner_group (attr 37, word 1 bit 5). Numeric uid/gid are sent as
+/// and `owner_group` (attr 37, word 1 bit 5). Numeric uid/gid are sent as
 /// their decimal string representation -- knfsd accepts this form.
 fn fattr4_with_owner(uid: Option<u32>, gid: Option<u32>) -> Fattr4 {
     let mut w1: u32 = 0;
@@ -278,9 +278,9 @@ fn pack_fattr4(fattr: &Fattr4) -> Vec<u8> {
 #[cfg(feature = "fuse")]
 /// Build an `Fattr4` from a `ShellSetAttr` for SETATTR.
 ///
-/// Encodes mode (attr 33), owner (attr 36), owner_group (attr 37), and size
+/// Encodes mode (attr 33), owner (attr 36), `owner_group` (attr 37), and size
 /// (attr 4) in bitmap order. Timestamps are not supported by this helper --
-/// NFSv4 time_access_set and time_modify_set are settime4 unions, which it
+/// NFSv4 `time_access_set` and `time_modify_set` are settime4 unions, which it
 /// does not encode.
 fn shell_setattr_to_fattr4(attrs: &ShellSetAttr) -> Fattr4 {
     let mut w0: u32 = 0;
@@ -647,10 +647,10 @@ impl V4Ops {
     /// WRITE with the given `stable_how4`, without an OPEN.
     ///
     /// Tries the anonymous stateid first (knfsd allows it for AUTH_SYS with
-    /// no_root_squash). If that is rejected (NFS4ERR_OPENMODE etc.) it falls
+    /// `no_root_squash`). If that is rejected (`NFS4ERR_OPENMODE` etc.) it falls
     /// back to the read-bypass stateid (seqid=0xFFFFFFFF, other=0xFF), which
     /// bypasses share reservations on some servers: NFSv4.0 cannot OPEN by
-    /// file handle (CLAIM_FH is v4.1 only), so this is the best effort.
+    /// file handle (`CLAIM_FH` is v4.1 only), so this is the best effort.
     async fn write_v4(&self, fh: &ShellHandle, offset: u64, data: &[u8], stable: u32) -> anyhow::Result<WriteReply> {
         let mut last_status = 0;
         for stateid in [Stateid4::ANONYMOUS, Stateid4::READ_BYPASS] {

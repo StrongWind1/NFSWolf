@@ -1,6 +1,6 @@
-//! NFS_ACL client (program 100227) -- POSIX ACL retrieval over RPC.
+//! `NFS_ACL` client (program 100227) -- POSIX ACL retrieval over RPC.
 //!
-//! The NFS_ACL sideband protocol exposes POSIX ACL entries that grant
+//! The `NFS_ACL` sideband protocol exposes POSIX ACL entries that grant
 //! access beyond what standard mode bits reveal. Linux knfsd hosts it
 //! on the same port as NFS (2049); Solaris may use a separate port
 //! resolved via portmapper.
@@ -30,7 +30,7 @@ const NFS_DFACL_MASK: u32 = 0x0004;
 pub(crate) const ACL_USER: u32 = 0x02;
 pub(crate) const ACL_GROUP: u32 = 0x08;
 
-/// Wire value OR'd into a_type for default ACL entries.
+/// Wire value OR'd into `a_type` for default ACL entries.
 const NFS_ACL_DEFAULT_FLAG: u32 = 0x1000;
 
 // --- XDR types ---
@@ -139,7 +139,7 @@ impl Getacl3Result {
 
 // --- Client ---
 
-/// Retrieve POSIX ACLs for a file handle via the NFS_ACL sideband protocol.
+/// Retrieve POSIX ACLs for a file handle via the `NFS_ACL` sideband protocol.
 pub(crate) async fn getacl3(addr: SocketAddr, fh_bytes: &[u8], proxy: Option<&str>, hostname: &str, stealth: &StealthConfig) -> anyhow::Result<Getacl3Result> {
     tracing::debug!(%addr, fh_len = fh_bytes.len(), "GETACL3 request");
     let mut rpc = crate::proto::sideband::connect_sideband(addr, proxy, hostname, stealth).await?;

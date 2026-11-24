@@ -2,7 +2,7 @@
 //!
 //! Simpler than NFSv3: fixed 32-byte handles, 32-bit file sizes,
 //! no READDIRPLUS, synchronous writes only.
-//! All types implement onc_xdr::{Pack, Unpack} for wire encoding.
+//! All types implement `onc_xdr::{Pack`, Unpack} for wire encoding.
 //! XDR encoding rules (RFC 1094 S1.2):
 //! - File handles: fixed 32 bytes, no length prefix
 //! - Strings: 4-byte length + data + zero-padding to 4-byte boundary
@@ -77,8 +77,8 @@ pub mod proc {
 }
 
 /// NFSv2 status codes (RFC 1094 S2.3.1).
-/// A subset of v3 plus the v2-only NFSERR_WFLUSH  --  notably missing
-/// NFS3ERR_BADHANDLE (the handle oracle only works on v3+, but v2 doesn't
+/// A subset of v3 plus the v2-only `NFSERR_WFLUSH`  --  notably missing
+/// `NFS3ERR_BADHANDLE` (the handle oracle only works on v3+, but v2 doesn't
 /// need it since handles are fixed-format).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1168,7 +1168,7 @@ mod tests {
     // Golden vector tests -- NFSv2 (RFC 1094)
     // =========================================================================
 
-    /// Golden vector: Nfs2FileAttr for a regular file (RFC 1094 S2.3.5).
+    /// Golden vector: `Nfs2FileAttr` for a regular file (RFC 1094 S2.3.5).
     ///
     /// Regular file, mode 0644, uid/gid 1000, size 4096, inode 42.
     /// 68 bytes: 11 u32 fields (44) + 3 timevals (24).
@@ -1222,9 +1222,9 @@ mod tests {
         assert_eq!(repacked, GOLDEN);
     }
 
-    /// Golden vector: DirOpRes error branch (RFC 1094 diropres union).
+    /// Golden vector: `DirOpRes` error branch (RFC 1094 diropres union).
     ///
-    /// NFSERR_ACCES = 13. Error arm carries only the 4-byte status discriminant.
+    /// `NFSERR_ACCES` = 13. Error arm carries only the 4-byte status discriminant.
     #[test]
     fn golden_nfs2_diropres_error() {
         const GOLDEN: [u8; 4] = [0x00, 0x00, 0x00, 0x0D]; // NFSERR_ACCES = 13
@@ -1240,7 +1240,7 @@ mod tests {
         assert_eq!(repacked, GOLDEN);
     }
 
-    /// Golden vector: Nfs2FileHandle (RFC 1094 S2.3.3).
+    /// Golden vector: `Nfs2FileHandle` (RFC 1094 S2.3.3).
     ///
     /// Fixed 32 bytes, no length prefix. First 4 bytes are handle data, not a
     /// length field -- this catches a codec that incorrectly adds a prefix.

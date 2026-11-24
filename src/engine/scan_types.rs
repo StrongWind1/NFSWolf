@@ -94,9 +94,9 @@ impl fmt::Display for PortReachability {
 
 // --- Version range (PROG_MISMATCH hint) -------------------------------------
 
-/// NFS version range from an RPC PROG_MISMATCH reply (RFC 1831 S8).
+/// NFS version range from an RPC `PROG_MISMATCH` reply (RFC 1831 S8).
 ///
-/// When a version probe is rejected with PROG_MISMATCH, the server includes
+/// When a version probe is rejected with `PROG_MISMATCH`, the server includes
 /// the contiguous range of supported versions `(low, high)`.  This is "free
 /// intelligence" from a failed probe and populates the Hint column.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -203,11 +203,11 @@ pub(crate) struct HostResult {
     pub exports_v3: Option<Vec<ExportEntry>>,
     /// NFSv4 top-level pseudo-FS entries.  `None` = v4 unreachable or READDIR failed.
     pub exports_v4: Option<Vec<V4ExportEntry>>,
-    /// All RPC services from PMAPPROC_DUMP.  Empty if portmapper was unreachable.
+    /// All RPC services from `PMAPPROC_DUMP`.  Empty if portmapper was unreachable.
     pub rpc_services: Vec<PortmapEntry>,
     /// Connected clients from MOUNT DUMP.  `None` = DUMP unavailable.
     pub mounts: Option<Vec<MountedClient>>,
-    /// Version range from the first PROG_MISMATCH reply (Hint column).
+    /// Version range from the first `PROG_MISMATCH` reply (Hint column).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<VersionRange>,
     /// RDMA transport detected via rpcbind GETADDR or port 20049 probe.

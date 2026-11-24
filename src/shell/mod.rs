@@ -169,9 +169,9 @@ pub(crate) struct NfsShell<O: ShellOps> {
     escaped: bool,
     allow_write: bool,
     hostname: String,
-    /// Target host IP/name, used by escape-root to call run_fast().
+    /// Target host IP/name, used by escape-root to call `run_fast()`.
     target_host: String,
-    /// Export path, used by escape-root to call run_fast().
+    /// Export path, used by escape-root to call `run_fast()`.
     target_export: String,
     /// Cloned global options, passed through to escape pipeline.
     globals: GlobalOpts,
@@ -1356,7 +1356,7 @@ impl<O: ShellOps> NfsShell<O> {
     /// Reads the binary log via NFS READ from the export root, parses it with
     /// the canonical 384-byte glibc `struct utmpx` layout, and applies the
     /// state machine from util-linux 2.42 `login-utils/last.c::process_wtmp_file`
-    /// to pair USER_PROCESS with DEAD_PROCESS by ut_line and reconstruct
+    /// to pair `USER_PROCESS` with `DEAD_PROCESS` by `ut_line` and reconstruct
     /// boot/shutdown boundaries.
     ///
     /// Always-on knobs (per the project's "this is a security tool, allow
@@ -1575,7 +1575,7 @@ impl<O: ShellOps> NfsShell<O> {
     }
 
     /// Run the escape pipeline in fast mode to break out of the export boundary.
-    /// Implements F-2.1: when subtree_check is disabled (Linux default), the server
+    /// Implements F-2.1: when `subtree_check` is disabled (Linux default), the server
     /// only validates the fsid in the handle, not that the inode falls within the export.
     async fn cmd_escape_root(&mut self) {
         match escape::run_fast(&self.target_host, &self.target_export, &self.globals).await {
@@ -1632,7 +1632,7 @@ impl<O: ShellOps> NfsShell<O> {
         }
     }
 
-    /// Probe the obsolete NFSPROC_ROOT (proc 3) for a MOUNT bypass.
+    /// Probe the obsolete `NFSPROC_ROOT` (proc 3) for a MOUNT bypass.
     async fn cmd_root(&mut self) {
         if self.ops.version_name() != "NFSv2" {
             eprintln!("{}", format!("root: NFSPROC_ROOT exists only in NFSv2; this is an {} session (reconnect with --nfs-version 2)", self.ops.version_name()).yellow());
@@ -1744,7 +1744,7 @@ impl<O: ShellOps> NfsShell<O> {
         }
     }
 
-    /// Resolve a path to (ShellHandle, ShellFileInfo), handling absolute and relative paths.
+    /// Resolve a path to (`ShellHandle`, `ShellFileInfo`), handling absolute and relative paths.
     ///
     /// Paths starting with '/' are resolved from the export root (bearer token reuse
     /// per RFC 1094 sec. 2.3.3). Relative paths start from the current directory.
@@ -1753,7 +1753,7 @@ impl<O: ShellOps> NfsShell<O> {
         self.ops.lookup_path(start, path).await
     }
 
-    /// Resolve a path into (parent_dir_fh, filename) for create/rename/remove operations.
+    /// Resolve a path into (`parent_dir_fh`, filename) for create/rename/remove operations.
     async fn resolve_parent(&self, path: &str) -> anyhow::Result<(ShellHandle, String)> {
         match path.rfind('/') {
             None => Ok((self.cwd.clone(), path.to_owned())),
@@ -1852,7 +1852,7 @@ impl<O: ShellOps> NfsShell<O> {
 // Version-neutral helpers (generic over ShellOps)
 // =============================================================================
 
-/// Download `fh` to a local file path via ShellOps.
+/// Download `fh` to a local file path via `ShellOps`.
 ///
 /// `size_hint` is the size GETATTR reported; it sets how far reads are issued
 /// ahead in parallel (see [`transfer::download`]).
@@ -1895,7 +1895,7 @@ fn write_and_hash(file: std::fs::File, mut rx: tokio::sync::mpsc::Receiver<Vec<u
     }))
 }
 
-/// Write `data` to `fh` at `start_offset` via ShellOps; see [`transfer::upload`].
+/// Write `data` to `fh` at `start_offset` via `ShellOps`; see [`transfer::upload`].
 async fn upload_data<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_offset: u64, budget: &transfer::Budget) -> anyhow::Result<u64> {
     // Boxed for the same reason as the download in `download_file`.
     Box::pin(transfer::upload(ops, fh, data, start_offset, None, budget)).await
@@ -1967,7 +1967,7 @@ fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_roo
     })
 }
 
-/// Recursively upload a local directory tree to a remote directory via ShellOps.
+/// Recursively upload a local directory tree to a remote directory via `ShellOps`.
 ///
 /// The files of each directory are created and written
 /// [`transfer::TREE_PARALLEL_FILES`] at a time, their WRITEs sharing `budget`;
@@ -2053,7 +2053,7 @@ fn upload_tree<'a, O: ShellOps>(ops: &'a O, local_dir: &'a Path, remote_fh: &'a 
     })
 }
 
-/// Recursive tree display via ShellOps. Uses Box::pin to allow async recursion.
+/// Recursive tree display via `ShellOps`. Uses `Box::pin` to allow async recursion.
 fn tree_recursive<'a, O: ShellOps>(ops: &'a O, dir_fh: ShellHandle, prefix: String, depth: usize, max_depth: usize) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
     Box::pin(async move {
         if depth >= max_depth {
@@ -2554,7 +2554,7 @@ fn pick_host(rec: &UtmpRecord) -> String {
 }
 
 /// Internal representation of one paired login record awaiting render.
-/// Mirrors the union of `case R_*` outcomes in util-linux last.c::list().
+/// Mirrors the union of `case R_*` outcomes in util-linux `last.c::list()`.
 struct LastEntry {
     user: String,
     line: String,
@@ -2565,11 +2565,11 @@ struct LastEntry {
 }
 
 enum LastOutcome {
-    /// Paired with a DEAD_PROCESS at this time.
+    /// Paired with a `DEAD_PROCESS` at this time.
     Logout(i32),
     /// Process is still alive (no logout, no shutdown observed).
     StillLoggedIn,
-    /// System came down via SHUTDOWN_TIME / RUN_LVL 0|6 at this time.
+    /// System came down via `SHUTDOWN_TIME` / `RUN_LVL` 0|6 at this time.
     Down(i32),
     /// System rebooted without a clean shutdown -- session was crashed at this time.
     Crash(i32),
@@ -2656,16 +2656,16 @@ fn render_lastlog(recs: &[LastlogRecord], uid_to_user: &[(u32, String)]) {
 /// The state machine mirrors last.c's logic but expressed in terms of "open
 /// sessions" rather than last.c's reverse-scan pending list:
 ///
-/// - USER_PROCESS opens a session keyed by ut_line.
-/// - DEAD_PROCESS closes the session on the same ut_line as a clean Logout.
-/// - SHUTDOWN_TIME (sysvinit "shutdown" pseudo-record or RUN_LVL 0|6) closes
+/// - `USER_PROCESS` opens a session keyed by `ut_line`.
+/// - `DEAD_PROCESS` closes the session on the same `ut_line` as a clean Logout.
+/// - `SHUTDOWN_TIME` (sysvinit "shutdown" pseudo-record or `RUN_LVL` 0|6) closes
 ///   any still-open sessions as Down(t).
-/// - BOOT_TIME closes any still-open sessions as Crash(t) unless a clean
+/// - `BOOT_TIME` closes any still-open sessions as Crash(t) unless a clean
 ///   shutdown was seen since the last boot, in which case the existing Down
 ///   close still stands.
 ///
-/// At end-of-file: any still-open session is StillLoggedIn; the most recent
-/// boot is StillLoggedIn (the system is up).
+/// At end-of-file: any still-open session is `StillLoggedIn`; the most recent
+/// boot is `StillLoggedIn` (the system is up).
 struct OpenSession {
     user: String,
     host: String,

@@ -497,7 +497,7 @@ mod tests {
 
     // --- Golden vectors: hand-built byte sequences checked against the RFCs ---
 
-    /// MOUNT v1 MNT success with a real 32-byte handle (fsid_type=4, from lab
+    /// MOUNT v1 MNT success with a real 32-byte handle (`fsid_type=4`, from lab
     /// testing).
     ///
     /// Wire layout (RFC 1094 Appendix A):
@@ -524,12 +524,12 @@ mod tests {
         assert_eq!(pack_to_vec(&decoded), golden, "pack must reproduce the golden vector byte-for-byte");
     }
 
-    /// MOUNT v3 MNT success with a real 28-byte handle (fsid_type=7, from lab
-    /// testing) and two auth flavors (AUTH_UNIX=1, krb5=390003).
+    /// MOUNT v3 MNT success with a real 28-byte handle (`fsid_type=7`, from lab
+    /// testing) and two auth flavors (`AUTH_UNIX=1`, krb5=390003).
     ///
     /// Wire layout (RFC 1813 Appendix I):
-    ///   status(4)=0 | fhandle3_len(4)=28 | fhandle3_data(28) |
-    ///   auth_flavors_count(4)=2 | flavor(4)=1 | flavor(4)=390003
+    ///   status(4)=0 | `fhandle3_len(4)=28` | `fhandle3_data(28)` |
+    ///   `auth_flavors_count(4)=2` | flavor(4)=1 | flavor(4)=390003
     /// Total: 48 bytes.
     #[test]
     fn golden_mountres3_ok() {
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(pack_to_vec(&decoded), golden, "pack must reproduce the golden vector byte-for-byte");
     }
 
-    /// MOUNT v3 MNT refusal with MNT3ERR_ACCES (13): the status alone, no
+    /// MOUNT v3 MNT refusal with `MNT3ERR_ACCES` (13): the status alone, no
     /// handle or flavors. Total: 4 bytes.
     #[test]
     fn golden_mountres3_err_acces() {
@@ -584,8 +584,8 @@ mod tests {
     /// "client1".
     ///
     /// Wire layout (RFC 1813 Appendix I, XDR optional-data linked list):
-    ///   TRUE(4) | dirpath_len(4)=8 | "/srv/nfs"(8) |
-    ///   groups TRUE(4) | name_len(4)=7 | "client1"(7) | pad(1) |
+    ///   TRUE(4) | `dirpath_len(4)=8` | "/srv/nfs"(8) |
+    ///   groups TRUE(4) | `name_len(4)=7` | "client1"(7) | pad(1) |
     ///   groups FALSE(4) | exports FALSE(4)
     /// Total: 40 bytes.
     #[test]

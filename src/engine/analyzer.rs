@@ -51,8 +51,8 @@ pub(crate) struct AnalysisResult {
     pub os_guess: Option<String>,
     /// Server implementation fingerprint from null-filename LOOKUP probe.
     ///
-    /// RFC 1813 sec. 3.2 requires NFS3ERR_ACCES for a zero-length filename,
-    /// but Linux knfsd rejects it at the XDR layer with RPC GARBAGE_ARGS.
+    /// RFC 1813 sec. 3.2 requires `NFS3ERR_ACCES` for a zero-length filename,
+    /// but Linux knfsd rejects it at the XDR layer with RPC `GARBAGE_ARGS`.
     /// The divergence is a cheap, unauthenticated implementation discriminator.
     pub impl_fingerprint: Option<String>,
     pub nfs_versions: Vec<String>,
@@ -107,7 +107,7 @@ pub(crate) struct ExportAnalysis {
 
 /// Result of testing whether a specific file is readable with specific credentials.
 ///
-/// This is the generic replacement for the old hardcoded "shadow_readable" check.
+/// This is the generic replacement for the old hardcoded "`shadow_readable`" check.
 /// The analyzer runs one test per (path, uid, gid) combination the user requested.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct FileAccessTest {
@@ -125,7 +125,7 @@ pub(crate) struct FileAccessTest {
     pub via_escape: bool,
 }
 
-/// Metadata harvested from an NFS3ERR_ACCES or NFS3ERR_PERM denial response.
+/// Metadata harvested from an `NFS3ERR_ACCES` or `NFS3ERR_PERM` denial response.
 ///
 /// Linux knfsd populates `post_op_attr` in error responses (fs/nfsd/nfs3xdr.c).
 /// RFC 1813 sec. 3.1 "strongly encourages" servers to return as much attribute
@@ -172,17 +172,17 @@ fn nfs4_ace_from_wire(ace: &nfs_v4::wire::NfsAce4) -> Nfs4Ace {
 /// Squash configuration detected via write-and-check probing.
 ///
 /// Creates a test file and inspects the resulting ownership to infer
-/// the effective squash settings (anonuid, root_squash, all_squash).
+/// the effective squash settings (anonuid, `root_squash`, `all_squash`).
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SquashProbeResult {
     /// UID of a file created with AUTH_SYS uid=99999 (arbitrary non-root).
-    /// If the file is owned by 99999: no_all_squash (attacker controls identity).
-    /// If owned by 65534 (nobody): all_squash with default anonuid.
-    /// If owned by 0: all_squash with anonuid=0 (critical misconfig).
-    /// If owned by another UID: all_squash with custom anonuid.
+    /// If the file is owned by 99999: `no_all_squash` (attacker controls identity).
+    /// If owned by 65534 (nobody): `all_squash` with default anonuid.
+    /// If owned by 0: `all_squash` with anonuid=0 (critical misconfig).
+    /// If owned by another UID: `all_squash` with custom anonuid.
     pub observed_uid: u32,
     pub observed_gid: u32,
-    /// Whether UID 0 writes are accepted (no_root_squash).
+    /// Whether UID 0 writes are accepted (`no_root_squash`).
     pub root_squash_bypassed: bool,
     /// Inferred squash mode.
     pub squash_mode: String,
@@ -683,7 +683,7 @@ impl Analyzer {
     ///
     /// Navigates into the export via NFSv4 PUTROOTFH + LOOKUP chain, then
     /// runs the checks that work with raw file handles (escape, handle
-    /// analysis, NFS_ACL, SECINFO). Write tests (squash probes) are skipped
+    /// analysis, `NFS_ACL`, SECINFO). Write tests (squash probes) are skipped
     /// because they require NFSv3 create/unlink.
     async fn analyze_export_v4_fallback(&self, _config: &AnalyzeConfig, addr: SocketAddr, entry: &ExportEntry, findings: &mut Vec<Finding>, ea: &mut ExportAnalysis) {
         use crate::proto::nfs4::compound::Nfs4DirectClient;
@@ -871,7 +871,7 @@ fn is_world_accessible_host(host: &str) -> bool {
 
 /// Check export ACLs for world-accessible exports (wildcard or empty host list).
 ///
-/// An empty allowed_hosts list means the server uses `*` implicitly.
+/// An empty `allowed_hosts` list means the server uses `*` implicitly.
 /// Glob wildcards and broad CIDRs also flag as open -- see `is_world_accessible_host`.
 /// Exports whose host list was never seen (found through the NFSv4 pseudo-FS)
 /// are not judged.
@@ -965,7 +965,7 @@ async fn check_insecure_port(mount: &NfsMountClient, addr: SocketAddr, export_pa
 /// is allowed (C702 sec. 12.3.3). This means any file with mode `0111` (or any
 /// execute bit set without the corresponding read bit) is readable via NFS by
 /// anyone with execute permission. The behavior applies to every NFSv3 READ
-/// because NFSD_MAY_OWNER_OVERRIDE is added unconditionally.
+/// because `NFSD_MAY_OWNER_OVERRIDE` is added unconditionally.
 ///
 /// Emitted once per host at Low severity when the null-filename fingerprint
 /// identifies the server as Linux knfsd.
@@ -1409,7 +1409,7 @@ fn check_handle_entropy(fh: &FileHandle, export_path: &str, findings: &mut Vec<F
 /// Uses raw wire-level LOOKUP and READ instead of the domain API so the
 /// `post_op_attr` from failure arms (`LOOKUP3resfail.dir_attributes`,
 /// `READ3resfail.file_attributes`) is captured. Linux knfsd populates these
-/// even on NFS3ERR_ACCES / NFS3ERR_PERM (fs/nfsd/nfs3xdr.c), disclosing uid,
+/// even on `NFS3ERR_ACCES` / `NFS3ERR_PERM` (fs/nfsd/nfs3xdr.c), disclosing uid,
 /// gid, size, and mode for files the caller cannot access (RFC 1813 sec. 3.1).
 async fn probe_file_access(nfs3: &Nfs3Client, root_fh: &FileHandle, path: &str, uid: u32, gid: u32, via_escape: bool) -> (FileAccessTest, Vec<LeakedMetadata>) {
     let mut result = FileAccessTest { path: path.to_owned(), uid, gid, readable: false, preview: None, via_escape };
@@ -1646,15 +1646,15 @@ async fn check_symlink_preconditions(nfs3: &Nfs3Client, root_fh: &FileHandle, ex
     }
 }
 
-/// Probe for no_root_squash by creating a test file as uid=0 (F-4.1, needs --allow-write).
+/// Probe for `no_root_squash` by creating a test file as uid=0 (F-4.1, needs --allow-write).
 ///
 /// Creates a temporary file with AUTH_SYS uid=0 credentials. If the resulting
 /// file is owned by root (GETATTR uid=0), uid=0 was NOT remapped. Per RFC 1813
 /// S4.4 and RFC 2623 S2.5, uid=0 should be squashed by default.
 ///
 /// `squash_anon_uid` is the UID observed by the uid=99999 squash probe (run
-/// first). It discriminates genuine no_root_squash from all_squash+anonuid=0:
-/// under all_squash+anonuid=0 a non-root write ALSO lands as uid 0, so reporting
+/// first). It discriminates genuine `no_root_squash` from `all_squash+anonuid=0`:
+/// under `all_squash+anonuid=0` a non-root write ALSO lands as uid 0, so reporting
 /// F-4.1 there would point the operator at the wrong export option (that case is
 /// F-7.5). F-4.1 is therefore emitted only when uid=0 lands as root AND the
 /// non-root probe did NOT also land as root.
@@ -1698,15 +1698,15 @@ async fn check_no_root_squash(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_pat
 /// Probe squash configuration by creating a test file as uid=99999 (F-1.2 / F-7.5, needs --allow-write).
 ///
 /// Creates a temporary file with a non-root arbitrary UID and inspects the
-/// resulting ownership to detect all_squash, anonuid=0 (critical), and other
+/// resulting ownership to detect `all_squash`, anonuid=0 (critical), and other
 /// squash misconfiguration (RFC 1813 S4.4, RFC 2623 S2.5). Returns the observed
 /// UID (the discriminator `check_no_root_squash` uses to avoid mislabeling
-/// all_squash+anonuid=0 as no_root_squash); `None` if the probe could not run.
+/// `all_squash+anonuid=0` as `no_root_squash`); `None` if the probe could not run.
 ///
 /// Emits two findings:
-///   - F-7.5 (Critical) when the forced UID lands as root (all_squash+anonuid=0);
+///   - F-7.5 (Critical) when the forced UID lands as root (`all_squash+anonuid=0`);
 ///   - F-1.2 (High) when the server HONOURED the forged non-root UID, i.e. the
-///     file is owned by uid=99999 -- root_squash only remaps uid 0, so any client
+///     file is owned by uid=99999 -- `root_squash` only remaps uid 0, so any client
 ///     can impersonate the UID owning a file. This is the common positive result
 ///     the previous code computed but never reported.
 async fn check_squash_config(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) -> Option<u32> {
@@ -1798,7 +1798,7 @@ pub(crate) fn infer_squash_mode(observed_uid: u32, probe_uid: u32) -> SquashProb
     }
 }
 
-/// Run all per-export NFSv4 checks: SECINFO, per-path SECINFO, SEC_LABEL, xattrs,
+/// Run all per-export NFSv4 checks: SECINFO, per-path SECINFO, `SEC_LABEL`, xattrs,
 /// LOOKUPP escape, cross-export lateral access.
 ///
 /// Extracted from `analyze_export` to keep cognitive complexity below the threshold.
@@ -1817,11 +1817,11 @@ async fn run_nfs4_export_checks(addr: SocketAddr, nfs_port: u16, export_path: &s
     check_nfs4_cross_export(addr, nfs_port, export_path, findings, proxy, hostname, stealth, timeout).await;
 }
 
-/// Emit findings for auth flavors discovered via SECINFO, SECINFO_NO_NAME, or
-/// the NFS4ERR_WRONGSEC oracle (F-3.4, F-1.7, F-3.7, F-3.9).
+/// Emit findings for auth flavors discovered via SECINFO, `SECINFO_NO_NAME`, or
+/// the `NFS4ERR_WRONGSEC` oracle (F-3.4, F-1.7, F-3.7, F-3.9).
 ///
 /// `source` is the probe method name for the evidence string (e.g. "SECINFO",
-/// "SECINFO_NO_NAME", "WRONGSEC oracle"). `entries` are the `SecInfoEntry`
+/// "`SECINFO_NO_NAME`", "WRONGSEC oracle"). `entries` are the `SecInfoEntry`
 /// items from the response (or synthetic entries for the WRONGSEC path).
 fn emit_secinfo_findings(entries: &[nfs_v4::SecInfoEntry], source: &str, export_path: &str, findings: &mut Vec<Finding>) {
     let raw_flavors: Vec<u32> = entries.iter().map(|e| e.flavor).collect();
@@ -1938,10 +1938,10 @@ fn emit_secinfo_findings(entries: &[nfs_v4::SecInfoEntry], source: &str, export_
 ///
 /// Probes auth flavors via three methods in order of preference:
 /// 1. SECINFO (op 33, v4.0)  --  returns flavors for a named child
-/// 2. SECINFO_NO_NAME (op 52, v4.1)  --  fallback when SECINFO fails
-/// 3. NFS4ERR_WRONGSEC oracle  --  last resort when both SECINFO ops fail
+/// 2. `SECINFO_NO_NAME` (op 52, v4.1)  --  fallback when SECINFO fails
+/// 3. `NFS4ERR_WRONGSEC` oracle  --  last resort when both SECINFO ops fail
 ///
-/// Best-effort: silently returns on timeout or PROG_MISMATCH (NFSv3-only server).
+/// Best-effort: silently returns on timeout or `PROG_MISMATCH` (NFSv3-only server).
 async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
     use crate::proto::nfs4::types::{CompoundBuilder, ResOpData};
@@ -2012,18 +2012,18 @@ async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, 
     wrongsec_flavor_oracle(nfs4_addr, export_path, &components, findings, proxy, hostname, stealth, timeout).await;
 }
 
-/// Use NFS4ERR_WRONGSEC (status 10016) as a negative auth flavor oracle.
+/// Use `NFS4ERR_WRONGSEC` (status 10016) as a negative auth flavor oracle.
 ///
-/// When SECINFO and SECINFO_NO_NAME both fail to return flavor lists, we can
+/// When SECINFO and `SECINFO_NO_NAME` both fail to return flavor lists, we can
 /// still infer accepted auth flavors by connecting with each flavor's credential
 /// and attempting PUTROOTFH + LOOKUP(export components). The server returns
-/// NFS4ERR_WRONGSEC (10016, RFC 7530 S13.1.6) when the flavor is rejected,
+/// `NFS4ERR_WRONGSEC` (10016, RFC 7530 S13.1.6) when the flavor is rejected,
 /// and success (or any other error) when the flavor is accepted for this export.
 async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, components: &[&str], findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
     use crate::proto::nfs4::types::CompoundBuilder;
 
-    /// Auth flavors to probe: (flavor_number, uid, gid).
+    /// Auth flavors to probe: (`flavor_number`, uid, gid).
     /// AUTH_NONE (0) uses uid=0/gid=0 but connects with AUTH_NONE.
     /// AUTH_SYS (1) uses uid=0/gid=0 with AUTH_SYS credentials.
     const PROBE_FLAVORS: [(u32, u32, u32); 2] = [
@@ -2075,9 +2075,9 @@ async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, compon
 
 // --- NFSv4.1 pNFS topology probe ---
 
-/// Probe NFSv4.1 EXCHANGE_ID for pNFS MDS capability, then attempt GETDEVICELIST.
+/// Probe NFSv4.1 `EXCHANGE_ID` for pNFS MDS capability, then attempt GETDEVICELIST.
 ///
-/// EXCHANGE_ID (RFC 5661 S18.35) returns server capability flags. When the server
+/// `EXCHANGE_ID` (RFC 5661 S18.35) returns server capability flags. When the server
 /// advertises pNFS MDS role, GETDEVICELIST enumerates data-server device IDs, which
 /// reveals the pNFS topology (data-server addresses the attacker may also reach).
 ///
@@ -2086,7 +2086,7 @@ async fn probe_pnfs_topology(addr: SocketAddr, nfs_port: u16, findings: &mut Vec
     use crate::proto::nfs4::compound::Nfs4DirectClient;
     use crate::proto::nfs4::types::{CompoundBuilder, ResOpData};
 
-    /// EXCHGID4_FLAG_USE_PNFS_MDS (RFC 5661 S18.35.3, bit 17 = 0x0002_0000).
+    /// `EXCHGID4_FLAG_USE_PNFS_MDS` (RFC 5661 S18.35.3, bit 17 = `0x0002_0000`).
     const EXCHGID4_FLAG_USE_PNFS_MDS: u32 = 0x0002_0000;
 
     let nfs4_addr = SocketAddr::new(addr.ip(), nfs_port);
@@ -2258,14 +2258,14 @@ async fn check_nfs4_secinfo_per_path(addr: SocketAddr, nfs_port: u16, export_pat
 
 // --- NFSv4 FATTR4_SEC_LABEL probe ---
 
-/// Probe the export root for FATTR4_SEC_LABEL (SELinux labels, RFC 7862 S12.2.4).
+/// Probe the export root for `FATTR4_SEC_LABEL` (SELinux labels, RFC 7862 S12.2.4).
 ///
 /// If the server supports labeled NFS, the security label attribute carries the
-/// MAC label (e.g., "system_u:object_r:nfs_t:s0") for each file. The presence
+/// MAC label (e.g., "`system_u:object_r:nfs_t:s0`") for each file. The presence
 /// of labels is security-relevant: it reveals the SELinux policy structure and
 /// whether labeled NFS is active.
 ///
-/// Best-effort: silently returns if GETATTR for sec_label is not supported.
+/// Best-effort: silently returns if GETATTR for `sec_label` is not supported.
 async fn check_nfs4_sec_label(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
     use crate::proto::nfs4::types::{AttrRequest, CompoundBuilder, ResOpData};
@@ -2325,7 +2325,7 @@ async fn check_nfs4_sec_label(addr: SocketAddr, nfs_port: u16, export_path: &str
 /// what extended metadata the server stores and exposes.
 ///
 /// Best-effort: silently returns if the server does not support named attributes
-/// (NFS4ERR_NOTSUPP) or if no named attributes exist (NFS4ERR_NOENT).
+/// (`NFS4ERR_NOTSUPP`) or if no named attributes exist (`NFS4ERR_NOENT`).
 async fn check_nfs4_xattrs(addr: SocketAddr, nfs_port: u16, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
     use crate::proto::nfs4::types::{AttrRequest, CompoundBuilder, ResOpData};
@@ -2393,8 +2393,8 @@ async fn check_nfs4_xattrs(addr: SocketAddr, nfs_port: u16, export_path: &str, f
 /// Probe whether the server enforces stronger auth than AUTH_SYS at the NFS
 /// operation level.
 ///
-/// MOUNT may accept AUTH_SYS (returning a handle and auth_flavors) while the
-/// NFS server rejects AUTH_SYS operations with AUTH_TOOWEAK (RFC 5531 S9).
+/// MOUNT may accept AUTH_SYS (returning a handle and `auth_flavors`) while the
+/// NFS server rejects AUTH_SYS operations with `AUTH_TOOWEAK` (RFC 5531 S9).
 /// This catches the case where Kerberos is enforced for NFS operations but not
 /// for MOUNT, which is common in mixed environments.
 async fn check_auth_tooweak(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
@@ -2470,7 +2470,7 @@ async fn check_auth_none_leak(addr: SocketAddr, nfs_port: u16, root_fh: &FileHan
 /// Probe whether the NFS server supports RPC-with-TLS (RFC 9289).
 ///
 /// Sends a NULL RPC with an empty AUTH_TLS (flavor 7) credential and an empty
-/// AUTH_NONE verifier. If the server responds with MSG_ACCEPTED and an AUTH_NONE
+/// AUTH_NONE verifier. If the server responds with `MSG_ACCEPTED` and an AUTH_NONE
 /// reply verifier holding "STARTTLS", TLS is available and F-3.8 is reported;
 /// `check_plaintext_transport` does not use the result.
 async fn check_auth_tls(addr: SocketAddr, nfs_port: u16, findings: &mut Vec<Finding>, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) {
@@ -2571,9 +2571,9 @@ async fn check_pathconf(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &s
 
 // --- NFSv4.1 EXCHANGE_ID fingerprinting ---
 
-/// Probe the server's NFSv4.1 EXCHANGE_ID to extract the implementation identity.
+/// Probe the server's NFSv4.1 `EXCHANGE_ID` to extract the implementation identity.
 ///
-/// EXCHANGE_ID (op 42, RFC 5661 S18.35) is a v4.1 operation that returns the
+/// `EXCHANGE_ID` (op 42, RFC 5661 S18.35) is a v4.1 operation that returns the
 /// server's vendor string, build date, capability flags, and state protection
 /// policy. This is the most authoritative fingerprint available -- it comes
 /// directly from the NFS server's self-reported identity rather than behavioral
@@ -2583,8 +2583,8 @@ async fn check_pathconf(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &s
 /// `check_webnfs_public_handle`), building a minorversion=1 COMPOUND since the
 /// library `compound()` helpers hardcode minorversion=0.
 ///
-/// Returns `None` when the server does not support NFSv4.1 (NFS4ERR_MINOR_VERS_MISMATCH,
-/// NFS4ERR_OP_ILLEGAL, or connection failure).
+/// Returns `None` when the server does not support NFSv4.1 (`NFS4ERR_MINOR_VERS_MISMATCH`,
+/// `NFS4ERR_OP_ILLEGAL`, or connection failure).
 async fn probe_exchange_id(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>, stealth: &StealthConfig, timeout: std::time::Duration) -> Option<String> {
     use onc_rpc_client::RpcTransport as _;
     use onc_rpc_client::transport::direct::DirectTransport;
@@ -2676,7 +2676,7 @@ const FSF3_HOMOGENEOUS: u32 = 0x0008;
 #[expect(dead_code, reason = "referenced in evidence formatting only")]
 const FSF3_CANSETTIME: u32 = 0x0010;
 
-/// Extract FSINFO time_delta and properties bitmask.
+/// Extract FSINFO `time_delta` and properties bitmask.
 ///
 /// `time_delta` of {0, 1000} (1-microsecond) is a non-Linux fingerprint signal
 /// (Linux uses nanosecond granularity). Missing `FSF3_LINK`/`FSF3_SYMLINK`
@@ -2945,12 +2945,12 @@ async fn check_rquota(portmap: Option<&PortmapClient>, addr: SocketAddr, export_
 /// Fingerprint the NFS server implementation by sending a zero-length filename LOOKUP.
 ///
 /// RFC 1813 sec. 3.2 says LOOKUP with a null-string filename must return
-/// NFS3ERR_ACCES.  Linux knfsd rejects the request at the XDR decode layer
-/// before the NFS procedure runs, surfacing as RPC GARBAGE_ARGS instead.
+/// `NFS3ERR_ACCES`.  Linux knfsd rejects the request at the XDR decode layer
+/// before the NFS procedure runs, surfacing as RPC `GARBAGE_ARGS` instead.
 /// This one-call divergence is an unauthenticated, cheap implementation
 /// discriminator:
-///   - NFS3ERR_ACCES  -> spec-conformant (Solaris, NetApp, FreeBSD)
-///   - GARBAGE_ARGS   -> Linux knfsd (XDR-level rejection)
+///   - `NFS3ERR_ACCES`  -> spec-conformant (Solaris, NetApp, FreeBSD)
+///   - `GARBAGE_ARGS`   -> Linux knfsd (XDR-level rejection)
 ///   - other NFS status / RPC error -> unknown / atypical implementation
 async fn check_null_filename_fingerprint(nfs3: &Nfs3Client, root_fh: &FileHandle) -> String {
     use onc_rpc_client::RpcError;
@@ -2990,7 +2990,7 @@ async fn check_null_filename_fingerprint(nfs3: &Nfs3Client, root_fh: &FileHandle
 
 /// F-5.14: POSIX ACL entries reveal access grants beyond mode bits.
 ///
-/// Probes the NFS_ACL sideband protocol (program 100227 v3, GETACL proc 1)
+/// Probes the `NFS_ACL` sideband protocol (program 100227 v3, GETACL proc 1)
 /// on the NFS port. If the server returns named USER or GROUP ACL entries,
 /// those UIDs/GIDs have access paths invisible to mode-bit analysis.
 async fn check_nfs_acl(addr: SocketAddr, nfs_port: u16, export_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) {
@@ -3219,8 +3219,8 @@ async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &
     ));
 }
 
-/// Verify an NFSv4 file handle points to the filesystem root by LOOKUPing
-/// well-known top-level entries (etc, bin, usr, var, lib).
+/// Verify an NFSv4 file handle points to the filesystem root by sending
+/// LOOKUP for well-known top-level entries (etc, bin, usr, var, lib).
 async fn nfs4_verify_root(client: &mut crate::proto::nfs4::compound::Nfs4DirectClient, fh: &[u8]) -> bool {
     use crate::proto::nfs4::types::ArgOp;
     for name in ["etc", "bin", "usr", "var", "lib"] {
