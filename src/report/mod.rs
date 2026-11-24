@@ -67,7 +67,6 @@ const fn severity_weight(sev: Severity) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::pedantic, reason = "unit test  --  lints are suppressed per project policy")]
     use super::*;
     use crate::engine::analyzer::ExportAnalysis;
 

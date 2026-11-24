@@ -235,7 +235,6 @@ fn is_permission_denied(e: &anyhow::Error) -> bool {
 // `significant_drop_tightening` is inherent to the credential ladder
 // closures: each rung clones captured values fresh, but a single rung
 // looks "redundant" to clippy.
-#[expect(clippy::significant_drop_tightening, reason = "credential ladder closures")]
 impl<O: ShellOps> NfsFuse<O> {
     /// Create a new FUSE adapter from a config bundle.
     #[must_use]

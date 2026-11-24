@@ -83,11 +83,10 @@ pub(crate) struct AnalyzeArgs {
     pub allow_write: bool,
 
     /// Emit machine-readable JSON instead of human-readable output. With no value
-    /// it goes to stdout (`nfswolf analyze target --json > results.json`); with a
-    /// path it is written to that file, matching `scan --json <FILE>`.
-    #[arg(long, value_name = "FILE", num_args = 0..=1, help_heading = H_OUTPUT)]
-    #[expect(clippy::option_option, reason = "clap optional-value flag: None = absent, Some(None) = --json (stdout), Some(Some(path)) = --json FILE")]
-    pub json: Option<Option<PathBuf>>,
+    /// or `-` it goes to stdout (`nfswolf analyze target --json > results.json`);
+    /// with a path it is written to that file, matching `scan --json <FILE>`.
+    #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "-", help_heading = H_OUTPUT)]
+    pub json: Option<PathBuf>,
 }
 
 impl AnalyzeArgs {
@@ -168,14 +167,13 @@ pub(crate) async fn run(args: AnalyzeArgs, globals: &GlobalOpts) -> anyhow::Resu
 
     if let Some(dest) = &args.json {
         let json = serde_json::to_string_pretty(&all_results)?;
-        match dest {
-            Some(path) => {
-                std::fs::write(path, &json)?;
-                if !globals.quiet {
-                    eprintln!("{}", crate::output::status_ok(&format!("JSON written -> {}", path.display())));
-                }
-            },
-            None => println!("{json}"),
+        if dest.as_os_str() == "-" {
+            println!("{json}");
+        } else {
+            std::fs::write(dest, &json)?;
+            if !globals.quiet {
+                eprintln!("{}", crate::output::status_ok(&format!("JSON written -> {}", dest.display())));
+            }
         }
     }
 
@@ -303,4 +301,25 @@ fn print_result(r: &AnalysisResult) {
     println!();
     crate::output::print_findings(&r.findings);
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+
+    fn json_dest(args: &[&str]) -> Option<PathBuf> {
+        AnalyzeArgs::try_parse_from(args).unwrap().json
+    }
+
+    /// Absent means console output; a bare `--json` or `--json -` means
+    /// stdout; `--json FILE` names the file.
+    #[test]
+    fn json_flag_forms() {
+        assert_eq!(json_dest(&["analyze", "host"]), None);
+        assert_eq!(json_dest(&["analyze", "host", "--json"]), Some(PathBuf::from("-")));
+        assert_eq!(json_dest(&["analyze", "host", "--json", "-"]), Some(PathBuf::from("-")));
+        assert_eq!(json_dest(&["analyze", "host", "--json", "out.json"]), Some(PathBuf::from("out.json")));
+    }
 }

@@ -16,7 +16,9 @@ use onc_xdr::Pack;
 
 use crate::proto::nfs4::{Nfs4Client, PooledNfs4 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellFsStat, ShellHandle, ShellOps, ShellSetAttr, WriteReply, observe_entries, try_with_escalation};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
+#[cfg(feature = "fuse")]
+use super::ops::{ShellFsStat, ShellSetAttr};
 
 /// Global counter for unique NFSv4 client names (prevents SETCLIENTID collisions).
 static V4_INSTANCE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -59,7 +61,7 @@ impl V4Ops {
             // from with_credential() get distinct server-side clientids and
             // don't stomp each other's seqid counters (NFS4ERR_BAD_SEQID).
             let client_name = format!("nfswolf-{}", self.instance_id);
-            let sess = self.client.establish(&client_name, "0.0.0.0.0.0").await.map_err(v4_err)?;
+            let sess = self.client.establish(&client_name, "0.0.0.0.0.0").await.map_err(|e| v4_err(&e))?;
             *guard = Some(sess);
         }
         Ok(())
@@ -165,10 +167,13 @@ fn v4_info(info: &Nfs4FileInfo) -> ShellFileInfo {
         size: info.size.unwrap_or(0),
         fileid: info.fileid.unwrap_or(0),
         atime_secs: info.time_access.map_or(0, |(s, _)| u64::try_from(s).unwrap_or(0)),
+        #[cfg(feature = "fuse")]
         atime_nsecs: info.time_access.map_or(0, |(_, ns)| ns),
         mtime_secs: info.time_modify.map_or(0, |(s, _)| u64::try_from(s).unwrap_or(0)),
+        #[cfg(feature = "fuse")]
         mtime_nsecs: info.time_modify.map_or(0, |(_, ns)| ns),
         ctime_secs: info.time_metadata.map_or(0, |(s, _)| u64::try_from(s).unwrap_or(0)),
+        #[cfg(feature = "fuse")]
         ctime_nsecs: info.time_metadata.map_or(0, |(_, ns)| ns),
         used: info.size.unwrap_or(0),
         rdev: (0, 0),
@@ -186,10 +191,9 @@ fn parse_v4_owner_id(owner: Option<&str>) -> u32 {
 }
 
 /// Convert an `Nfs4Error` to `anyhow::Error`, attaching `ShellError` for FUSE errno mapping.
-#[expect(clippy::needless_pass_by_value, reason = "map_err requires FnOnce(E) -> F")]
-fn v4_err<E: std::fmt::Display>(e: Nfs4Error<E>) -> anyhow::Error {
+fn v4_err<E: std::fmt::Display>(e: &Nfs4Error<E>) -> anyhow::Error {
     use crate::shell::ops::ShellError;
-    match &e {
+    match e {
         Nfs4Error::Status(status) => {
             let se: ShellError = (*status).into();
             anyhow::Error::new(se).context(format!("{e}"))
@@ -271,6 +275,7 @@ fn pack_fattr4(fattr: &Fattr4) -> Vec<u8> {
     buf
 }
 
+#[cfg(feature = "fuse")]
 /// Build an `Fattr4` from a `ShellSetAttr` for SETATTR.
 ///
 /// Encodes mode (attr 33), owner (attr 36), owner_group (attr 37), and size
@@ -324,7 +329,7 @@ impl ShellOps for V4Ops {
                 let c = self.make_v4(&id);
                 let d = dir_bytes.clone();
                 let name = name.to_owned();
-                async move { c.lookup(&d, &name).await.map_err(v4_err) }
+                async move { c.lookup(&d, &name).await.map_err(|e| v4_err(&e)) }
             },
             "NFS4ERR_ACCESS: lookup denied (exhausted credential ladder)",
         )
@@ -337,7 +342,7 @@ impl ShellOps for V4Ops {
     async fn lookup_path(&self, start: &ShellHandle, path: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         let components: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         if components.is_empty() {
-            let info = self.client.getattr(start.as_bytes()).await.map_err(v4_err)?;
+            let info = self.client.getattr(start.as_bytes()).await.map_err(|e| v4_err(&e))?;
             return Ok((start.clone(), v4_info(&info)));
         }
         // Walk component-by-component to handle ".." properly and get the
@@ -379,12 +384,12 @@ impl ShellOps for V4Ops {
             }
         }
         // All components were "." -- return start with fresh attrs.
-        let info = self.client.getattr(cur.as_bytes()).await.map_err(v4_err)?;
+        let info = self.client.getattr(cur.as_bytes()).await.map_err(|e| v4_err(&e))?;
         Ok((cur, v4_info(&info)))
     }
 
     async fn getattr(&self, fh: &ShellHandle) -> anyhow::Result<ShellFileInfo> {
-        let info = self.client.getattr(fh.as_bytes()).await.map_err(v4_err)?;
+        let info = self.client.getattr(fh.as_bytes()).await.map_err(|e| v4_err(&e))?;
         Ok(v4_info(&info))
     }
 
@@ -470,35 +475,35 @@ impl ShellOps for V4Ops {
     }
 
     async fn mkdir(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
-        let (fh, _) = self.client.mkdir(dir.as_bytes(), name).await.map_err(v4_err)?;
+        let (fh, _) = self.client.mkdir(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         // Set the requested mode -- CREATE with empty attrs leaves the server's default.
         drop(self.client.setattr(&fh, Stateid4::ANONYMOUS, fattr4_with_mode(mode)).await);
         Ok(ShellHandle(fh))
     }
 
     async fn remove(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(v4_err)?;
+        let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn rmdir(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
         // NFSv4 uses REMOVE for both files and directories (RFC 7530 S16.26).
-        let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(v4_err)?;
+        let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn rename(&self, from_dir: &ShellHandle, from: &str, to_dir: &ShellHandle, to: &str) -> anyhow::Result<()> {
-        let _cinfo = self.client.rename(from_dir.as_bytes(), from, to_dir.as_bytes(), to).await.map_err(v4_err)?;
+        let _cinfo = self.client.rename(from_dir.as_bytes(), from, to_dir.as_bytes(), to).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn symlink(&self, dir: &ShellHandle, name: &str, target: &str) -> anyhow::Result<()> {
-        let _new = self.client.symlink(dir.as_bytes(), name, target).await.map_err(v4_err)?;
+        let _new = self.client.symlink(dir.as_bytes(), name, target).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        let _cinfo = self.client.link(fh.as_bytes(), dir.as_bytes(), name).await.map_err(v4_err)?;
+        let _cinfo = self.client.link(fh.as_bytes(), dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
@@ -506,7 +511,9 @@ impl ShellOps for V4Ops {
         let objtype = match dev_type {
             ShellDeviceType::Char => CreateType4::Chr { specdata1: major, specdata2: minor },
             ShellDeviceType::Block => CreateType4::Blk { specdata1: major, specdata2: minor },
+            #[cfg(feature = "fuse")]
             ShellDeviceType::Fifo => CreateType4::Fifo,
+            #[cfg(feature = "fuse")]
             ShellDeviceType::Socket => CreateType4::Sock,
         };
         let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Create { objtype, objname: name.to_owned(), createattrs: fattr4_with_mode(mode) }, ArgOp::Getfh];
@@ -521,16 +528,16 @@ impl ShellOps for V4Ops {
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
-        self.client.readlink(fh.as_bytes()).await.map_err(v4_err)
+        self.client.readlink(fh.as_bytes()).await.map_err(|e| v4_err(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
-        let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr4_with_mode(mode)).await.map_err(v4_err)?;
+        let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr4_with_mode(mode)).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn set_owner(&self, fh: &ShellHandle, uid: Option<u32>, gid: Option<u32>) -> anyhow::Result<()> {
-        let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr4_with_owner(uid, gid)).await.map_err(v4_err)?;
+        let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr4_with_owner(uid, gid)).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
@@ -584,25 +591,28 @@ impl ShellOps for V4Ops {
     }
 
     async fn write_verifier(&self, fh: &ShellHandle) -> anyhow::Result<Option<[u8; 8]>> {
-        let verf = self.client.commit(fh.as_bytes(), 0, 0).await.map_err(v4_err)?;
+        let verf = self.client.commit(fh.as_bytes(), 0, 0).await.map_err(|e| v4_err(&e))?;
         Ok(Some(verf))
     }
 
     // -- FUSE-required operations --
 
+    #[cfg(feature = "fuse")]
     async fn access(&self, fh: &ShellHandle, mask: u32) -> anyhow::Result<u32> {
-        let (_supported, granted) = self.client.access(fh.as_bytes(), mask).await.map_err(v4_err)?;
+        let (_supported, granted) = self.client.access(fh.as_bytes(), mask).await.map_err(|e| v4_err(&e))?;
         Ok(granted)
     }
 
+    #[cfg(feature = "fuse")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let fattr = shell_setattr_to_fattr4(&attrs);
-        let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr).await.map_err(v4_err)?;
+        let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr).await.map_err(|e| v4_err(&e))?;
         // Fetch fresh attrs after the change.
-        let info = self.client.getattr(fh.as_bytes()).await.map_err(v4_err)?;
+        let info = self.client.getattr(fh.as_bytes()).await.map_err(|e| v4_err(&e))?;
         Ok(v4_info(&info))
     }
 
+    #[cfg(feature = "fuse")]
     async fn statfs(&self, fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
         // Request space attributes via GETATTR with bits 10-12 of word 1
         // (space_avail=42, space_free=43, space_total=44).
@@ -619,11 +629,13 @@ impl ShellOps for V4Ops {
         Ok(ShellFsStat { total_bytes: total, free_bytes: free, avail_bytes: avail, total_files: 0, free_files: 0, block_size: 4096 })
     }
 
+    #[cfg(feature = "fuse")]
     async fn commit(&self, fh: &ShellHandle) -> anyhow::Result<()> {
-        let _verf = self.client.commit(fh.as_bytes(), 0, 0).await.map_err(v4_err)?;
+        let _verf = self.client.commit(fh.as_bytes(), 0, 0).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
+    #[cfg(feature = "fuse")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self {
         let mut ops = Self::new(Arc::new(self.client.with_credential(id.credential(hostname), id.uid, id.gid)));
         ops.cred_cache = self.cred_cache.sharing_observations();
@@ -677,7 +689,7 @@ async fn getattr_owner_v4(client: &Nfs4Client, fh: &[u8]) -> Option<((u32, u32),
 }
 
 async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
-    let entries = rd_client.readdir_plus(dir.as_bytes()).await.map_err(v4_err)?;
+    let entries = rd_client.readdir_plus(dir.as_bytes()).await.map_err(|e| v4_err(&e))?;
 
     let dot_info = base_client.getattr(dir.as_bytes()).await.ok().map(|i| v4_info(&i));
     let mut result = vec![ShellEntry { name: ".".to_owned(), info: dot_info, handle: Some(dir.clone()) }];
@@ -704,7 +716,7 @@ async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &She
 }
 
 async fn read_at_v4(client: &Nfs4Client, fh: &[u8], offset: u64, count: u32) -> anyhow::Result<ReadReply> {
-    let (data, eof) = client.read_chunk(fh, offset, count).await.map_err(v4_err)?;
+    let (data, eof) = client.read_chunk(fh, offset, count).await.map_err(|e| v4_err(&e))?;
     Ok(ReadReply { data, eof })
 }
 

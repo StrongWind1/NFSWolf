@@ -40,17 +40,23 @@ pub(crate) enum Credential {
     /// AUTH_SHORT: server-issued opaque session token (RFC 1057 S9.2).
     Short(Vec<u8>),
     /// Pre-built opaque_auth for AUTH_DH or other raw credential injection.
-    #[cfg_attr(not(feature = "auth-dh"), expect(dead_code, reason = "constructed when auth-dh feature is enabled"))]
+    #[cfg(feature = "auth-dh")]
     Raw(opaque_auth<'static>),
 }
 
 impl Credential {
+    /// The AUTH_SYS credential, if this is one.
+    pub(crate) const fn as_sys(&self) -> Option<&AuthSys> {
+        if let Self::Sys(auth) = self { Some(auth) } else { None }
+    }
+
     /// Encode for the wire, consuming a fresh stamp for AUTH_SYS.
     pub(crate) fn to_opaque_auth(&self) -> opaque_auth<'static> {
         match self {
             Self::None => opaque_auth::default(),
             Self::Sys(auth) => auth.to_opaque_auth(next_stamp()),
             Self::Short(token) => onc_rpc_client::auth::short_credential(token),
+            #[cfg(feature = "auth-dh")]
             Self::Raw(auth) => auth.clone(),
         }
     }

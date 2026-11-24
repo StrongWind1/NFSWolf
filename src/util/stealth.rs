@@ -51,7 +51,6 @@ impl StealthConfig {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::pedantic, reason = "unit test  --  lints are suppressed per project policy")]
     use super::*;
 
     #[test]

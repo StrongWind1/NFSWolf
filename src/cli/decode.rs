@@ -33,17 +33,20 @@ pub(crate) fn run(args: &DecodeArgs) -> anyhow::Result<()> {
 
     // AWS Storage Gateway S3 File Gateway: custom format, not knfsd.
     if os == crate::engine::file_handle::OsGuess::AwsStorageGateway {
-        return decode_aws_file_gateway(&bytes);
+        decode_aws_file_gateway(&bytes);
+        return Ok(());
     }
 
     // NetApp ONTAP (WAFL): 44-byte handles, completely different from knfsd.
     if os == crate::engine::file_handle::OsGuess::NetAppOntap {
-        return decode_netapp_ontap(&bytes);
+        decode_netapp_ontap(&bytes);
+        return Ok(());
     }
 
     // Amazon EFS: 128-byte opaque handles.
     if os == crate::engine::file_handle::OsGuess::AmazonEfs {
-        return decode_amazon_efs(&bytes);
+        decode_amazon_efs(&bytes);
+        return Ok(());
     }
 
     // Header (bytes 0-3)
@@ -366,8 +369,7 @@ fn decode_zfs_fileid(data: &[u8]) {
 ///
 /// The STALE/BADHANDLE oracle works: a non-existent share index returns STALE,
 /// an invalid format (e.g. all zeros at byte 0) returns BADHANDLE.
-#[expect(clippy::unnecessary_wraps, reason = "signature matches run() return type for early return")]
-fn decode_aws_file_gateway(raw: &[u8]) -> anyhow::Result<()> {
+fn decode_aws_file_gateway(raw: &[u8]) {
     println!("  {}", "AWS Storage Gateway S3 File Gateway".bold().underline());
     println!("    {} Not a Linux knfsd handle. Custom AWS appliance format.", "[FGW]".bold().yellow());
     println!();
@@ -397,8 +399,6 @@ fn decode_aws_file_gateway(raw: &[u8]) -> anyhow::Result<()> {
     println!("    NFSv4 LOOKUPP escapes the export boundary and discovers sibling shares.");
     println!("    Handles are bearer tokens: a handle from one share works without mounting it.");
     println!();
-
-    Ok(())
 }
 
 /// Decode a NetApp ONTAP (WAFL) file handle.
@@ -419,8 +419,7 @@ fn decode_aws_file_gateway(raw: &[u8]) -> anyhow::Result<()> {
 ///
 /// Oracle: STALE for wrong volume ID (right structure), BADHANDLE for zeroed
 /// generation or truncated handles.  Stricter than Linux knfsd.
-#[expect(clippy::unnecessary_wraps, reason = "signature matches run() return type for early return")]
-fn decode_netapp_ontap(raw: &[u8]) -> anyhow::Result<()> {
+fn decode_netapp_ontap(raw: &[u8]) {
     println!("  {}", "NetApp ONTAP (WAFL)".bold().underline());
     println!("    {} Not a Linux knfsd handle. NetApp WAFL file handle format.", "[ONTAP]".bold().yellow());
     println!();
@@ -477,8 +476,6 @@ fn decode_netapp_ontap(raw: &[u8]) -> anyhow::Result<()> {
         println!("    This is a directory root (file == parent). Likely a MOUNT export root.");
     }
     println!();
-
-    Ok(())
 }
 
 /// Decode an Amazon EFS file handle.
@@ -487,8 +484,7 @@ fn decode_netapp_ontap(raw: &[u8]) -> anyhow::Result<()> {
 /// They are the maximum NFS handle size (NFS4_FHSIZE) and are not forgeable.
 /// The 64-bit inode numbers reported by GETATTR are large random values, not
 /// sequential, confirming handles cannot be predicted from inode enumeration.
-#[expect(clippy::unnecessary_wraps, reason = "signature matches run() return type for early return")]
-fn decode_amazon_efs(raw: &[u8]) -> anyhow::Result<()> {
+fn decode_amazon_efs(raw: &[u8]) {
     println!("  {}", "Amazon Elastic File System (EFS)".bold().underline());
     println!("    {} Opaque 128-byte handle. Not a Linux knfsd format.", "[EFS]".bold().yellow());
     println!();
@@ -516,6 +512,4 @@ fn decode_amazon_efs(raw: &[u8]) -> anyhow::Result<()> {
     println!("    There are no export boundaries to escape -- the entire file system is");
     println!("    one flat namespace. The attack surface is uid/gid trust, not handle forgery.");
     println!();
-
-    Ok(())
 }

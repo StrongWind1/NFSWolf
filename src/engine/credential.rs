@@ -282,7 +282,6 @@ pub(crate) fn credential_ladder_with(caller: (u32, u32), owner: Option<(u32, u32
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::pedantic, reason = "unit test  --  lints are suppressed per project policy")]
     use super::*;
 
     #[test]

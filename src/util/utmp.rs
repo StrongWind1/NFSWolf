@@ -285,7 +285,6 @@ fn read_cstr_at(buf: &[u8], off: usize, len: usize) -> Option<String> {
 }
 
 #[cfg(test)]
-#[expect(clippy::pedantic, reason = "unit test  --  lints are suppressed per project policy")]
 mod tests {
     use super::*;
 

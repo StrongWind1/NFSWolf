@@ -9,7 +9,9 @@ use onc_xdr::Opaque;
 use crate::proto::nfs3::types::{DirEntryPlus, FileAttrs, FileHandle, FileType};
 use crate::proto::nfs3::{Nfs3Client, PooledNfs3 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellFsStat, ShellHandle, ShellOps, ShellSetAttr, ShellTimeSpec, WriteReply, observe_entries, try_with_escalation};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
+#[cfg(feature = "fuse")]
+use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
 
 /// NFSv3 backend wrapping a pooled `Nfs3Client` with credential escalation.
 pub(crate) struct V3Ops {
@@ -60,10 +62,13 @@ fn v3_info(a: &FileAttrs) -> ShellFileInfo {
         size: a.size,
         fileid: a.fileid,
         atime_secs: u64::from(a.atime.seconds),
+        #[cfg(feature = "fuse")]
         atime_nsecs: a.atime.nseconds,
         mtime_secs: u64::from(a.mtime.seconds),
+        #[cfg(feature = "fuse")]
         mtime_nsecs: a.mtime.nseconds,
         ctime_secs: u64::from(a.ctime.seconds),
+        #[cfg(feature = "fuse")]
         ctime_nsecs: a.ctime.nseconds,
         used: a.used,
         rdev: a.rdev,
@@ -79,8 +84,7 @@ fn is_nfs_acces(e: &anyhow::Error) -> bool {
     msg.contains("NFS3ERR_ACCES") || msg.contains("NFS3ERR_PERM")
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "map_err requires FnOnce(E) -> F")]
-fn fault_to_anyhow<E: std::fmt::Display>(e: Nfs3Fault<E>) -> anyhow::Error {
+fn fault_to_anyhow<E: std::fmt::Display>(e: &Nfs3Fault<E>) -> anyhow::Error {
     use crate::shell::ops::ShellError;
     match e.status() {
         Some(nfs_err) => {
@@ -107,10 +111,10 @@ impl ShellOps for V3Ops {
                 let dir = dir3.clone();
                 let name = name.to_owned();
                 async move {
-                    let (fh, attrs_opt) = c.resolve(&dir, &name).await.map_err(fault_to_anyhow)?;
+                    let (fh, attrs_opt) = c.resolve(&dir, &name).await.map_err(|e| fault_to_anyhow(&e))?;
                     let attrs = match attrs_opt {
                         Some(a) => a,
-                        None => c.attrs(&fh).await.map_err(fault_to_anyhow)?,
+                        None => c.attrs(&fh).await.map_err(|e| fault_to_anyhow(&e))?,
                     };
                     Ok((fh, attrs))
                 }
@@ -140,7 +144,7 @@ impl ShellOps for V3Ops {
     }
 
     async fn getattr(&self, fh: &ShellHandle) -> anyhow::Result<ShellFileInfo> {
-        let attrs = self.nfs3.attrs(&to_v3_fh(fh)).await.map_err(fault_to_anyhow)?;
+        let attrs = self.nfs3.attrs(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(v3_info(&attrs))
     }
 
@@ -184,12 +188,12 @@ impl ShellOps for V3Ops {
     }
 
     async fn write_chunk(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<u32> {
-        let ack = self.nfs3.write_at(&to_v3_fh(fh), offset, data, stable_how::FILE_SYNC).await.map_err(fault_to_anyhow)?;
+        let ack = self.nfs3.write_at(&to_v3_fh(fh), offset, data, stable_how::FILE_SYNC).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(ack.count)
     }
 
     async fn write_unstable(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<WriteReply> {
-        let ack = self.nfs3.write_at(&to_v3_fh(fh), offset, data, stable_how::UNSTABLE).await.map_err(fault_to_anyhow)?;
+        let ack = self.nfs3.write_at(&to_v3_fh(fh), offset, data, stable_how::UNSTABLE).await.map_err(|e| fault_to_anyhow(&e))?;
         // A server may commit more durably than asked (RFC 1813 sec. 3.3.7).
         let stable = ack.committed != stable_how::UNSTABLE;
         Ok(WriteReply { count: ack.count, stable, verifier: Some(ack.verifier) })
@@ -211,39 +215,39 @@ impl ShellOps for V3Ops {
     }
 
     async fn create_file(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
-        if let Some(fh) = self.nfs3.create_file(&to_v3_fh(dir), name, sattr3_new_file(mode)).await.map_err(fault_to_anyhow)? {
+        if let Some(fh) = self.nfs3.create_file(&to_v3_fh(dir), name, sattr3_new_file(mode)).await.map_err(|e| fault_to_anyhow(&e))? {
             return Ok(from_v3_fh(&fh));
         }
-        let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(fault_to_anyhow)?;
+        let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(from_v3_fh(&fh))
     }
 
     async fn mkdir(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
-        if let Some(fh) = self.nfs3.create_dir(&to_v3_fh(dir), name, sattr3_with_mode(mode)).await.map_err(fault_to_anyhow)? {
+        if let Some(fh) = self.nfs3.create_dir(&to_v3_fh(dir), name, sattr3_with_mode(mode)).await.map_err(|e| fault_to_anyhow(&e))? {
             return Ok(from_v3_fh(&fh));
         }
-        let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(fault_to_anyhow)?;
+        let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(from_v3_fh(&fh))
     }
 
     async fn remove(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        self.nfs3.unlink(&to_v3_fh(dir), name).await.map_err(fault_to_anyhow)
+        self.nfs3.unlink(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn rmdir(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        self.nfs3.remove_dir(&to_v3_fh(dir), name).await.map_err(fault_to_anyhow)
+        self.nfs3.remove_dir(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn rename(&self, from_dir: &ShellHandle, from: &str, to_dir: &ShellHandle, to: &str) -> anyhow::Result<()> {
-        self.nfs3.rename_entry(&to_v3_fh(from_dir), from, &to_v3_fh(to_dir), to).await.map_err(fault_to_anyhow)
+        self.nfs3.rename_entry(&to_v3_fh(from_dir), from, &to_v3_fh(to_dir), to).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn symlink(&self, dir: &ShellHandle, name: &str, target: &str) -> anyhow::Result<()> {
-        self.nfs3.create_symlink(&to_v3_fh(dir), name, target, sattr3_with_mode(0o777)).await.map_err(fault_to_anyhow)
+        self.nfs3.create_symlink(&to_v3_fh(dir), name, target, sattr3_with_mode(0o777)).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        self.nfs3.hard_link(&to_v3_fh(fh), &to_v3_fh(dir), name).await.map_err(fault_to_anyhow)
+        self.nfs3.hard_link(&to_v3_fh(fh), &to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn mknod(&self, dir: &ShellHandle, name: &str, dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> anyhow::Result<ShellHandle> {
@@ -251,7 +255,9 @@ impl ShellOps for V3Ops {
         let what = match dev_type {
             ShellDeviceType::Char => mknoddata3::NF3CHR(devdata),
             ShellDeviceType::Block => mknoddata3::NF3BLK(devdata),
+            #[cfg(feature = "fuse")]
             ShellDeviceType::Fifo => mknoddata3::NF3FIFO(sattr3_with_mode(mode)),
+            #[cfg(feature = "fuse")]
             ShellDeviceType::Socket => mknoddata3::NF3SOCK(sattr3_with_mode(mode)),
         };
         let args = MKNOD3args { where_: diropargs3 { dir: to_v3_fh(dir).to_nfs_fh3(), name: filename3(Opaque::owned(name.as_bytes().to_vec())) }, what };
@@ -261,7 +267,7 @@ impl ShellOps for V3Ops {
                     Ok(ShellHandle(fh.data.into_owned()))
                 } else {
                     // Server didn't return a handle; look it up.
-                    let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(fault_to_anyhow)?;
+                    let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))?;
                     Ok(from_v3_fh(&fh))
                 }
             },
@@ -274,16 +280,16 @@ impl ShellOps for V3Ops {
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
-        self.nfs3.read_link(&to_v3_fh(fh)).await.map_err(fault_to_anyhow)
+        self.nfs3.read_link(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
-        self.nfs3.set_attrs(&to_v3_fh(fh), sattr3_with_mode(mode)).await.map_err(fault_to_anyhow)
+        self.nfs3.set_attrs(&to_v3_fh(fh), sattr3_with_mode(mode)).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn set_owner(&self, fh: &ShellHandle, uid: Option<u32>, gid: Option<u32>) -> anyhow::Result<()> {
         let attrs = sattr3 { mode: Nfs3Option::None, uid: uid.map_or(Nfs3Option::None, Nfs3Option::Some), gid: gid.map_or(Nfs3Option::None, Nfs3Option::Some), size: Nfs3Option::None, atime: set_atime::DONT_CHANGE, mtime: set_mtime::DONT_CHANGE };
-        self.nfs3.set_attrs(&to_v3_fh(fh), attrs).await.map_err(fault_to_anyhow)
+        self.nfs3.set_attrs(&to_v3_fh(fh), attrs).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     fn uid(&self) -> u32 {
@@ -331,34 +337,39 @@ impl ShellOps for V3Ops {
     }
 
     async fn write_verifier(&self, fh: &ShellHandle) -> anyhow::Result<Option<[u8; 8]>> {
-        let verf = self.nfs3.commit_verifier(&to_v3_fh(fh)).await.map_err(fault_to_anyhow)?;
+        let verf = self.nfs3.commit_verifier(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(Some(verf))
     }
 
     // -- FUSE-required operations --
 
+    #[cfg(feature = "fuse")]
     async fn access(&self, fh: &ShellHandle, mask: u32) -> anyhow::Result<u32> {
-        let granted = self.nfs3.check_access(&to_v3_fh(fh), mask).await.map_err(fault_to_anyhow)?;
+        let granted = self.nfs3.check_access(&to_v3_fh(fh), mask).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(granted)
     }
 
+    #[cfg(feature = "fuse")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let sa = shell_setattr_to_sattr3(&attrs);
-        self.nfs3.set_attrs(&to_v3_fh(fh), sa).await.map_err(fault_to_anyhow)?;
+        self.nfs3.set_attrs(&to_v3_fh(fh), sa).await.map_err(|e| fault_to_anyhow(&e))?;
         // SETATTR3res carries only wcc data, not full fattr3 -- fetch fresh attrs.
-        let a = self.nfs3.attrs(&to_v3_fh(fh)).await.map_err(fault_to_anyhow)?;
+        let a = self.nfs3.attrs(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(v3_info(&a))
     }
 
+    #[cfg(feature = "fuse")]
     async fn statfs(&self, fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
-        let fs = self.nfs3.stat_fs(&to_v3_fh(fh)).await.map_err(fault_to_anyhow)?;
+        let fs = self.nfs3.stat_fs(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(ShellFsStat { total_bytes: fs.total_bytes, free_bytes: fs.free_bytes, avail_bytes: fs.avail_bytes, total_files: fs.total_files, free_files: fs.free_files, block_size: 4096 })
     }
 
+    #[cfg(feature = "fuse")]
     async fn commit(&self, fh: &ShellHandle) -> anyhow::Result<()> {
-        self.nfs3.commit_range(&to_v3_fh(fh), 0, 0).await.map_err(fault_to_anyhow)
+        self.nfs3.commit_range(&to_v3_fh(fh), 0, 0).await.map_err(|e| fault_to_anyhow(&e))
     }
 
+    #[cfg(feature = "fuse")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self {
         let mut ops = Self::new(Arc::new(self.nfs3.with_credential(id.credential(hostname), id.uid, id.gid)));
         ops.cred_cache = self.cred_cache.sharing_observations();
@@ -447,6 +458,7 @@ async fn read_at_v3(nfs3: &Nfs3Client, fh: &FileHandle, offset: u64, count: u32)
     Ok(ReadReply { data: chunk.data, eof: chunk.eof })
 }
 
+#[cfg(feature = "fuse")]
 /// Convert a `ShellSetAttr` to the NFSv3 `sattr3` wire type.
 fn shell_setattr_to_sattr3(attrs: &ShellSetAttr) -> sattr3 {
     use nfs_v3::wire::nfstime3;

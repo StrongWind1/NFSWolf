@@ -6,7 +6,9 @@ use nfs_v2::wire::{FHSIZE, FType, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr};
 
 use crate::proto::nfs2::{Nfs2Client, PooledNfs2 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellFsStat, ShellHandle, ShellOps, ShellSetAttr, ShellTimeSpec, observe_entries, try_with_escalation};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation};
+#[cfg(feature = "fuse")]
+use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
 
 /// NFSv2 backend wrapping a `Nfs2Client` over `PooledTransport`.
 pub(crate) struct V2Ops {
@@ -67,10 +69,13 @@ fn v2_info(a: &Nfs2FileAttr) -> ShellFileInfo {
         size: u64::from(a.size),
         fileid: u64::from(a.fileid),
         atime_secs: u64::from(a.atime.seconds),
+        #[cfg(feature = "fuse")]
         atime_nsecs: a.atime.useconds.saturating_mul(1000),
         mtime_secs: u64::from(a.mtime.seconds),
+        #[cfg(feature = "fuse")]
         mtime_nsecs: a.mtime.useconds.saturating_mul(1000),
         ctime_secs: u64::from(a.ctime.seconds),
+        #[cfg(feature = "fuse")]
         ctime_nsecs: a.ctime.useconds.saturating_mul(1000),
         // NFSv2 reports disk usage in 512-byte blocks (RFC 1094 S2.3.5).
         used: u64::from(a.blocks) * 512,
@@ -80,8 +85,7 @@ fn v2_info(a: &Nfs2FileAttr) -> ShellFileInfo {
     }
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "map_err requires FnOnce(E) -> F")]
-fn v2err_to_anyhow<E: std::fmt::Display>(e: nfs_v2::Nfs2Error<E>) -> anyhow::Error {
+fn v2err_to_anyhow<E: std::fmt::Display>(e: &nfs_v2::Nfs2Error<E>) -> anyhow::Error {
     use crate::shell::ops::ShellError;
     match e.status() {
         Some(stat) => {
@@ -105,7 +109,7 @@ impl ShellOps for V2Ops {
             |id| {
                 let c = self.make_v2(&id);
                 let name = name.to_owned();
-                async move { c.lookup(&v2dir, &name).await.map_err(v2err_to_anyhow) }
+                async move { c.lookup(&v2dir, &name).await.map_err(|e| v2err_to_anyhow(&e)) }
             },
             "NFS2ERR_ACCES: lookup denied (exhausted credential ladder)",
         )
@@ -132,7 +136,7 @@ impl ShellOps for V2Ops {
     }
 
     async fn getattr(&self, fh: &ShellHandle) -> anyhow::Result<ShellFileInfo> {
-        let attrs = self.client.getattr(&to_v2_fh(fh)).await.map_err(v2err_to_anyhow)?;
+        let attrs = self.client.getattr(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(v2_info(&attrs))
     }
 
@@ -179,7 +183,7 @@ impl ShellOps for V2Ops {
         // write: it writes all of them or fails (RFC 1094 sec. 2.2.9).
         let data = data.get(..data.len().min(NFS2_MAXDATA as usize)).unwrap_or(data);
         // NFSv2 WRITE returns attrs we don't use; errors propagate via ?.
-        let _ = self.client.write(&to_v2_fh(fh), v2_offset(offset)?, data.to_vec()).await.map_err(v2err_to_anyhow)?;
+        let _ = self.client.write(&to_v2_fh(fh), v2_offset(offset)?, data.to_vec()).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(u32::try_from(data.len()).unwrap_or(u32::MAX))
     }
 
@@ -191,35 +195,35 @@ impl ShellOps for V2Ops {
         // Size 0 truncates a file that already exists: CREATE applies the
         // attributes to it (RFC 1094 sec. 2.2.10).
         let attrs = Nfs2SetAttr { size: 0, ..v2_sattr_mode(mode) };
-        let (fh, _) = self.client.create(&to_v2_fh(dir), name, &attrs).await.map_err(v2err_to_anyhow)?;
+        let (fh, _) = self.client.create(&to_v2_fh(dir), name, &attrs).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(from_v2_fh(&fh))
     }
 
     async fn mkdir(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
         let attrs = v2_sattr_mode(mode);
-        let (fh, _) = self.client.mkdir(&to_v2_fh(dir), name, &attrs).await.map_err(v2err_to_anyhow)?;
+        let (fh, _) = self.client.mkdir(&to_v2_fh(dir), name, &attrs).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(from_v2_fh(&fh))
     }
 
     async fn remove(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        self.client.remove(&to_v2_fh(dir), name).await.map_err(v2err_to_anyhow)
+        self.client.remove(&to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn rmdir(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        self.client.rmdir(&to_v2_fh(dir), name).await.map_err(v2err_to_anyhow)
+        self.client.rmdir(&to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn rename(&self, from_dir: &ShellHandle, from: &str, to_dir: &ShellHandle, to: &str) -> anyhow::Result<()> {
-        self.client.rename(&to_v2_fh(from_dir), from, &to_v2_fh(to_dir), to).await.map_err(v2err_to_anyhow)
+        self.client.rename(&to_v2_fh(from_dir), from, &to_v2_fh(to_dir), to).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn symlink(&self, dir: &ShellHandle, name: &str, target: &str) -> anyhow::Result<()> {
         let attrs = v2_sattr_mode(0o777);
-        self.client.symlink(&to_v2_fh(dir), name, target, &attrs).await.map_err(v2err_to_anyhow)
+        self.client.symlink(&to_v2_fh(dir), name, target, &attrs).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
-        self.client.link(&to_v2_fh(fh), &to_v2_fh(dir), name).await.map_err(v2err_to_anyhow)
+        self.client.link(&to_v2_fh(fh), &to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> anyhow::Result<ShellHandle> {
@@ -227,18 +231,18 @@ impl ShellOps for V2Ops {
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
-        self.client.readlink(&to_v2_fh(fh)).await.map_err(v2err_to_anyhow)
+        self.client.readlink(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
         // NFSv2 SETATTR returns attrs we don't use; errors propagate via ?.
-        let _ = self.client.setattr(&to_v2_fh(fh), &v2_sattr_mode(mode)).await.map_err(v2err_to_anyhow)?;
+        let _ = self.client.setattr(&to_v2_fh(fh), &v2_sattr_mode(mode)).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(())
     }
 
     async fn set_owner(&self, fh: &ShellHandle, uid: Option<u32>, gid: Option<u32>) -> anyhow::Result<()> {
         // NFSv2 SETATTR returns attrs we don't use; errors propagate via ?.
-        let _ = self.client.setattr(&to_v2_fh(fh), &v2_sattr_owner(uid, gid)).await.map_err(v2err_to_anyhow)?;
+        let _ = self.client.setattr(&to_v2_fh(fh), &v2_sattr_owner(uid, gid)).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(())
     }
 
@@ -292,20 +296,23 @@ impl ShellOps for V2Ops {
 
     // -- FUSE-required operations (v2 has no ACCESS or COMMIT) --
 
+    #[cfg(feature = "fuse")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let sa = shell_setattr_to_v2(&attrs);
-        let _ = self.client.setattr(&to_v2_fh(fh), &sa).await.map_err(v2err_to_anyhow)?;
+        let _ = self.client.setattr(&to_v2_fh(fh), &sa).await.map_err(|e| v2err_to_anyhow(&e))?;
         // Fetch fresh attrs after the change.
-        let a = self.client.getattr(&to_v2_fh(fh)).await.map_err(v2err_to_anyhow)?;
+        let a = self.client.getattr(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(v2_info(&a))
     }
 
+    #[cfg(feature = "fuse")]
     async fn statfs(&self, fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
-        let fs = self.client.statfs(&to_v2_fh(fh)).await.map_err(v2err_to_anyhow)?;
+        let fs = self.client.statfs(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))?;
         let bsize = u64::from(fs.bsize);
         Ok(ShellFsStat { total_bytes: u64::from(fs.blocks).saturating_mul(bsize), free_bytes: u64::from(fs.bfree).saturating_mul(bsize), avail_bytes: u64::from(fs.bavail).saturating_mul(bsize), total_files: 0, free_files: 0, block_size: fs.bsize })
     }
 
+    #[cfg(feature = "fuse")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self {
         let mut ops = Self::new(Arc::new(self.client.with_credential(id.credential(hostname), id.uid, id.gid)));
         ops.cred_cache = self.cred_cache.sharing_observations();
@@ -325,6 +332,7 @@ fn v2_sattr_owner(uid: Option<u32>, gid: Option<u32>) -> Nfs2SetAttr {
     Nfs2SetAttr { mode: SATTR_UNCHANGED, uid: uid.unwrap_or(SATTR_UNCHANGED), gid: gid.unwrap_or(SATTR_UNCHANGED), size: SATTR_UNCHANGED, atime: unchanged_time, mtime: unchanged_time }
 }
 
+#[cfg(feature = "fuse")]
 /// Convert a `ShellSetAttr` to the NFSv2 `Nfs2SetAttr` wire type.
 ///
 /// Fields set to `None` use the `SATTR_UNCHANGED` sentinel (RFC 1094 S2.3.6).
@@ -365,7 +373,7 @@ async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Resul
     let mut all_entries = Vec::new();
     let mut cookie = 0u32;
     loop {
-        let entries = client.readdir(dir, cookie, 4096).await.map_err(v2err_to_anyhow)?;
+        let entries = client.readdir(dir, cookie, 4096).await.map_err(|e| v2err_to_anyhow(&e))?;
         if entries.is_empty() {
             break;
         }
@@ -395,7 +403,7 @@ fn v2_offset(offset: u64) -> anyhow::Result<u32> {
 }
 
 async fn read_at_v2(client: &Nfs2Client, fh: &Nfs2FileHandle, offset: u64, count: u32) -> anyhow::Result<ReadReply> {
-    let (attrs, data) = client.read(fh, v2_offset(offset)?, count.min(NFS2_MAXDATA)).await.map_err(v2err_to_anyhow)?;
+    let (attrs, data) = client.read(fh, v2_offset(offset)?, count.min(NFS2_MAXDATA)).await.map_err(|e| v2err_to_anyhow(&e))?;
     // NFSv2 READ has no end-of-file flag, but it returns the file's current
     // attributes (RFC 1094 sec. 2.2.7), and reaching their size is the end.
     let eof = offset.saturating_add(data.len() as u64) >= u64::from(attrs.size);

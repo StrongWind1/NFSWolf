@@ -112,13 +112,13 @@ pub(crate) struct ShellFileInfo {
     pub size: u64,
     pub fileid: u64,
     pub atime_secs: u64,
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "read by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     pub atime_nsecs: u32,
     pub mtime_secs: u64,
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "read by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     pub mtime_nsecs: u32,
     pub ctime_secs: u64,
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "read by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     pub ctime_nsecs: u32,
     pub used: u64,
     pub rdev: (u32, u32),
@@ -298,6 +298,7 @@ pub(crate) fn shell_err_to_errno(e: &anyhow::Error) -> libc::c_int {
 }
 
 /// Atomic setattr request. Each field is `None` = don't change.
+#[cfg(feature = "fuse")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ShellSetAttr {
     pub mode: Option<u32>,
@@ -310,7 +311,7 @@ pub(crate) struct ShellSetAttr {
 
 /// Timestamp value for `ShellSetAttr`.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "read by the FUSE adapter"))]
+#[cfg(feature = "fuse")]
 pub(crate) enum ShellTimeSpec {
     Now,
     At(u64, u32),
@@ -318,7 +319,7 @@ pub(crate) enum ShellTimeSpec {
 
 /// Filesystem statistics for `df` / FUSE `statfs`.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "read by the FUSE adapter"))]
+#[cfg(feature = "fuse")]
 pub(crate) struct ShellFsStat {
     pub total_bytes: u64,
     pub free_bytes: u64,
@@ -401,10 +402,10 @@ pub(crate) enum ShellDeviceType {
     Char,
     Block,
     /// Named pipe; major/minor are ignored.
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "created through the FUSE mount; the shell's mknod takes c|b"))]
+    #[cfg(feature = "fuse")]
     Fifo,
     /// Unix-domain socket node; major/minor are ignored.
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "created through the FUSE mount; the shell's mknod takes c|b"))]
+    #[cfg(feature = "fuse")]
     Socket,
 }
 
@@ -435,6 +436,7 @@ impl CredCache {
 
     /// An empty cache that shares this one's observations, for a backend
     /// clone carrying a different identity.
+    #[cfg(feature = "fuse")]
     pub(crate) fn sharing_observations(&self) -> Self {
         Self { map: Mutex::new(std::collections::HashMap::new()), observed: std::sync::Arc::clone(&self.observed) }
     }
@@ -657,21 +659,21 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
     ///
     /// Returns the subset of `mask` bits the server grants. NFSv2 has no
     /// ACCESS procedure, so V2Ops returns `Ok(mask)` (all granted).
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "used by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     fn access(&self, _fh: &ShellHandle, mask: u32) -> impl Future<Output = anyhow::Result<u32>> + Send {
         async move { Ok(mask) }
     }
 
     /// Atomic attribute update (mode, owner, size, timestamps).
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "used by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> impl Future<Output = anyhow::Result<ShellFileInfo>> + Send;
 
     /// Filesystem statistics for `df`.
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "used by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     fn statfs(&self, fh: &ShellHandle) -> impl Future<Output = anyhow::Result<ShellFsStat>> + Send;
 
     /// Flush uncommitted writes to stable storage. No-op on NFSv2.
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "used by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     fn commit(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<()>> + Send {
         async { Ok(()) }
     }
@@ -680,7 +682,7 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
     ///
     /// The returned instance shares the underlying connection pool but
     /// carries its own credential. Used by the FUSE credential ladder.
-    #[cfg_attr(not(feature = "fuse"), expect(dead_code, reason = "used by the FUSE adapter"))]
+    #[cfg(feature = "fuse")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self
     where
         Self: Sized;

@@ -213,30 +213,26 @@ fn checkout_error(e: &anyhow::Error) -> RpcError {
 
 impl RpcTransport for PooledTransport {
     type Error = RpcError;
-
-    #[expect(clippy::similar_names, reason = "prog and proc are the RFC 5531 call_body field names")]
-    async fn call<C, R>(&self, prog: u32, vers: u32, proc: u32, args: &C) -> Result<R, RpcError>
+    async fn call<C, R>(&self, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, RpcError>
     where
         C: Pack + Send + Sync,
         R: Unpack,
     {
         let prog_name = onc_rpcbind::program_name(prog).unwrap_or("unknown");
-        tracing::debug!(program = prog_name, version = vers, procedure = proc, "RPC call");
+        tracing::debug!(program = prog_name, version = vers, procedure, "RPC call");
         let mut conn = self.checkout().await.map_err(|e| checkout_error(&e))?;
-        let timed = tokio::time::timeout(RPC_TIMEOUT, conn.call::<C, R>(prog, vers, proc, args)).await;
+        let timed = tokio::time::timeout(RPC_TIMEOUT, conn.call::<C, R>(prog, vers, procedure, args)).await;
         self.finish(conn, timed)
     }
-
-    #[expect(clippy::similar_names, reason = "prog and proc are the RFC 5531 call_body field names")]
-    async fn call_as<C, R>(&self, cred: opaque_auth<'static>, prog: u32, vers: u32, proc: u32, args: &C) -> Result<R, RpcError>
+    async fn call_as<C, R>(&self, cred: opaque_auth<'static>, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, RpcError>
     where
         C: Pack + Send + Sync,
         R: Unpack,
     {
         let prog_name = onc_rpcbind::program_name(prog).unwrap_or("unknown");
-        tracing::debug!(program = prog_name, version = vers, procedure = proc, "RPC call_as");
+        tracing::debug!(program = prog_name, version = vers, procedure, "RPC call_as");
         let mut conn = self.checkout().await.map_err(|e| checkout_error(&e))?;
-        let timed = tokio::time::timeout(RPC_TIMEOUT, conn.call_as::<C, R>(cred, prog, vers, proc, args)).await;
+        let timed = tokio::time::timeout(RPC_TIMEOUT, conn.call_as::<C, R>(cred, prog, vers, procedure, args)).await;
         self.finish(conn, timed)
     }
 }

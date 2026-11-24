@@ -425,7 +425,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::shell::ops::{IoSizes, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFsStat, ShellSetAttr};
+    use crate::shell::ops::{IoSizes, ShellDeviceType, ShellEntry, ShellFileInfo};
+    #[cfg(feature = "fuse")]
+    use crate::shell::ops::{ShellFsStat, ShellSetAttr};
 
     /// How the fake server behaves.
     #[derive(Debug, Clone, Copy)]
@@ -676,14 +678,17 @@ mod tests {
             Box::new(NoCompleter)
         }
 
+        #[cfg(feature = "fuse")]
         async fn setattr(&self, _fh: &ShellHandle, _attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
             anyhow::bail!("not used by transfers")
         }
 
+        #[cfg(feature = "fuse")]
         async fn statfs(&self, _fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
             anyhow::bail!("not used by transfers")
         }
 
+        #[cfg(feature = "fuse")]
         fn with_credential(&self, _id: &crate::shell::ops::Identity, _hostname: &str) -> Self {
             Self::new(self.behaviour, self.contents())
         }

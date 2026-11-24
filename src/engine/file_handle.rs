@@ -603,8 +603,7 @@ impl FileHandleAnalyzer {
             handle_data.extend_from_slice(&ROOT_OBJECTID.to_le_bytes()); // root dir inode
             handle_data.extend_from_slice(&root_id.to_le_bytes()); // subvolume ID
             handle_data.extend_from_slice(&0u32.to_le_bytes()); // gen = 0
-            #[expect(clippy::cast_possible_truncation, reason = "subvol IDs fit in u32 in practice")]
-            EscapeResult { root_handle: FileHandle(handle_data), fs_type: FsType::Btrfs, label: format!("BTRFS subvol {root_id}"), confidence, inode_number: root_id as u32 }
+            EscapeResult { root_handle: FileHandle(handle_data), fs_type: FsType::Btrfs, label: format!("BTRFS subvol {root_id}"), confidence, inode_number: u32::try_from(root_id).unwrap_or(u32::MAX) }
         };
 
         let mut results = Vec::with_capacity((1 + max_subvols as usize) * 2);
@@ -687,22 +686,21 @@ impl FileHandleAnalyzer {
         variants
             .iter()
             .enumerate()
-            .map(
-                #[expect(clippy::cast_possible_truncation, reason = "EROFS root nid fits in u32")]
-                |(i, (fsid_type, fsid))| {
-                    let mut handle = Vec::with_capacity(4 + fsid.len() + 12);
-                    handle.push(0x01);
-                    handle.push(0x00);
-                    handle.push(*fsid_type);
-                    handle.push(0x81); // FILEID_INO64_GEN
-                    handle.extend_from_slice(fsid);
-                    handle.extend_from_slice(&((root_nid >> 32) as u32).to_le_bytes()); // nid_hi
-                    handle.extend_from_slice(&(root_nid as u32).to_le_bytes()); // nid_lo
-                    handle.extend_from_slice(&0u32.to_le_bytes()); // gen=0 (ignored by EROFS)
-                    let confidence = if i == 0 { 0.7 } else { 0.7 * 0.9 };
-                    EscapeResult { root_handle: FileHandle::from_bytes(&handle), fs_type: FsType::Erofs, label: format!("EROFS nid {root_nid}"), confidence, inode_number: root_nid as u32 }
-                },
-            )
+            .map(|(i, (fsid_type, fsid))| {
+                let mut handle = Vec::with_capacity(4 + fsid.len() + 12);
+                handle.push(0x01);
+                handle.push(0x00);
+                handle.push(*fsid_type);
+                handle.push(0x81); // FILEID_INO64_GEN
+                handle.extend_from_slice(fsid);
+                // FILEID_INO64_GEN stores the 64-bit nid high half first, each half little-endian.
+                let [l0, l1, l2, l3, h0, h1, h2, h3] = root_nid.to_le_bytes();
+                handle.extend_from_slice(&[h0, h1, h2, h3]); // nid_hi
+                handle.extend_from_slice(&[l0, l1, l2, l3]); // nid_lo
+                handle.extend_from_slice(&0u32.to_le_bytes()); // gen=0 (ignored by EROFS)
+                let confidence = if i == 0 { 0.7 } else { 0.7 * 0.9 };
+                EscapeResult { root_handle: FileHandle::from_bytes(&handle), fs_type: FsType::Erofs, label: format!("EROFS nid {root_nid}"), confidence, inode_number: u32::try_from(root_nid).unwrap_or(u32::MAX) }
+            })
             .collect()
     }
 

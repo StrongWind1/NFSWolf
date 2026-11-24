@@ -92,18 +92,12 @@ impl PooledNfs4 for Nfs4Client {
     }
 
     fn machinename(&self) -> &str {
-        match self.transport().credential() {
-            crate::proto::auth::Credential::Sys(a) => &a.machinename,
-            // Same rationale as PooledNfs3: avoid a blank machinename on the wire.
-            crate::proto::auth::Credential::None | crate::proto::auth::Credential::Short(_) | crate::proto::auth::Credential::Raw(_) => DEFAULT_MACHINENAME,
-        }
+        // Same rationale as PooledNfs3: avoid a blank machinename on the wire.
+        self.transport().credential().as_sys().map_or(DEFAULT_MACHINENAME, |a| a.machinename.as_str())
     }
 
     fn groups(&self) -> Vec<u32> {
-        match self.transport().credential() {
-            crate::proto::auth::Credential::Sys(a) => a.gids.clone(),
-            crate::proto::auth::Credential::None | crate::proto::auth::Credential::Short(_) | crate::proto::auth::Credential::Raw(_) => Vec::new(),
-        }
+        self.transport().credential().as_sys().map_or_else(Vec::new, |a| a.gids.clone())
     }
 
     fn with_credential(&self, credential: crate::proto::auth::Credential, uid: u32, gid: u32) -> Self {

@@ -322,7 +322,6 @@ impl Analyzer {
     /// so a `--delay`/`--jitter` run would still emit a full-rate burst of mount,
     /// READDIRPLUS, and write probes (Critical Design Rule 10).
     #[must_use]
-    #[expect(clippy::missing_const_for_fn, reason = "moves a Drop-bearing Analyzer (Arc/String fields) through the builder")]
     pub(crate) fn with_stealth(mut self, stealth: StealthConfig) -> Self {
         self.stealth = stealth;
         self

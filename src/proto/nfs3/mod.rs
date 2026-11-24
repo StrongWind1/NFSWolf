@@ -59,21 +59,16 @@ impl PooledNfs3 for Nfs3Client {
     }
 
     fn machinename(&self) -> &str {
-        match self.transport().credential() {
-            crate::proto::auth::Credential::Sys(a) => &a.machinename,
-            // Callers feed this straight back into an AUTH_SYS credential, so an
-            // empty string would put a blank machinename on the wire -- a
-            // distinctive artifact in the server's logs, and inconsistent with
-            // the default `fuse.rs` uses for the same purpose.
-            crate::proto::auth::Credential::None | crate::proto::auth::Credential::Short(_) | crate::proto::auth::Credential::Raw(_) => DEFAULT_MACHINENAME,
-        }
+        // Without AUTH_SYS, fall back to the default: callers feed this straight
+        // back into an AUTH_SYS credential, so an empty string would put a blank
+        // machinename on the wire -- a distinctive artifact in the server's
+        // logs, and inconsistent with the default `fuse.rs` uses for the same
+        // purpose.
+        self.transport().credential().as_sys().map_or(DEFAULT_MACHINENAME, |a| a.machinename.as_str())
     }
 
     fn groups(&self) -> Vec<u32> {
-        match self.transport().credential() {
-            crate::proto::auth::Credential::Sys(a) => a.gids.clone(),
-            crate::proto::auth::Credential::None | crate::proto::auth::Credential::Short(_) | crate::proto::auth::Credential::Raw(_) => Vec::new(),
-        }
+        self.transport().credential().as_sys().map_or_else(Vec::new, |a| a.gids.clone())
     }
 
     fn with_credential(&self, credential: crate::proto::auth::Credential, uid: u32, gid: u32) -> Self {

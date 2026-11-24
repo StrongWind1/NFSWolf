@@ -853,7 +853,6 @@ async fn upward_chain_v4_lookup_dotdot(client: &mut crate::proto::nfs4::compound
 /// Test every candidate against the server across all protocol versions (or
 /// the active version only in fast mode). Confirm tree-tops via LOOKUP ".."
 /// == self, with credential escalation on ACCES.
-#[expect(clippy::similar_names, reason = "working_uid and working_gid are a uid/gid pair -- naming is clear")]
 async fn probe_candidates(candidates: &[EscapeCandidate], addr: SocketAddr, export: &str, stealth: &StealthConfig, nfs_port: u16, globals: &GlobalOpts, active_version: Option<ActiveVersion>, show_progress: bool) -> Vec<VerifiedTreeTop> {
     let mut results: Vec<VerifiedTreeTop> = Vec::new();
 
@@ -882,16 +881,15 @@ async fn probe_candidates(candidates: &[EscapeCandidate], addr: SocketAddr, expo
         let mut v3_confirmed = false;
         let mut v2_confirmed = false;
         let mut v4_confirmed = false;
-        let mut working_uid = globals.uid;
-        let mut working_gid = globals.gid;
+        // (uid, gid) of the identity that confirmed the candidate.
+        let mut working = (globals.uid, globals.gid);
 
         // Step 1 & 2: Probe via v3
         if let Some(ref v3) = v3_client {
             stealth.wait().await;
             if let Some((uid, gid)) = probe_and_confirm_v3(v3, candidate, stealth, globals).await {
                 v3_confirmed = true;
-                working_uid = uid;
-                working_gid = gid;
+                working = (uid, gid);
             }
         }
 
@@ -912,7 +910,7 @@ async fn probe_candidates(candidates: &[EscapeCandidate], addr: SocketAddr, expo
         }
 
         if v3_confirmed || v2_confirmed || v4_confirmed {
-            results.push(VerifiedTreeTop { candidate: candidate.clone(), v3_confirmed, v2_confirmed, v4_confirmed, uid: working_uid, gid: working_gid, rootfs_score: 0, rootfs_dirs: Vec::new(), os_escape: false, access_rank: AccessRank::Unknown });
+            results.push(VerifiedTreeTop { candidate: candidate.clone(), v3_confirmed, v2_confirmed, v4_confirmed, uid: working.0, gid: working.1, rootfs_score: 0, rootfs_dirs: Vec::new(), os_escape: false, access_rank: AccessRank::Unknown });
         }
         if let Some(ref pb) = pb {
             pb.set_message(format!("{} tree-top(s)", results.len()));
