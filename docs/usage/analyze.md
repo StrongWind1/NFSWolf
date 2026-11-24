@@ -48,7 +48,7 @@ The analyzer accepts a single host or a file of hosts. Unlike [scan](scan.md), i
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--json` | -- | Emit machine-readable JSON to stdout. Capture with `> file.json` and pass to `nfswolf convert` for other formats. |
+| `--json` | -- | Emit machine-readable JSON to stdout (`--json -` does the same). Capture with `> file.json` and pass to `nfswolf convert` for other formats. |
 | `--json <FILE>` | -- | Write JSON directly to a file instead of stdout. |
 
 ### Global flags affecting analyze
