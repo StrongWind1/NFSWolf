@@ -723,7 +723,6 @@ impl Pack for ReaddirArgs {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::pedantic, clippy::cast_possible_truncation, reason = "unit test  --  lints are suppressed per project policy")]
     use super::*;
     use std::io::Cursor;
 
@@ -1160,8 +1159,8 @@ mod tests {
             assert_eq!(actual, expected, "procedure {i} has wrong number");
         }
         // Verify the sequence is contiguous 0..=17.
-        for (i, &(proc_num, _)) in all.iter().enumerate() {
-            assert_eq!(proc_num, i as u32, "procedure sequence broken at index {i}");
+        for (i, &(proc_num, _)) in (0u32..).zip(all.iter()) {
+            assert_eq!(proc_num, i, "procedure sequence broken at index {i}");
         }
     }
 

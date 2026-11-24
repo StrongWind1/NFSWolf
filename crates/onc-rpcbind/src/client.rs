@@ -30,24 +30,21 @@ where
     }
 
     /// PMAPPROC_SET (proc 1, RFC 1057 appendix A): register a mapping.
-    #[expect(clippy::similar_names, reason = "prog and prot are standard names used in portmapper")]
-    pub async fn set(&mut self, prog: u32, vers: u32, prot: u32, port: u32) -> Result<bool, RpcError> {
-        let args = mapping { prog, vers, prot, port };
+    pub async fn set(&mut self, prog: u32, vers: u32, protocol: u32, port: u32) -> Result<bool, RpcError> {
+        let args = mapping { prog, vers, prot: protocol, port };
         self.call::<mapping, bool>(PMAP_PROG::PMAPPROC_SET, args).await
     }
 
     /// PMAPPROC_UNSET (proc 2, RFC 1057 appendix A): unregister a mapping.
-    #[expect(clippy::similar_names, reason = "prog and prot are standard names used in portmapper")]
-    pub async fn unset(&mut self, prog: u32, vers: u32, prot: u32, port: u32) -> Result<bool, RpcError> {
-        let args = mapping { prog, vers, prot, port };
+    pub async fn unset(&mut self, prog: u32, vers: u32, protocol: u32, port: u32) -> Result<bool, RpcError> {
+        let args = mapping { prog, vers, prot: protocol, port };
         self.call::<mapping, bool>(PMAP_PROG::PMAPPROC_UNSET, args).await
     }
 
     /// PMAPPROC_GETPORT (proc 3, RFC 1057 appendix A): look up the port
-    /// registered for `prog` with `vers` over transport `prot`.
-    #[expect(clippy::similar_names, reason = "prog and prot are standard names used in portmapper")]
-    pub async fn getport(&mut self, prog: u32, vers: u32, prot: u32) -> Result<u16, PortmapError> {
-        let args = mapping { prog, vers, prot, port: 0 };
+    /// registered for `prog` with `vers` over transport `protocol`.
+    pub async fn getport(&mut self, prog: u32, vers: u32, protocol: u32) -> Result<u16, PortmapError> {
+        let args = mapping { prog, vers, prot: protocol, port: 0 };
 
         let port = self.call::<mapping, u32>(PMAP_PROG::PMAPPROC_GETPORT, args).await?;
 
@@ -68,13 +65,12 @@ where
     /// PMAPPROC_CALLIT (proc 5, RFC 1057 appendix A): indirect call
     /// through the portmapper.
     ///
-    /// Forwards `args` to `(prog, vers, proc)` on the local host over
+    /// Forwards `args` to `(prog, vers, procedure)` on the local host over
     /// UDP and returns the result plus the port the program is listening
     /// on.  Attack surface: UDP amplification (small request, large
     /// response with spoofed source) and relay to non-standard ports.
-    #[expect(clippy::similar_names, reason = "prog and proc are the RFC field names")]
-    pub async fn callit(&mut self, prog: u32, vers: u32, proc: u32, args: &[u8]) -> Result<crate::types::call_result<'static>, RpcError> {
-        let call = crate::types::call_args { prog, vers, proc, args: onc_xdr::Opaque::borrowed(args) };
+    pub async fn callit(&mut self, prog: u32, vers: u32, procedure: u32, args: &[u8]) -> Result<crate::types::call_result<'static>, RpcError> {
+        let call = crate::types::call_args { prog, vers, proc: procedure, args: onc_xdr::Opaque::borrowed(args) };
         self.call::<crate::types::call_args<'_>, crate::types::call_result<'static>>(PMAP_PROG::PMAPPROC_CALLIT, call).await
     }
 

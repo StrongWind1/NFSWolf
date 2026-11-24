@@ -292,7 +292,6 @@ impl Pack for FhStatus {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::pedantic, reason = "unit tests -- lints are suppressed per project policy")]
     use super::*;
     use std::io::Cursor;
 

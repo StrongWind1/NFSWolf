@@ -27,8 +27,8 @@ pub trait RpcTransport: Send + Sync {
     /// Error type this transport reports.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Issue one RPC call against `(prog, vers, proc)`.
-    fn call<C, R>(&self, prog: u32, vers: u32, proc: u32, args: &C) -> impl Future<Output = Result<R, Self::Error>> + Send
+    /// Issue one RPC call against `(prog, vers, procedure)`.
+    fn call<C, R>(&self, prog: u32, vers: u32, procedure: u32, args: &C) -> impl Future<Output = Result<R, Self::Error>> + Send
     where
         C: Pack + Send + Sync,
         R: Unpack;
@@ -45,7 +45,7 @@ pub trait RpcTransport: Send + Sync {
     /// Implementations must restore the previous credential even when the call
     /// fails, so a shared or pooled connection is never left carrying a
     /// borrowed identity.
-    fn call_as<C, R>(&self, cred: opaque_auth<'static>, prog: u32, vers: u32, proc: u32, args: &C) -> impl Future<Output = Result<R, Self::Error>> + Send
+    fn call_as<C, R>(&self, cred: opaque_auth<'static>, prog: u32, vers: u32, procedure: u32, args: &C) -> impl Future<Output = Result<R, Self::Error>> + Send
     where
         C: Pack + Send + Sync,
         R: Unpack;

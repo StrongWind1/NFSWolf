@@ -74,19 +74,18 @@ where
     /// reused for the next call. When an error is returned, use
     /// [`RpcError::is_connection_reusable`] to decide whether the
     /// connection can be kept.
-    #[expect(clippy::similar_names, reason = "prog and proc are fields of call_body")]
-    pub async fn call<C, R>(&mut self, prog: u32, vers: u32, proc: u32, args: &C) -> Result<R, RpcError>
+    pub async fn call<C, R>(&mut self, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, RpcError>
     where
         R: Unpack,
         C: Pack + Send + Sync,
     {
-        let call = call_body { rpcvers: RPC_VERSION_2, prog, vers, proc, cred: self.credential.borrow(), verf: self.verifier.borrow() };
+        let call = call_body { rpcvers: RPC_VERSION_2, prog, vers, proc: procedure, cred: self.credential.borrow(), verf: self.verifier.borrow() };
         let msg = rpc_msg { xid: self.xid, body: msg_body::CALL(call) };
         self.xid = self.xid.wrapping_add(1);
 
         Self::send_call(&mut self.io, &msg, args).await?;
-        let (result, verf) = Self::recv_reply_with_verf::<R>(&mut self.io, msg.xid).await?;
-        self.reply_verf = verf;
+        let (result, reply_verf) = Self::recv_reply_with_verf::<R>(&mut self.io, msg.xid).await?;
+        self.reply_verf = reply_verf;
         Ok(result)
     }
 
@@ -190,12 +189,11 @@ where
     /// Batching allows sending an arbitrarily large sequence of call
     /// messages without waiting for replies.  The batch is typically
     /// flushed by a final non-batched call.
-    #[expect(clippy::similar_names, reason = "prog and proc are fields of call_body")]
-    pub async fn send_batch<C>(&mut self, prog: u32, vers: u32, proc: u32, args: &C) -> Result<(), RpcError>
+    pub async fn send_batch<C>(&mut self, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<(), RpcError>
     where
         C: Pack + Send + Sync,
     {
-        let call = call_body { rpcvers: RPC_VERSION_2, prog, vers, proc, cred: self.credential.borrow(), verf: self.verifier.borrow() };
+        let call = call_body { rpcvers: RPC_VERSION_2, prog, vers, proc: procedure, cred: self.credential.borrow(), verf: self.verifier.borrow() };
         let msg = rpc_msg { xid: self.xid, body: msg_body::CALL(call) };
         self.xid = self.xid.wrapping_add(1);
         Self::send_call(&mut self.io, &msg, args).await

@@ -954,12 +954,12 @@ mod tests {
             R::unpack(&mut std::io::Cursor::new(bytes)).map(|(r, _)| r).map_err(std::io::Error::other)
         }
 
-        async fn call_as<C, R>(&self, _cred: onc_rpc_client::rpc::opaque_auth<'static>, prog: u32, vers: u32, proc: u32, args: &C) -> Result<R, std::io::Error>
+        async fn call_as<C, R>(&self, _cred: onc_rpc_client::rpc::opaque_auth<'static>, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, std::io::Error>
         where
             C: onc_xdr::Pack + Send + Sync,
             R: onc_xdr::Unpack,
         {
-            self.call(prog, vers, proc, args).await
+            self.call(prog, vers, procedure, args).await
         }
     }
 

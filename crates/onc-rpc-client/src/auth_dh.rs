@@ -68,11 +68,16 @@ fn to_be_bytes(limbs: &[u64; 3]) -> [u8; 24] {
     [hi[0], hi[1], hi[2], hi[3], hi[4], hi[5], hi[6], hi[7], mid[0], mid[1], mid[2], mid[3], mid[4], mid[5], mid[6], mid[7], lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7]]
 }
 
+/// Low and high 64-bit halves of `x`.
+const fn split_u128(x: u128) -> (u64, u64) {
+    let [l0, l1, l2, l3, l4, l5, l6, l7, h0, h1, h2, h3, h4, h5, h6, h7] = x.to_le_bytes();
+    (u64::from_le_bytes([l0, l1, l2, l3, l4, l5, l6, l7]), u64::from_le_bytes([h0, h1, h2, h3, h4, h5, h6, h7]))
+}
+
 /// Schoolbook multiplication of two 192-bit numbers, producing a 384-bit result.
 ///
 /// Uses u128 accumulation to handle carries cleanly.
 #[expect(clippy::indexing_slicing, reason = "loop indices bounded: i,j in 0..3, so i+j <= 4 and i+3 <= 5, all within [u64; 6]")]
-#[expect(clippy::cast_possible_truncation, reason = "intentional: extracting 64-bit halves from 128-bit accumulator")]
 fn mul_wide(a: &[u64; 3], b: &[u64; 3]) -> [u64; 6] {
     let mut result = [0u64; 6];
     for i in 0..3 {
@@ -81,8 +86,9 @@ fn mul_wide(a: &[u64; 3], b: &[u64; 3]) -> [u64; 6] {
             // Each step: accumulate a[i]*b[j] + existing result + carry.
             // Maximum value: (2^64-1)^2 + (2^64-1) + (2^64-1) < 2^128, fits in u128.
             let product = u128::from(a[i]) * u128::from(b[j]) + u128::from(result[i + j]) + u128::from(carry);
-            result[i + j] = product as u64;
-            carry = (product >> 64) as u64;
+            let (low, high) = split_u128(product);
+            result[i + j] = low;
+            carry = high;
         }
         result[i + 3] = carry;
     }
@@ -200,20 +206,18 @@ pub fn mod_pow(base: &[u8; 24], exponent: &[u8; 24], modulus: &[u8; 24]) -> [u8;
 
 /// DES-ECB encrypt a single 8-byte block.
 #[must_use]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "reference API matches the RustCrypto convention for key/block parameters")]
-pub fn des_ecb_encrypt(key: &[u8; 8], block: &[u8; 8]) -> [u8; 8] {
-    let cipher = Des::new(key.into());
-    let mut buf = (*block).into();
+pub fn des_ecb_encrypt(key: [u8; 8], block: [u8; 8]) -> [u8; 8] {
+    let cipher = Des::new(&key.into());
+    let mut buf = block.into();
     cipher.encrypt_block(&mut buf);
     buf.into()
 }
 
 /// DES-ECB decrypt a single 8-byte block.
 #[must_use]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "reference API matches the RustCrypto convention for key/block parameters")]
-pub fn des_ecb_decrypt(key: &[u8; 8], block: &[u8; 8]) -> [u8; 8] {
-    let cipher = Des::new(key.into());
-    let mut buf = (*block).into();
+pub fn des_ecb_decrypt(key: [u8; 8], block: [u8; 8]) -> [u8; 8] {
+    let cipher = Des::new(&key.into());
+    let mut buf = block.into();
     cipher.decrypt_block(&mut buf);
     buf.into()
 }
@@ -227,13 +231,12 @@ pub fn des_ecb_decrypt(key: &[u8; 8], block: &[u8; 8]) -> [u8; 8] {
 ///
 /// Panics if `data.len()` is not a multiple of 8.
 #[must_use]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "reference API matches the RustCrypto convention for key/iv parameters")]
-pub fn des_cbc_encrypt(key: &[u8; 8], iv: &[u8; 8], data: &[u8]) -> Vec<u8> {
+pub fn des_cbc_encrypt(key: [u8; 8], iv: [u8; 8], data: &[u8]) -> Vec<u8> {
     assert!(data.len().is_multiple_of(8), "DES-CBC data must be a multiple of 8 bytes, got {}", data.len());
 
-    let cipher = Des::new(key.into());
+    let cipher = Des::new(&key.into());
     let mut result = Vec::with_capacity(data.len());
-    let mut prev = *iv;
+    let mut prev = iv;
 
     for chunk in data.as_chunks::<8>().0 {
         // XOR plaintext with previous ciphertext (or IV).
@@ -260,13 +263,12 @@ pub fn des_cbc_encrypt(key: &[u8; 8], iv: &[u8; 8], data: &[u8]) -> Vec<u8> {
 ///
 /// Panics if `data.len()` is not a multiple of 8.
 #[must_use]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "reference API matches the RustCrypto convention for key/iv parameters")]
-pub fn des_cbc_decrypt(key: &[u8; 8], iv: &[u8; 8], data: &[u8]) -> Vec<u8> {
+pub fn des_cbc_decrypt(key: [u8; 8], iv: [u8; 8], data: &[u8]) -> Vec<u8> {
     assert!(data.len().is_multiple_of(8), "DES-CBC data must be a multiple of 8 bytes, got {}", data.len());
 
-    let cipher = Des::new(key.into());
+    let cipher = Des::new(&key.into());
     let mut result = Vec::with_capacity(data.len());
-    let mut prev = *iv;
+    let mut prev = iv;
 
     for chunk in data.as_chunks::<8>().0 {
         // ECB decrypt the block.
@@ -345,12 +347,15 @@ pub fn dh_common_key(server_pubkey: &[u8; 24], our_secret: &[u8; 24]) -> [u8; 8]
 ///
 /// Panics if the system clock is before the Unix epoch (should not happen
 /// on any supported platform).
-#[expect(clippy::cast_possible_truncation, reason = "DH timestamps are u32; current time fits until year 2106")]
-#[expect(clippy::expect_used, reason = "system clock before Unix epoch is unrecoverable on any supported platform")]
 #[must_use]
 pub fn current_dh_timestamp() -> (u32, u32) {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock is before the Unix epoch");
-    (unix.as_secs() as u32, unix.subsec_micros())
+    // A clock set before 1970 yields timestamp 0, which the server rejects
+    // as outside the credential window, rather than a panic.
+    let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    // The wire field is 32 bits: keep the low half, as the C implementation
+    // does when it stores tv_sec in an unsigned int (wraps in 2106).
+    let secs = u32::try_from(unix.as_secs() & u64::from(u32::MAX)).unwrap_or_default();
+    (secs, unix.subsec_micros())
 }
 
 // --- AUTH_DH Session ---
@@ -440,10 +445,10 @@ impl AuthDhSession {
 
         // CBC-encrypt with conversation key, IV = 0 (RFC 1057 S9.3.4).
         let iv = [0u8; 8];
-        let encrypted = des_cbc_encrypt(&self.conversation_key, &iv, &plaintext);
+        let encrypted = des_cbc_encrypt(self.conversation_key, iv, &plaintext);
 
         // ECB-encrypt the conversation key with the common DH key.
-        let encrypted_conv_key = des_ecb_encrypt(&self.common_key, &self.conversation_key);
+        let encrypted_conv_key = des_ecb_encrypt(self.common_key, self.conversation_key);
 
         // Split the CBC output into credential and verifier fields.
         let mut enc_timestamp = [0u8; 8];
@@ -482,7 +487,7 @@ impl AuthDhSession {
         let mut ts_block = [0u8; 8];
         ts_block[0..4].copy_from_slice(&secs.to_be_bytes());
         ts_block[4..8].copy_from_slice(&usecs.to_be_bytes());
-        let encrypted_ts = des_ecb_encrypt(&self.conversation_key, &ts_block);
+        let encrypted_ts = des_ecb_encrypt(self.conversation_key, ts_block);
 
         let cred = AuthDesCred::Nickname { nickname };
         let verf = AuthDesVerf::Client { encrypted_timestamp: encrypted_ts, encrypted_window_verifier: [0; 4] };
@@ -519,7 +524,7 @@ impl AuthDhSession {
         };
 
         // ECB-decrypt the server's timestamp verifier.
-        let decrypted = des_ecb_decrypt(&self.conversation_key, &encrypted_ts);
+        let decrypted = des_ecb_decrypt(self.conversation_key, encrypted_ts);
 
         // Parse as [secs(4) | usecs(4)].
         let verf_seconds = u32::from_be_bytes([decrypted[0], decrypted[1], decrypted[2], decrypted[3]]);
@@ -689,10 +694,10 @@ mod tests {
         let key = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
         let plaintext = [0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48];
 
-        let ciphertext = des_ecb_encrypt(&key, &plaintext);
+        let ciphertext = des_ecb_encrypt(key, plaintext);
         assert_ne!(ciphertext, plaintext, "ciphertext should differ from plaintext");
 
-        let decrypted = des_ecb_decrypt(&key, &ciphertext);
+        let decrypted = des_ecb_decrypt(key, ciphertext);
         assert_eq!(decrypted, plaintext, "decryption should recover the original");
     }
 
@@ -702,8 +707,8 @@ mod tests {
         let key_alternate = [0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10];
         let plaintext = [0x41; 8];
 
-        let ct_primary = des_ecb_encrypt(&key_primary, &plaintext);
-        let ct_alternate = des_ecb_encrypt(&key_alternate, &plaintext);
+        let ct_primary = des_ecb_encrypt(key_primary, plaintext);
+        let ct_alternate = des_ecb_encrypt(key_alternate, plaintext);
         assert_ne!(ct_primary, ct_alternate, "different keys must produce different ciphertext");
     }
 
@@ -713,19 +718,19 @@ mod tests {
         let iv = [0u8; 8];
         let data = [0x41u8; 16]; // two blocks
 
-        let encrypted = des_cbc_encrypt(&key, &iv, &data);
+        let encrypted = des_cbc_encrypt(key, iv, &data);
         assert_eq!(encrypted.len(), 16, "output must be same length as input");
 
         // First block should match ECB(key, data[0..8] XOR iv).
         // Since iv = 0, first block = ECB(key, data[0..8]).
-        let first_ecb = des_ecb_encrypt(&key, &[0x41; 8]);
+        let first_ecb = des_ecb_encrypt(key, [0x41; 8]);
         assert_eq!(&encrypted[0..8], &first_ecb, "first CBC block with zero IV = ECB");
 
         // Second block should differ from first (CBC chaining).
         assert_ne!(&encrypted[0..8], &encrypted[8..16], "CBC chaining should produce different blocks");
 
         // Round-trip.
-        let decrypted = des_cbc_decrypt(&key, &iv, &encrypted);
+        let decrypted = des_cbc_decrypt(key, iv, &encrypted);
         assert_eq!(&decrypted, &data, "CBC decrypt should recover original");
     }
 
@@ -734,7 +739,7 @@ mod tests {
     fn des_cbc_encrypt_rejects_unaligned_data() {
         let key = [0u8; 8];
         let iv = [0u8; 8];
-        let _result = des_cbc_encrypt(&key, &iv, &[0u8; 7]);
+        let _result = des_cbc_encrypt(key, iv, &[0u8; 7]);
     }
 
     // --- DES parity ---
@@ -871,7 +876,7 @@ mod tests {
         ciphertext.extend_from_slice(&enc_winverf);
 
         let iv = [0u8; 8];
-        let plaintext = des_cbc_decrypt(&conv_key, &iv, &ciphertext);
+        let plaintext = des_cbc_decrypt(conv_key, iv, &ciphertext);
 
         // Parse the plaintext.
         let ts_secs = u32::from_be_bytes([plaintext[0], plaintext[1], plaintext[2], plaintext[3]]);
@@ -925,7 +930,7 @@ mod tests {
         let mut reply_ts = [0u8; 8];
         reply_ts[0..4].copy_from_slice(&(last_secs.wrapping_sub(1)).to_be_bytes());
         reply_ts[4..8].copy_from_slice(&last_usecs.to_be_bytes());
-        let encrypted_reply = des_ecb_encrypt(&conv_key, &reply_ts);
+        let encrypted_reply = des_ecb_encrypt(conv_key, reply_ts);
 
         let server_verf = AuthDesVerf::Server { encrypted_timestamp_minus_one: encrypted_reply, nickname: 42 };
         let reply_auth = server_verf.to_opaque_auth();
@@ -951,7 +956,7 @@ mod tests {
         let mut reply_ts = [0u8; 8];
         reply_ts[0..4].copy_from_slice(&999u32.to_be_bytes());
         reply_ts[4..8].copy_from_slice(&0u32.to_be_bytes());
-        let encrypted_reply = des_ecb_encrypt(&conv_key, &reply_ts);
+        let encrypted_reply = des_ecb_encrypt(conv_key, reply_ts);
 
         let server_verf = AuthDesVerf::Server { encrypted_timestamp_minus_one: encrypted_reply, nickname: 1 };
         let reply_auth = server_verf.to_opaque_auth();
@@ -995,7 +1000,7 @@ mod tests {
         let mut reply_ts = [0u8; 8];
         reply_ts[0..4].copy_from_slice(&(last_secs.wrapping_sub(1)).to_be_bytes());
         reply_ts[4..8].copy_from_slice(&last_usecs.to_be_bytes());
-        let encrypted_reply = des_ecb_encrypt(&conv_key, &reply_ts);
+        let encrypted_reply = des_ecb_encrypt(conv_key, reply_ts);
 
         let server_verf = AuthDesVerf::Server { encrypted_timestamp_minus_one: encrypted_reply, nickname: 77 };
         assert!(session.process_reply_verf(&server_verf.to_opaque_auth()));
@@ -1015,7 +1020,7 @@ mod tests {
         match verf_decoded {
             AuthDesVerf::Client { encrypted_timestamp, .. } => {
                 // Decrypt and verify it's a valid timestamp.
-                let decrypted = des_ecb_decrypt(&conv_key, &encrypted_timestamp);
+                let decrypted = des_ecb_decrypt(conv_key, encrypted_timestamp);
                 let ts_secs = u32::from_be_bytes([decrypted[0], decrypted[1], decrypted[2], decrypted[3]]);
                 let ts_usecs = u32::from_be_bytes([decrypted[4], decrypted[5], decrypted[6], decrypted[7]]);
                 assert!(ts_secs > 0, "decrypted nickname timestamp seconds should be non-zero");
@@ -1132,7 +1137,7 @@ mod tests {
         ciphertext.extend_from_slice(&enc_winverf);
 
         let iv = [0u8; 8];
-        let plaintext = des_cbc_decrypt(&conv_key, &iv, &ciphertext);
+        let plaintext = des_cbc_decrypt(conv_key, iv, &ciphertext);
         let window = u32::from_be_bytes([plaintext[8], plaintext[9], plaintext[10], plaintext[11]]);
         let winverf = u32::from_be_bytes([plaintext[12], plaintext[13], plaintext[14], plaintext[15]]);
 

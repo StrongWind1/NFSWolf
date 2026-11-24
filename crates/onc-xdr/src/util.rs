@@ -22,14 +22,9 @@ pub(crate) const fn add_padding(sz: usize) -> usize {
 
 /// Returns how many pad bytes follow an item of the given length.
 #[inline]
-#[expect(
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap,
-    reason = "two's-complement negation computes (4 - len % 4) % 4 branchlessly; \
-              the mask with 3 bounds the result to 0..=3 so neither cast can lose data"
-)]
 pub(crate) const fn get_padding(len: usize) -> usize {
-    (-(len as isize) & 3) as usize
+    // Two's-complement negation computes (4 - len % 4) % 4 branchlessly.
+    len.wrapping_neg() & 3
 }
 
 /// Returns a slice of zero bytes to write after an item of the given length.

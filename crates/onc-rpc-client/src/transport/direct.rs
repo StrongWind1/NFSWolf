@@ -58,18 +58,14 @@ where
     IO: AsyncRead + AsyncWrite + Send + Sync,
 {
     type Error = RpcError;
-
-    #[expect(clippy::similar_names, reason = "prog and proc are the RFC 5531 call_body field names")]
-    async fn call<C, R>(&self, prog: u32, vers: u32, proc: u32, args: &C) -> Result<R, RpcError>
+    async fn call<C, R>(&self, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, RpcError>
     where
         C: Pack + Send + Sync,
         R: Unpack,
     {
-        self.rpc.lock().await.call::<C, R>(prog, vers, proc, args).await
+        self.rpc.lock().await.call::<C, R>(prog, vers, procedure, args).await
     }
-
-    #[expect(clippy::similar_names, reason = "prog and proc are the RFC 5531 call_body field names")]
-    async fn call_as<C, R>(&self, cred: opaque_auth<'static>, prog: u32, vers: u32, proc: u32, args: &C) -> Result<R, RpcError>
+    async fn call_as<C, R>(&self, cred: opaque_auth<'static>, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, RpcError>
     where
         C: Pack + Send + Sync,
         R: Unpack,
@@ -81,7 +77,7 @@ where
         // runs, and the borrowed identity would silently mis-attribute every
         // later call on this transport.
         let restore = CredentialRestore { rpc: &mut *guard, previous: Some(previous) };
-        restore.rpc.call::<C, R>(prog, vers, proc, args).await
+        restore.rpc.call::<C, R>(prog, vers, procedure, args).await
     }
 }
 
