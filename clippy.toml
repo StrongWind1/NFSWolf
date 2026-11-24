@@ -14,7 +14,11 @@ max-fn-params-bools = 10
 
 # --- Strictness settings -----------------------------------------------------
 avoid-breaking-exported-api = false
-check-private-items = true
+# missing_errors_doc, missing_panics_doc, missing_safety_doc and
+# unnecessary_safety_doc check the public API only. With private items
+# included they would also demand `# Errors` on the binary's internal anyhow
+# functions and `# Panics` on every #[test], which panics by design.
+check-private-items = false
 
 # --- doc_markdown -------------------------------------------------------------
 # Proper nouns that look like code to doc_markdown: protocol versions, product

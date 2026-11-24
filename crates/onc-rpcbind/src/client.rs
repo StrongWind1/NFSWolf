@@ -24,18 +24,30 @@ where
     }
 
     /// `PMAPPROC_NULL` (proc 0, RFC 1057 appendix A): no-op connectivity check.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn null(&mut self) -> Result<(), RpcError> {
         let _ = self.call::<Void, Void>(PMAP_PROG::PMAPPROC_NULL, Void).await?;
         Ok(())
     }
 
     /// `PMAPPROC_SET` (proc 1, RFC 1057 appendix A): register a mapping.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn set(&mut self, prog: u32, vers: u32, protocol: u32, port: u32) -> Result<bool, RpcError> {
         let args = mapping { prog, vers, prot: protocol, port };
         self.call::<mapping, bool>(PMAP_PROG::PMAPPROC_SET, args).await
     }
 
     /// `PMAPPROC_UNSET` (proc 2, RFC 1057 appendix A): unregister a mapping.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn unset(&mut self, prog: u32, vers: u32, protocol: u32, port: u32) -> Result<bool, RpcError> {
         let args = mapping { prog, vers, prot: protocol, port };
         self.call::<mapping, bool>(PMAP_PROG::PMAPPROC_UNSET, args).await
@@ -43,6 +55,12 @@ where
 
     /// `PMAPPROC_GETPORT` (proc 3, RFC 1057 appendix A): look up the port
     /// registered for `prog` with `vers` over transport `protocol`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PortmapError::Rpc` when the call fails, `PortmapError::ProgramUnavailable` when the
+    /// program is not registered (the portmapper answers port 0), and
+    /// `PortmapError::InvalidPortValue` when the port in the reply does not fit in 16 bits.
     pub async fn getport(&mut self, prog: u32, vers: u32, protocol: u32) -> Result<u16, PortmapError> {
         let args = mapping { prog, vers, prot: protocol, port: 0 };
 
@@ -57,6 +75,10 @@ where
     }
 
     /// `PMAPPROC_DUMP` (proc 4, RFC 1057 appendix A): retrieve all registered mappings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn dump(&mut self) -> Result<Vec<mapping>, RpcError> {
         let mappings = self.call::<Void, pmaplist>(PMAP_PROG::PMAPPROC_DUMP, Void).await?;
         Ok(mappings.into_inner())
@@ -69,6 +91,10 @@ where
     /// UDP and returns the result plus the port the program is listening
     /// on.  Attack surface: UDP amplification (small request, large
     /// response with spoofed source) and relay to non-standard ports.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn callit(&mut self, prog: u32, vers: u32, procedure: u32, args: &[u8]) -> Result<crate::types::call_result<'static>, RpcError> {
         let call = crate::types::call_args { prog, vers, proc: procedure, args: onc_xdr::Opaque::borrowed(args) };
         self.call::<crate::types::call_args<'_>, crate::types::call_result<'static>>(PMAP_PROG::PMAPPROC_CALLIT, call).await

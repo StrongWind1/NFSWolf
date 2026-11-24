@@ -436,12 +436,20 @@ where
     // --- rpcbind v3 procedures (RFC 1833 sec. 2.2.1) ---
 
     /// `RPCBPROC_SET` (proc 1, version 3): register a binding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn set(&mut self, program: u32, version: u32, netid: &str, addr: &str, owner: &str) -> Result<bool, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: addr, r_owner: owner };
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_SET, &args).await
     }
 
     /// `RPCBPROC_UNSET` (proc 2, version 3): unregister a binding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn unset(&mut self, program: u32, version: u32, netid: &str, addr: &str, owner: &str) -> Result<bool, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: addr, r_owner: owner };
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_UNSET, &args).await
@@ -449,6 +457,10 @@ where
 
     /// `RPCBPROC_GETADDR` (proc 3, version 3): looks up the universal
     /// address for a given program, version, and network id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn getaddr(&mut self, program: u32, version: u32, netid: &str) -> Result<String, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: "", r_owner: "" };
         let result: XdrString = self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_GETADDR, &args).await?;
@@ -456,12 +468,20 @@ where
     }
 
     /// `RPCBPROC_DUMP` (proc 4, version 3): list all registered bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn dump(&mut self) -> Result<Vec<RpcbEntry>, RpcError> {
         let list: RpcbList = self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_DUMP, &Void).await?;
         Ok(list.into_inner())
     }
 
     /// `RPCBPROC_CALLIT` (proc 5, version 3): indirect call through rpcbind.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn callit(&mut self, program: u32, version: u32, proc: u32, args: &[u8]) -> Result<RpcbRmtCallRes, RpcError> {
         let rmt_args = RpcbRmtCallArgs { program, version, proc, args: Opaque::borrowed(args) };
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_CALLIT, &rmt_args).await
@@ -469,12 +489,20 @@ where
 
     /// `RPCBPROC_GETTIME` (proc 6, version 3): returns the server's local
     /// time as seconds since the Unix epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn gettime(&mut self) -> Result<u32, RpcError> {
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_GETTIME, &Void).await
     }
 
     /// `RPCBPROC_UADDR2TADDR` (proc 7, version 3): convert a universal
     /// address to a transport-specific address.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn uaddr2taddr(&mut self, uaddr: &str) -> Result<Netbuf, RpcError> {
         let args = XdrPackString(uaddr);
         self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_UADDR2TADDR, &args).await
@@ -482,6 +510,10 @@ where
 
     /// `RPCBPROC_TADDR2UADDR` (proc 8, version 3): convert a transport-specific
     /// address to a universal address.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn taddr2uaddr(&mut self, taddr: &Netbuf) -> Result<String, RpcError> {
         let result: XdrString = self.rpc.call(PROGRAM, RPCBIND_V3, RPCBPROC_TADDR2UADDR, taddr).await?;
         Ok(result.0)
@@ -494,6 +526,10 @@ where
     /// Identical to CALLIT but sent via v4; RFC 1833 sec. 2.2.2 reserves
     /// the name for broadcast RPC.  Over this client's single connection it
     /// returns the one server's reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn bcast(&mut self, program: u32, version: u32, proc: u32, args: &[u8]) -> Result<RpcbRmtCallRes, RpcError> {
         let rmt_args = RpcbRmtCallArgs { program, version, proc, args: Opaque::borrowed(args) };
         self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_CALLIT, &rmt_args).await
@@ -501,6 +537,10 @@ where
 
     /// `RPCBPROC_GETVERSADDR` (proc 9, version 4): like GETADDR but
     /// respects `r_vers` strictly (RFC 1833 sec. 2.2.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn getversaddr(&mut self, program: u32, version: u32, netid: &str) -> Result<String, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: "", r_owner: "" };
         let result: XdrString = self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_GETVERSADDR, &args).await?;
@@ -509,6 +549,10 @@ where
 
     /// `RPCBPROC_INDIRECT` (proc 10, version 4): indirect RPC call with
     /// error reporting (RFC 1833 sec. 2.2.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn indirect(&mut self, program: u32, version: u32, proc: u32, args: &[u8]) -> Result<RpcbRmtCallRes, RpcError> {
         let rmt_args = RpcbRmtCallArgs { program, version, proc, args: Opaque::borrowed(args) };
         self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_INDIRECT, &rmt_args).await
@@ -516,6 +560,10 @@ where
 
     /// `RPCBPROC_GETADDRLIST` (proc 11, version 4): list all addresses
     /// for a service across transports (RFC 1833 sec. 2.2.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn getaddrlist(&mut self, program: u32, version: u32, netid: &str) -> Result<Vec<RpcbAddrEntry>, RpcError> {
         let args = Rpcb { r_prog: program, r_vers: version, r_netid: netid, r_addr: "", r_owner: "" };
         let list: RpcbAddrList = self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_GETADDRLIST, &args).await?;
@@ -524,6 +572,10 @@ where
 
     /// `RPCBPROC_GETSTAT` (proc 12, version 4): returns operational
     /// statistics per rpcbind version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the call fails or its reply does not decode.
     pub async fn getstat(&mut self) -> Result<RpcbStatByvers, RpcError> {
         self.rpc.call(PROGRAM, RPCBIND_V4, RPCBPROC_GETSTAT, &Void).await
     }

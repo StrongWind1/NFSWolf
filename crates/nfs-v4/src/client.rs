@@ -195,6 +195,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Uses an empty tag and minorversion=0 (NFSv4.0). Returns the raw
     /// `CompoundRes` for the caller to interpret -- no status checking.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK COMPOUND
+    /// status is not an error here: it is in the reply's `status`.
     pub async fn compound(&self, ops: Vec<ArgOp>) -> Result<CompoundRes, T::Error> {
         let args = CompoundArgs { tag: String::new(), minorversion: 0, ops };
         self.transport.call::<CompoundArgs, CompoundRes>(NFS4_PROGRAM, NFS4_VERSION, NFS4_PROC_COMPOUND, &args).await.inspect_err(|e| {
@@ -206,6 +211,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// On success the returned bytes can be used in subsequent PUTFH operations
     /// to avoid re-issuing the PUTROOTFH chain on every call.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn get_root_fh(&self) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
         let res = self.compound(vec![ArgOp::Putrootfh, ArgOp::Getfh]).await?;
         check_status(res.status)?;
@@ -220,6 +231,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// For root (`"/"`) pass an empty slice.
     /// For `"/etc"` pass `&["etc"]`.
     /// For `"/etc/nfs"` pass `&["etc", "nfs"]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn lookup_fh(&self, components: &[&str]) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
         if components.is_empty() {
             return self.get_root_fh().await;
@@ -242,6 +259,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Like `lookup_fh` but uses PUTFH instead of PUTROOTFH, enabling
     /// relative path resolution from a known directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn lookup_from_fh(&self, start_fh: &[u8], components: &[&str]) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
         if components.is_empty() {
             return Ok(start_fh.to_vec());
@@ -269,6 +292,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// `eof`, an empty page, a cookie that does not advance, or one million
     /// raw entries -- the server is untrusted, so `eof` cannot be the only
     /// exit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn list_dir(&self, dir_fh: &[u8]) -> Result<Vec<String>, Nfs4Error<T::Error>> {
         let mut names = Vec::new();
         self.readdir_pages(dir_fh, 4096, &AttrRequest::empty(), |e| names.push(e.name.clone())).await?;
@@ -328,6 +357,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Returns `(data, eof)`. The anonymous stateid (all zeros, RFC 7530 S9.1.4.3)
     /// allows reading without a prior OPEN call on most servers.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn read_chunk(&self, file_fh: &[u8], offset: u64, count: u32) -> Result<(Vec<u8>, bool), Nfs4Error<T::Error>> {
         // Anonymous stateid: seqid=0, other=[0;12] (RFC 7530 S9.1.4.3).
         let stateid = [0u8; 16];
@@ -346,6 +381,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Issues PUTFH + LOOKUP + GETFH + GETATTR in one COMPOUND, avoiding
     /// the two-round-trip cost of a separate `lookup_from_fh` + getattr.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn lookup(&self, dir_fh: &[u8], name: &str) -> Result<(Vec<u8>, Nfs4FileInfo), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())];
         let res = self.compound(ops).await?;
@@ -364,6 +405,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Get attributes for a file handle.
     ///
     /// Issues PUTFH + GETATTR and returns decoded attributes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn getattr(&self, fh: &[u8]) -> Result<Nfs4FileInfo, Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Getattr(AttrRequest::shell_attrs())];
         let res = self.compound(ops).await?;
@@ -378,6 +425,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// in bytes (`maxread` and `maxwrite`, RFC 7530 S5.8.2.16-17).
     ///
     /// Either is `None` when the server does not report it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn transfer_limits(&self, fh: &[u8]) -> Result<(Option<u64>, Option<u64>), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Getattr(AttrRequest::transfer_limits())];
         let res = self.compound(ops).await?;
@@ -391,6 +444,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Read symbolic link target (RFC 7530 S16.25).
     ///
     /// Issues PUTFH + READLINK and returns the link target string.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn readlink(&self, fh: &[u8]) -> Result<String, Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Readlink];
         let res = self.compound(ops).await?;
@@ -406,6 +465,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns `(supported, access)` bitmasks. `supported` indicates which
     /// bits the server can reliably check; `access` indicates which of the
     /// requested rights the caller actually has.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn access(&self, fh: &[u8], mask: u32) -> Result<(u32, u32), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Access { access: mask }];
         let res = self.compound(ops).await?;
@@ -425,6 +490,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// filled whenever the server returns the handle and no per-entry LOOKUP
     /// is needed. Pages to the end of the directory with the same bounds as
     /// [`list_dir`](Self::list_dir).
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn readdir_plus(&self, dir_fh: &[u8]) -> Result<Vec<Nfs4DirEntry>, Nfs4Error<T::Error>> {
         let mut entries = Vec::new();
         self.readdir_pages(dir_fh, 8192, &AttrRequest::shell_attrs_with_fh(), |e| {
@@ -442,6 +513,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Returns `(new_dir_fh, change_info)`. Uses empty initial attributes;
     /// the server applies its default mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn mkdir(&self, dir_fh: &[u8], name: &str) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Create { objtype: CreateType4::Dir, objname: name.to_owned(), createattrs: Fattr4::default() }, ArgOp::Getfh];
         let res = self.compound(ops).await?;
@@ -460,6 +537,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Remove a filesystem object by name (RFC 7530 S16.26).
     ///
     /// Returns the directory's change info (before/after the removal).
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn remove(&self, dir_fh: &[u8], name: &str) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Remove { target: name.to_owned() }];
         let res = self.compound(ops).await?;
@@ -474,6 +557,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Uses PUTFH(src) + SAVEFH + PUTFH(dst) + RENAME to reference both
     /// directories in a single COMPOUND. Returns `(source_change, target_change)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn rename(&self, src_dir_fh: &[u8], oldname: &str, dst_dir_fh: &[u8], newname: &str) -> Result<(ChangeInfo4, ChangeInfo4), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(src_dir_fh.to_vec()), ArgOp::Savefh, ArgOp::Putfh(dst_dir_fh.to_vec()), ArgOp::Rename { oldname: oldname.to_owned(), newname: newname.to_owned() }];
         let res = self.compound(ops).await?;
@@ -488,6 +577,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Saved FH is the source object, current FH is the target directory.
     /// Returns the target directory's change info.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn link(&self, src_fh: &[u8], dir_fh: &[u8], newname: &str) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(src_fh.to_vec()), ArgOp::Savefh, ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Link { newname: newname.to_owned() }];
         let res = self.compound(ops).await?;
@@ -501,6 +596,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Create a symbolic link (RFC 7530 S16.4).
     ///
     /// Returns `(new_fh, change_info)`. Uses empty initial attributes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn symlink(&self, dir_fh: &[u8], name: &str, target: &str) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Create { objtype: CreateType4::Lnk(target.to_owned()), objname: name.to_owned(), createattrs: Fattr4::default() }, ArgOp::Getfh];
         let res = self.compound(ops).await?;
@@ -519,6 +620,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Set attributes on a file (RFC 7530 S16.32).
     ///
     /// Returns the bitmap of attributes the server actually set.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn setattr(&self, fh: &[u8], stateid: Stateid4, attrs: Fattr4) -> Result<Vec<u32>, Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Setattr { stateid, obj_attributes: attrs }];
         let res = self.compound(ops).await?;
@@ -532,6 +639,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Commit cached data to stable storage (RFC 7530 S16.3).
     ///
     /// Returns the 8-byte write verifier for detecting server reboots.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn commit(&self, fh: &[u8], offset: u64, count: u32) -> Result<[u8; 8], Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Commit { offset, count }];
         let res = self.compound(ops).await?;
@@ -547,6 +660,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns the list of security mechanisms the server accepts for the
     /// named object. Each entry carries the auth flavor and, for RPCSEC_GSS,
     /// the mechanism OID and service level.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn secinfo(&self, dir_fh: &[u8], name: &str) -> Result<Vec<SecInfoEntry>, Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Secinfo(name.to_owned())];
         let res = self.compound(ops).await?;
@@ -571,6 +690,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// sequence-id mismatch by establishing again. A constant verifier would
     /// do the opposite -- the server would treat the new session as the old
     /// incarnation and keep its stale state.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn establish(&self, client_name: &str, callback_addr: &str) -> Result<Nfs4Session, Nfs4Error<T::Error>> {
         // Step 1: SETCLIENTID -- negotiate a clientid.
         let ops = vec![ArgOp::Setclientid { client_verifier: fresh_verifier(), client_id: client_name.as_bytes().to_vec(), cb_program: 0x4000_0000, cb_netid: "tcp".to_owned(), cb_addr: callback_addr.to_owned(), callback_ident: 1 }];
@@ -598,6 +723,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Issues a new SETCLIENTID + `SETCLIENTID_CONFIRM` sequence and returns a
     /// new session; the caller drops the old one. All prior open/lock state
     /// is invalidated by the server -- the consumer must re-open files.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn re_establish(&self, client_name: &str, callback_addr: &str) -> Result<Nfs4Session, Nfs4Error<T::Error>> {
         // The server treats this as a fresh client.
         self.establish(client_name, callback_addr).await
@@ -607,6 +738,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Issues OPEN with `CLAIM_PREVIOUS` during the server's grace period.
     /// Only succeeds if the server is in grace and the open state is reclaimable.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn reclaim_open(&self, session: &Nfs4Session, fh: &[u8], delegation_type: OpenDelegationType4) -> Result<OpenState, Nfs4Error<T::Error>> {
         let seqid = session.current_seqid();
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Open { seqid, share_access: 1, share_deny: 0, owner: session.open_owner().clone(), openhow: OpenFlag4::NoCreate, claim: OpenClaim4::Previous(delegation_type) }];
@@ -624,6 +761,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Must be called before the lease expires (typically every `lease_time/2`
     /// seconds) or all open/lock state is lost.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, and `Nfs4Error::Status`
+    /// when the COMPOUND fails with a non-OK status.
     pub async fn renew(&self, session: &Nfs4Session) -> Result<(), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Renew { clientid: session.clientid() }];
         let res = self.compound(ops).await?;
@@ -637,16 +779,34 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Issues PUTFH + `OPEN(SHARE_ACCESS_READ)` + GETFH + GETATTR in one COMPOUND.
     /// Handles `OPEN_CONFIRM` automatically on first use per open-owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn open_read(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
         self.open_file(session, dir_fh, name, 1, 0).await // OPEN4_SHARE_ACCESS_READ=1, DENY_NONE=0
     }
 
     /// Open a file for writing.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn open_write(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
         self.open_file(session, dir_fh, name, 2, 0).await // OPEN4_SHARE_ACCESS_WRITE=2, DENY_NONE=0
     }
 
     /// Open a file for read+write.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn open_rw(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
         self.open_file(session, dir_fh, name, 3, 0).await // OPEN4_SHARE_ACCESS_BOTH=3, DENY_NONE=0
     }
@@ -703,6 +863,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Releases the open stateid on the server. The open state should not be
     /// used after this call.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, and `Nfs4Error::Status`
+    /// when the COMPOUND fails with a non-OK status.
     pub async fn close_file(&self, session: &Nfs4Session, open_state: &OpenState) -> Result<(), Nfs4Error<T::Error>> {
         let seqid = session.current_seqid();
         let ops = vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::Close { seqid, stateid: open_state.stateid.to_bytes() }];
@@ -719,6 +884,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Unlike `read_chunk` which uses the anonymous stateid, this uses the
     /// stateid from a prior OPEN to read data with proper share-reservation
     /// semantics. Returns `(data, eof)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn read_via_open(&self, open_state: &OpenState, offset: u64, count: u32) -> Result<(Vec<u8>, bool), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::Read { stateid: open_state.stateid.to_bytes(), offset, count }];
         let res = self.compound(ops).await?;
@@ -733,6 +904,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Returns `(count, committed, writeverf)`. The `stable` parameter controls
     /// the write stability: 0 = UNSTABLE4, 1 = `DATA_SYNC4`, 2 = `FILE_SYNC4`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn write_via_open(&self, open_state: &OpenState, offset: u64, stable: u32, data: &[u8]) -> Result<(u32, u32, [u8; 8]), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::Write { stateid: open_state.stateid.to_bytes(), offset, stable, data: data.to_vec() }];
         let res = self.compound(ops).await?;
@@ -756,6 +933,13 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Files larger than [`READ_FILE_MAX_BYTES`] fail with
     /// [`Nfs4Error::TooLarge`]: the server controls both the data and the
     /// end-of-file flag, so neither can be the only bound on the allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, `Nfs4Error::MissingResult` when a successful reply
+    /// lacks the result it should carry, and `Nfs4Error::TooLarge` when the file is larger than
+    /// `READ_FILE_MAX_BYTES`.
     pub async fn read_file(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(Vec<u8>, Nfs4FileInfo), Nfs4Error<T::Error>> {
         let (open_state, info) = self.open_read(session, dir_fh, name).await?;
         let data = self.read_open_file(&open_state).await;
@@ -792,6 +976,13 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns the file's attributes after the write. CLOSE is sent whether
     /// or not the writes succeed; a CLOSE error after a successful write is
     /// ignored, since the data is already durable.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, `Nfs4Error::MissingResult` when a successful reply
+    /// lacks the result it should carry, and `Nfs4Error::WriteStalled` when a WRITE accepts no
+    /// bytes.
     pub async fn write_file(&self, session: &Nfs4Session, dir_fh: &[u8], name: &str, data: &[u8]) -> Result<Nfs4FileInfo, Nfs4Error<T::Error>> {
         let (open_state, _) = self.open_write(session, dir_fh, name).await?;
         let info = match self.write_open_file(&open_state, data).await {
@@ -830,6 +1021,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Each call uses a lock-owner name not used before in this process, so
     /// its sequence always starts fresh.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn lock(&self, session: &Nfs4Session, open_state: &OpenState, locktype: LockType4, offset: u64, length: u64) -> Result<LockState, Nfs4Error<T::Error>> {
         static LOCK_OWNERS: AtomicU64 = AtomicU64::new(0);
         let owner = format!("nfswolf-lock-{}", LOCK_OWNERS.fetch_add(1, Ordering::Relaxed));
@@ -854,6 +1051,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// sec. 9.1.7, and on success the new lock stateid replaces the old one
     /// and the released range is dropped from `ranges`. Returns the new lock
     /// stateid.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, `Nfs4Error::Status` when
+    /// the COMPOUND fails with a non-OK status, and `Nfs4Error::MissingResult` when a successful
+    /// reply lacks the result it should carry.
     pub async fn unlock(&self, fh: &[u8], lock_state: &mut LockState, locktype: LockType4, offset: u64, length: u64) -> Result<Stateid4, Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Locku { locktype, seqid: lock_state.seqid, lock_stateid: lock_state.lock_stateid, offset, length }];
         let res = self.compound(ops).await?;
@@ -872,6 +1075,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Issues PUTFH + LOCKT. Returns `Ok(())` if no conflicting lock exists,
     /// or `Err(Nfs4Error::Status(Denied))` if a conflicting lock is held.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, and `Nfs4Error::Status`
+    /// when the COMPOUND fails with a non-OK status.
     pub async fn test_lock(&self, fh: &[u8], session: &Nfs4Session, locktype: LockType4, offset: u64, length: u64) -> Result<(), Nfs4Error<T::Error>> {
         let owner = LockOwner4 { clientid: session.clientid(), owner: b"nfswolf-lock".to_vec() };
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Lockt { locktype, offset, length, owner }];
@@ -884,6 +1092,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Should be called after all locks for the owner have been released via
     /// LOCKU. The server frees bookkeeping state for the lock-owner identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, and `Nfs4Error::Status`
+    /// when the COMPOUND fails with a non-OK status.
     pub async fn release_lockowner(&self, lock_owner: LockOwner4) -> Result<(), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::ReleaseLockowner { lock_owner }];
         let res = self.compound(ops).await?;
@@ -895,6 +1108,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Issues PUTFH + DELEGRETURN. Should be called when the client no longer
     /// needs the delegation (e.g., after closing the file or on server recall).
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc` when the call gets no reply that decodes, and `Nfs4Error::Status`
+    /// when the COMPOUND fails with a non-OK status.
     pub async fn delegreturn(&self, fh: &[u8], stateid: Stateid4) -> Result<(), Nfs4Error<T::Error>> {
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Delegreturn { stateid: stateid.to_bytes() }];
         let res = self.compound(ops).await?;

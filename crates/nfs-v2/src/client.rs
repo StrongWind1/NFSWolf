@@ -39,12 +39,21 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_NULL` (proc 0)  --  no-op connectivity check.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes.
     pub async fn null(&self) -> Result<(), Nfs2Error<T::Error>> {
         self.raw_call::<Void, Void>(proc::NFSPROC_NULL, &Void).await.map(|_| ())
     }
 
     /// `NFSPROC_GETATTR` (proc 1)  --  get file attributes.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn getattr(&self, fh: &Nfs2FileHandle) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
         let res: AttrStatRes = self.raw_call(proc::NFSPROC_GETATTR, fh).await?;
         check_status(res.status)?;
@@ -53,6 +62,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
 
     /// `NFSPROC_SETATTR` (proc 2)  --  set file attributes.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn setattr(&self, fh: &Nfs2FileHandle, attrs: &Nfs2SetAttr) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
         // Wire format: fhandle || sattr
         let combined = sattrargs { fh: *fh, attrs: *attrs };
@@ -78,6 +92,12 @@ impl<T: RpcTransport> Nfs2Client<T> {
     /// Returns `Ok(Some(handle))` if the server returns a non-zero handle,
     /// `Ok(None)` if it returns void or an error status, and `Err` if the call
     /// fails or the body has a shape none of those explain.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, including a reply body of
+    /// a length that is neither empty, a status, nor a handle. A status reply is not an error: it
+    /// means no handle (`Ok(None)`).
     pub async fn root(&self) -> Result<Option<Nfs2FileHandle>, Nfs2Error<T::Error>> {
         let RootReply(fh) = self.raw_call(proc::NFSPROC_ROOT, &Void).await?;
         Ok(fh)
@@ -87,11 +107,20 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// RFC 1094 sec. 2.2.8 defines the number and no semantics; no server
     /// implements it. Present for the same reason as [`root`](Self::root).
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes.
     pub async fn writecache(&self) -> Result<(), Nfs2Error<T::Error>> {
         self.raw_call::<Void, Void>(proc::NFSPROC_WRITECACHE, &Void).await.map(|_| ())
     }
 
     /// `NFSPROC_LOOKUP` (proc 4)  --  look up filename in directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn lookup(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let args = DirOpArgs { dir: *dir, name: name.to_owned() };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_LOOKUP, &args).await?;
@@ -100,6 +129,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_READLINK` (proc 5)  --  read symbolic link target.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn readlink(&self, fh: &Nfs2FileHandle) -> Result<String, Nfs2Error<T::Error>> {
         let res: readlinkres = self.raw_call(proc::NFSPROC_READLINK, fh).await?;
         check_status(res.status)?;
@@ -107,6 +141,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_READ` (proc 6)  --  read data from file.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn read(&self, fh: &Nfs2FileHandle, offset: u32, count: u32) -> Result<(Nfs2FileAttr, Vec<u8>), Nfs2Error<T::Error>> {
         let args = ReadArgs { file: *fh, offset, count, totalcount: 0 };
         let res: ReadRes = self.raw_call(proc::NFSPROC_READ, &args).await?;
@@ -116,6 +155,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
 
     /// `NFSPROC_WRITE` (proc 8)  --  write data to file.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn write(&self, fh: &Nfs2FileHandle, offset: u32, data: Vec<u8>) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
         let args = WriteArgs { file: *fh, beginoffset: 0, offset, totalcount: 0, data };
         let res: AttrStatRes = self.raw_call(proc::NFSPROC_WRITE, &args).await?;
@@ -124,6 +168,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_CREATE` (proc 9)  --  create a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn create(&self, dir: &Nfs2FileHandle, name: &str, attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let combined = createargs { args: DirOpArgs { dir: *dir, name: name.to_owned() }, attrs: *attrs };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_CREATE, &combined).await?;
@@ -132,6 +181,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_REMOVE` (proc 10)  --  remove a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn remove(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = DirOpArgs { dir: *dir, name: name.to_owned() };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_REMOVE, &args).await?;
@@ -139,6 +193,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_RENAME` (proc 11)  --  rename a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn rename(&self, from_dir: &Nfs2FileHandle, from: &str, to_dir: &Nfs2FileHandle, to: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = renameargs { from: DirOpArgs { dir: *from_dir, name: from.to_owned() }, to: DirOpArgs { dir: *to_dir, name: to.to_owned() } };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_RENAME, &args).await?;
@@ -146,6 +205,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_LINK` (proc 12)  --  create a hard link.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn link(&self, fh: &Nfs2FileHandle, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = linkargs { fh: *fh, to: DirOpArgs { dir: *dir, name: name.to_owned() } };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_LINK, &args).await?;
@@ -153,6 +217,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_SYMLINK` (proc 13)  --  create a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn symlink(&self, dir: &Nfs2FileHandle, name: &str, target: &str, attrs: &Nfs2SetAttr) -> Result<(), Nfs2Error<T::Error>> {
         let args = symlinkargs { from: DirOpArgs { dir: *dir, name: name.to_owned() }, target: target.to_owned(), attrs: *attrs };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_SYMLINK, &args).await?;
@@ -160,6 +229,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_MKDIR` (proc 14)  --  create a directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn mkdir(&self, dir: &Nfs2FileHandle, name: &str, attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let combined = createargs { args: DirOpArgs { dir: *dir, name: name.to_owned() }, attrs: *attrs };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_MKDIR, &combined).await?;
@@ -168,6 +242,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_RMDIR` (proc 15)  --  remove a directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn rmdir(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
         let args = DirOpArgs { dir: *dir, name: name.to_owned() };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_RMDIR, &args).await?;
@@ -175,6 +254,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_READDIR` (proc 16)  --  list directory entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn readdir(&self, dir: &Nfs2FileHandle, cookie: u32, count: u32) -> Result<Vec<ReaddirEntry>, Nfs2Error<T::Error>> {
         let args = ReaddirArgs { dir: *dir, cookie, count };
         let res: readdirres = self.raw_call(proc::NFSPROC_READDIR, &args).await?;
@@ -183,6 +267,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// `NFSPROC_STATFS` (proc 17)  --  get filesystem statistics.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn statfs(&self, fh: &Nfs2FileHandle) -> Result<StatFsRes, Nfs2Error<T::Error>> {
         let res: StatFsRes = self.raw_call(proc::NFSPROC_STATFS, fh).await?;
         check_status(res.status)?;
@@ -190,6 +279,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     }
 
     /// Walk a slash-separated path from `root` using repeated LOOKUP calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
     pub async fn lookup_path(&self, root: &Nfs2FileHandle, path: &str) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let mut fh = *root;
         let mut attrs = self.getattr(&fh).await?;
@@ -212,6 +306,12 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Files larger than [`READ_FILE_MAX_BYTES`] fail with
     /// [`Nfs2Error::TooLarge`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, `Nfs2Error::Status` when
+    /// the server answers with a non-OK status, and `Nfs2Error::TooLarge` when the file is larger
+    /// than `READ_FILE_MAX_BYTES`.
     pub async fn read_file(&self, fh: &Nfs2FileHandle) -> Result<Vec<u8>, Nfs2Error<T::Error>> {
         const CHUNK: u32 = 8_192; // NFSv2 MAXDATA (RFC 1094 S3.5)
         // The server is untrusted: it controls both `attrs.size` and whether each

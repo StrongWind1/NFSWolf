@@ -45,23 +45,42 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Costs the server nothing and touches no filesystem state, which makes
     /// it the standard liveness probe for an RPC service.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes.
     pub async fn null(&self) -> Result<(), T::Error> {
         let _ = self.call::<Void, Void>(NFS_PROGRAM::NFSPROC3_NULL, &Void).await?;
         Ok(())
     }
 
     /// `GETATTR` -- retrieve file attributes (RFC 1813 sec. 3.3.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn getattr(&self, args: &GETATTR3args) -> Result<GETATTR3res, T::Error> {
         self.call::<GETATTR3args, GETATTR3res>(NFS_PROGRAM::NFSPROC3_GETATTR, args).await
     }
 
     /// `SETATTR` -- set file attributes (RFC 1813 sec. 3.3.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn setattr(&self, args: &SETATTR3args) -> Result<SETATTR3res, T::Error> {
         self.call::<SETATTR3args, SETATTR3res>(NFS_PROGRAM::NFSPROC3_SETATTR, args).await
     }
 
     /// `LOOKUP` -- resolve one path component to a file handle
     /// (RFC 1813 sec. 3.3.3).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn lookup(&self, args: &LOOKUP3args<'_>) -> Result<LOOKUP3res, T::Error> {
         self.call::<LOOKUP3args<'_>, LOOKUP3res>(NFS_PROGRAM::NFSPROC3_LOOKUP, args).await
     }
@@ -72,67 +91,132 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// The answer is advisory.  The server may permit an operation here and
     /// still refuse it, or vice versa, so a positive result must be confirmed
     /// by attempting the real operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn access(&self, args: &ACCESS3args) -> Result<ACCESS3res, T::Error> {
         self.call::<ACCESS3args, ACCESS3res>(NFS_PROGRAM::NFSPROC3_ACCESS, args).await
     }
 
     /// `READLINK` -- read a symbolic link's target (RFC 1813 sec. 3.3.5).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn readlink(&self, args: &READLINK3args) -> Result<READLINK3res<'static>, T::Error> {
         self.call::<READLINK3args, READLINK3res<'_>>(NFS_PROGRAM::NFSPROC3_READLINK, args).await
     }
 
     /// `READ` -- read from a file (RFC 1813 sec. 3.3.6).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn read(&self, args: &READ3args) -> Result<READ3res<'static>, T::Error> {
         self.call::<READ3args, READ3res<'_>>(NFS_PROGRAM::NFSPROC3_READ, args).await
     }
 
     /// `WRITE` -- write to a file (RFC 1813 sec. 3.3.7).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn write(&self, args: &WRITE3args<'_>) -> Result<WRITE3res, T::Error> {
         self.call::<WRITE3args<'_>, WRITE3res>(NFS_PROGRAM::NFSPROC3_WRITE, args).await
     }
 
     /// `CREATE` -- create a regular file (RFC 1813 sec. 3.3.8).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn create(&self, args: &CREATE3args<'_>) -> Result<CREATE3res, T::Error> {
         self.call::<CREATE3args<'_>, CREATE3res>(NFS_PROGRAM::NFSPROC3_CREATE, args).await
     }
 
     /// `MKDIR` -- create a directory (RFC 1813 sec. 3.3.9).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn mkdir(&self, args: &MKDIR3args<'_>) -> Result<MKDIR3res, T::Error> {
         self.call::<MKDIR3args<'_>, MKDIR3res>(NFS_PROGRAM::NFSPROC3_MKDIR, args).await
     }
 
     /// `SYMLINK` -- create a symbolic link (RFC 1813 sec. 3.3.10).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn symlink(&self, args: &SYMLINK3args<'_>) -> Result<SYMLINK3res, T::Error> {
         self.call::<SYMLINK3args<'_>, SYMLINK3res>(NFS_PROGRAM::NFSPROC3_SYMLINK, args).await
     }
 
     /// `MKNOD` -- create a device, socket, or FIFO (RFC 1813 sec. 3.3.11).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn mknod(&self, args: &MKNOD3args<'_>) -> Result<MKNOD3res, T::Error> {
         self.call::<MKNOD3args<'_>, MKNOD3res>(NFS_PROGRAM::NFSPROC3_MKNOD, args).await
     }
 
     /// `REMOVE` -- remove a non-directory entry (RFC 1813 sec. 3.3.12).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn remove(&self, args: &REMOVE3args<'_>) -> Result<REMOVE3res, T::Error> {
         self.call::<REMOVE3args<'_>, REMOVE3res>(NFS_PROGRAM::NFSPROC3_REMOVE, args).await
     }
 
     /// `RMDIR` -- remove a directory (RFC 1813 sec. 3.3.13).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn rmdir(&self, args: &RMDIR3args<'_>) -> Result<RMDIR3res, T::Error> {
         self.call::<RMDIR3args<'_>, RMDIR3res>(NFS_PROGRAM::NFSPROC3_RMDIR, args).await
     }
 
     /// `RENAME` -- rename a directory entry (RFC 1813 sec. 3.3.14).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn rename(&self, args: &RENAME3args<'_, '_>) -> Result<RENAME3res, T::Error> {
         self.call::<RENAME3args<'_, '_>, RENAME3res>(NFS_PROGRAM::NFSPROC3_RENAME, args).await
     }
 
     /// `LINK` -- create a hard link (RFC 1813 sec. 3.3.15).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn link(&self, args: &LINK3args<'_>) -> Result<LINK3res, T::Error> {
         self.call::<LINK3args<'_>, LINK3res>(NFS_PROGRAM::NFSPROC3_LINK, args).await
     }
 
     /// `READDIR` -- list a directory, names and file IDs only
     /// (RFC 1813 sec. 3.3.16).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn readdir(&self, args: &READDIR3args) -> Result<READDIR3res<'static>, T::Error> {
         self.call::<READDIR3args, READDIR3res<'_>>(NFS_PROGRAM::NFSPROC3_READDIR, args).await
     }
@@ -143,30 +227,55 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns in one call what `READDIR` plus a `LOOKUP` and `GETATTR` per
     /// entry would, so it walks a tree far faster -- but servers may refuse it
     /// while still permitting plain `READDIR`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn readdirplus(&self, args: &READDIRPLUS3args) -> Result<READDIRPLUS3res<'static>, T::Error> {
         self.call::<READDIRPLUS3args, READDIRPLUS3res<'_>>(NFS_PROGRAM::NFSPROC3_READDIRPLUS, args).await
     }
 
     /// `FSSTAT` -- dynamic filesystem statistics, such as free space
     /// (RFC 1813 sec. 3.3.18).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn fsstat(&self, args: &FSSTAT3args) -> Result<FSSTAT3res, T::Error> {
         self.call::<FSSTAT3args, FSSTAT3res>(NFS_PROGRAM::NFSPROC3_FSSTAT, args).await
     }
 
     /// `FSINFO` -- static filesystem limits, such as maximum read and write
     /// sizes (RFC 1813 sec. 3.3.19).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn fsinfo(&self, args: &FSINFO3args) -> Result<FSINFO3res, T::Error> {
         self.call::<FSINFO3args, FSINFO3res>(NFS_PROGRAM::NFSPROC3_FSINFO, args).await
     }
 
     /// `PATHCONF` -- POSIX pathname limits for a filesystem object
     /// (RFC 1813 sec. 3.3.20).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn pathconf(&self, args: &PATHCONF3args) -> Result<PATHCONF3res, T::Error> {
         self.call::<PATHCONF3args, PATHCONF3res>(NFS_PROGRAM::NFSPROC3_PATHCONF, args).await
     }
 
     /// `COMMIT` -- flush previously written unstable data to stable storage
     /// (RFC 1813 sec. 3.3.21).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
+    /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn commit(&self, args: &COMMIT3args) -> Result<COMMIT3res, T::Error> {
         self.call::<COMMIT3args, COMMIT3res>(NFS_PROGRAM::NFSPROC3_COMMIT, args).await
     }

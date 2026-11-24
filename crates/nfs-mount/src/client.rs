@@ -114,6 +114,10 @@ impl<T: RpcTransport> MountClient<T> {
     // --- Version-neutral procedures ---
 
     /// `MOUNTPROC_NULL` / `MOUNTPROC3_NULL` -- no-op connectivity check.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes.
     pub async fn null(&self) -> Result<(), T::Error> {
         let _: Void = self.raw_call(0, &Void).await?;
         Ok(())
@@ -122,11 +126,19 @@ impl<T: RpcTransport> MountClient<T> {
     /// `MOUNTPROC_EXPORT` / `MOUNTPROC3_EXPORT` -- list all exports.
     ///
     /// The wire format is identical between v1 and v3.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes.
     pub async fn export(&self) -> Result<exports<'static, 'static>, T::Error> {
         self.raw_call(5, &Void).await
     }
 
     /// `MOUNTPROC_UMNT` / `MOUNTPROC3_UMNT` -- unmount an export.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes.
     pub async fn umnt(&self, path: dirpath<'_>) -> Result<(), T::Error> {
         let _: Void = self.raw_call(3, &path).await?;
         Ok(())
@@ -137,6 +149,11 @@ impl<T: RpcTransport> MountClient<T> {
     /// Mount via MOUNT v3 MNT (RFC 1813 Appendix I sec. 5.2.1).
     ///
     /// Returns the variable-length handle and auth flavor list.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MountError::Rpc` when the call gets no reply that decodes, and `MountError::Status`
+    /// when the server refuses the mount.
     pub async fn v3_mnt(&self, path: dirpath<'_>) -> Result<mountres3_ok<'static>, MountError<T::Error>> {
         let result = self.transport.call::<dirpath<'_>, mountres3<'_>>(PROGRAM, MOUNT_V3, MOUNT_V3_PROC::MOUNTPROC3_MNT as u32, &path).await.map_err(MountError::Rpc)?;
         match result {
@@ -148,6 +165,11 @@ impl<T: RpcTransport> MountClient<T> {
     /// Mount via MOUNT v1 MNT (RFC 1094 Appendix A).
     ///
     /// Returns the fixed 32-byte handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes. A refused mount is
+    /// not an error here: its status arrives inside the `Ok` reply.
     pub async fn v1_mnt(&self, path: dirpath<'_>) -> Result<FhStatus, T::Error> {
         self.transport.call::<dirpath<'_>, FhStatus>(PROGRAM, MOUNT_V1, 1, &path).await
     }
@@ -156,6 +178,11 @@ impl<T: RpcTransport> MountClient<T> {
     ///
     /// Returns a [`MountedHandle`] that carries the handle bytes and auth
     /// flavors regardless of which version was used.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MountError::Rpc` when the call gets no reply that decodes, and `MountError::Status`
+    /// when the server refuses the mount.
     pub async fn mnt(&self, path: dirpath<'_>) -> Result<MountedHandle, MountError<T::Error>> {
         match self.version {
             MountVersion::V1 => {
@@ -184,6 +211,10 @@ impl<T: RpcTransport> MountClient<T> {
     /// `MNTPROC_DUMP` / `MNTPROC3_DUMP` -- list currently mounted clients.
     ///
     /// The wire format (mountlist) is identical between v1 and v3.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes.
     pub async fn dump(&self) -> Result<mountlist<'static, 'static>, T::Error> {
         self.raw_call(2, &Void).await
     }
@@ -191,6 +222,10 @@ impl<T: RpcTransport> MountClient<T> {
     /// `MNTPROC_UMNTALL` / `MNTPROC3_UMNTALL` -- remove all mount entries for this client.
     ///
     /// The wire format (void -> void) is identical between v1 and v3.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the call gets no reply that decodes.
     pub async fn umntall(&self) -> Result<(), T::Error> {
         let _: Void = self.raw_call(4, &Void).await?;
         Ok(())

@@ -201,6 +201,11 @@ pub enum AuthDesCred {
 
 impl AuthDesCred {
     /// Encode as the credential [`opaque_auth`] with flavor AUTH_DES (3).
+    ///
+    /// # Panics
+    ///
+    /// Only if the full network name is longer than `u32::MAX` bytes, which
+    /// an XDR string cannot encode. Writing into the `Vec` cannot fail.
     #[must_use]
     #[expect(clippy::expect_used, reason = "Vec::Write is infallible")]
     pub fn to_opaque_auth(&self) -> opaque_auth<'static> {
@@ -293,6 +298,12 @@ pub enum AuthDesVerf {
 
 impl AuthDesVerf {
     /// Encode as the verifier [`opaque_auth`] with flavor AUTH_DES (3).
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: every field has a fixed size and writing into the
+    /// `Vec` cannot fail. The `expect` only discharges the `Result` that
+    /// `Pack` returns for every type.
     #[must_use]
     #[expect(clippy::expect_used, reason = "Vec::Write is infallible")]
     pub fn to_opaque_auth(self) -> opaque_auth<'static> {

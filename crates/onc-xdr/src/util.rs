@@ -50,6 +50,11 @@ pub const PREALLOC_CAP: usize = 1 << 20; // 1 MiB
 ///
 /// Returns `UnexpectedEof` when fewer than `len` bytes are available, matching
 /// `read_exact`'s contract for honest inputs. See [`PREALLOC_CAP`].
+///
+/// # Errors
+///
+/// Returns `Error::Io` when `input` fails, with kind `UnexpectedEof` when fewer than `len` bytes
+/// are available.
 pub fn read_bytes(input: &mut impl Read, len: usize) -> super::Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(len.min(PREALLOC_CAP));
     let read = input.take(len as u64).read_to_end(&mut buf).map_err(Error::Io)?;
@@ -75,6 +80,10 @@ pub fn vec_with_capacity<T>(count: usize) -> Vec<T> {
 /// Writes 1, 2, or 3 zero bytes to reach a 4-byte boundary.
 ///
 /// Any other value writes nothing, so callers can pass a raw `len % 4`.
+///
+/// # Errors
+///
+/// Returns `Error::Io` when writing to `out` fails.
 pub fn write_pad(out: &mut impl Write, pad: usize) -> super::Result<()> {
     match pad {
         1 => out.write_all(&[0u8]).map_err(Error::Io),
@@ -85,6 +94,10 @@ pub fn write_pad(out: &mut impl Write, pad: usize) -> super::Result<()> {
 }
 
 /// Reads and discards 1, 2, or 3 padding bytes.
+///
+/// # Errors
+///
+/// Returns `Error::Io` when `input` fails or ends before the padding does.
 pub fn skip_pad(input: &mut impl Read, pad: usize) -> super::Result<()> {
     match pad {
         1 => {
@@ -104,6 +117,11 @@ pub fn skip_pad(input: &mut impl Read, pad: usize) -> super::Result<()> {
 }
 
 /// Packs an XDR string: 4-byte length, bytes, zero-pad to a 4-byte boundary.
+///
+/// # Errors
+///
+/// Returns `Error::ObjectTooLarge` when the string is longer than `u32::MAX` bytes, and `Error::Io`
+/// when writing to `out` fails.
 pub fn pack_string(s: &str, out: &mut impl Write) -> super::Result<usize> {
     use super::Pack;
     let bytes = s.as_bytes();
@@ -122,6 +140,11 @@ pub fn pack_string(s: &str, out: &mut impl Write) -> super::Result<usize> {
 /// Invalid UTF-8 is replaced rather than rejected -- a server may return
 /// arbitrary bytes in a name field, and that is a finding to report rather than
 /// a reason to abort the decode.
+///
+/// # Errors
+///
+/// Returns `Error::Io` when `input` fails or ends before the declared length and padding. Invalid
+/// UTF-8 is not an error.
 pub fn unpack_string(input: &mut impl Read) -> super::Result<(String, usize)> {
     use super::Unpack;
     let (len, mut n) = u32::unpack(input)?;

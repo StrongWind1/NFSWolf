@@ -31,6 +31,13 @@ const MAX_UDP_DATAGRAM: usize = 65_536;
 /// loop around this function themselves.
 ///
 /// The target `addr` must be the specific RPC program port, not the portmapper.
+///
+/// # Errors
+///
+/// Returns an `RpcError` when the socket cannot be set up or the request sent, when no reply
+/// arrives within `timeout` (`RpcError::Io` of kind `TimedOut`), when the reply carries another
+/// XID, when the server rejects the call or answers with an error status, or when the result does
+/// not decode.
 pub async fn call_rpc_udp<C, R>(addr: SocketAddr, program: u32, version: u32, proc: u32, args: &C, timeout: Duration) -> Result<R, RpcError>
 where
     C: Pack + Sync,
@@ -99,6 +106,12 @@ where
 /// timeout or a reply carrying another call's XID triggers a retry;
 /// definitive server rejections (`PROG_UNAVAIL`, `AUTH_ERROR`, etc.) are
 /// returned immediately.
+///
+/// # Errors
+///
+/// Returns an `RpcError` when the socket cannot be set up or the request sent, when every attempt
+/// times out (`RpcError::Io` of kind `TimedOut`), when the server rejects the call or answers with
+/// an error status, or when the result does not decode.
 pub async fn call_rpc_udp_retry<C, R>(addr: SocketAddr, program: u32, version: u32, proc: u32, args: &C, timeout: Duration, max_retries: u32) -> Result<R, RpcError>
 where
     C: Pack + Sync,
@@ -174,6 +187,12 @@ where
 /// that arrive within `timeout`.  Each reply is returned with the source
 /// address it came from.  The socket is NOT connected (so it accepts
 /// replies from any source).
+///
+/// # Errors
+///
+/// Returns an `RpcError` only when the socket cannot be set up or the request sent. Replies that
+/// are malformed, carry another XID, or report an error are skipped, and no replies at all gives an
+/// empty list.
 pub async fn broadcast_rpc_udp<C, R>(addr: SocketAddr, program: u32, version: u32, proc: u32, args: &C, timeout: Duration) -> Result<Vec<(SocketAddr, R)>, RpcError>
 where
     C: Pack + Sync,

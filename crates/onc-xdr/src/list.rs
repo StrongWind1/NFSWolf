@@ -100,6 +100,11 @@ where
     }
 
     /// Appends an item, returning it back unchanged if it would not fit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the item back as `Err` when adding it would take the packed list over `max_size`
+    /// bytes.
     pub fn try_push(&mut self, item: T) -> Result<(), T> {
         let item_size = item.packed_size() + 4;
         if self.current_size + item_size > self.max_size {

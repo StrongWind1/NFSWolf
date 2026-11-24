@@ -58,6 +58,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Run CI tests, clippy and rustdoc across the whole workspace, and the MSRV check on the MSRV toolchain
 - Breaking (`onc-rpc-client`, `auth-dh`): the DES helpers take the key, block and IV by value
 - Accept `analyze --json -` for stdout
+- Document `# Errors` and `# Panics` on the library crates' public API, and enforce `doc_markdown`, `missing_errors_doc` and `missing_panics_doc`
 - Compile FUSE-only and AUTH_DH-only items out with `#[cfg(feature = ...)]`, and fix the code behind nine kinds of lint expectation instead of suppressing them
 - Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread` and `maxwrite`
 - Breaking (`nfs-v3`): `WriteAck` gains `verifier`

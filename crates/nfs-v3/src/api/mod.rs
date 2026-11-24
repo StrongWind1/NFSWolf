@@ -34,6 +34,11 @@ impl std::error::Error for HexError {}
 ///
 /// Works on bytes, never on `char` indices, so a multi-byte character in the
 /// input is an error rather than a slicing panic.
+///
+/// # Errors
+///
+/// Returns `HexError` when the input, after trimming and an optional `0x`, has an odd number of
+/// digits, a character that is not a hex digit, or a prefix with no digits after it.
 pub fn decode_hex(s: &str) -> Result<Vec<u8>, HexError> {
     const fn nibble(c: u8) -> Result<u8, HexError> {
         match c {
@@ -87,6 +92,11 @@ impl FileHandle {
     }
 
     /// Decode a hex string into a handle; see [`decode_hex`] for the syntax.
+    ///
+    /// # Errors
+    ///
+    /// Returns `HexError` when the input, after trimming and an optional `0x`, has an odd number of
+    /// digits, a character that is not a hex digit, or a prefix with no digits after it.
     pub fn from_hex(s: &str) -> Result<Self, HexError> {
         decode_hex(s).map(Self)
     }

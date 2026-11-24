@@ -97,6 +97,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - `analyze --json` export entries gain `hosts_known`, false for exports found through the NFSv4 pseudo-FS; older dumps read as true.
 - **Breaking (`onc-rpc-client`, `auth-dh` feature):** `des_ecb_encrypt`, `des_ecb_decrypt`, `des_cbc_encrypt` and `des_cbc_decrypt` take the key, block and IV by value; `[u8; 8]` is `Copy`.
 - `analyze --json -` writes the JSON to stdout, as a bare `--json` does.
+- Every public function in the library crates documents its failures: `# Errors` on the 166 that return `Result`, and `# Panics` on the two AUTH_DES encoders. Clippy's `doc_markdown`, `missing_errors_doc` and `missing_panics_doc` are now enforced, on the public API only (`check-private-items = false`).
 - Lint suppressions trimmed: FUSE-only and AUTH_DH-only items are compiled out with `#[cfg(feature = ...)]` instead of carrying `expect(dead_code)`, and the `similar_names`, `needless_pass_by_value`, `unnecessary_wraps`, `trivially_copy_pass_by_ref`, `cast_*`, `bool_to_int_with_if`, `unused_crate_dependencies` and `option_option` expectations are gone, fixed in the code.
 - The six integration test binaries are one, `integration`, so the shared helpers are checked for dead code.
 - **`--timeout` has no single default** -- scan probes default to 3000 ms, analyze probes to 5000 ms, and shell and mount version detection to 2000 ms; an explicit value applies to all of them. Established NFS sessions keep their fixed 30 s per-call deadline.

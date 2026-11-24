@@ -68,7 +68,7 @@ where
 
     /// Call an RPC procedure
     ///
-    /// # Errors and connection state
+    /// # Errors
     ///
     /// On a successful return the connection is in a clean state and may be
     /// reused for the next call. When an error is returned, use
@@ -189,6 +189,10 @@ where
     /// Batching allows sending an arbitrarily large sequence of call
     /// messages without waiting for replies.  The batch is typically
     /// flushed by a final non-batched call.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `RpcError` when the request cannot be encoded or written; no reply is read.
     pub async fn send_batch<C>(&mut self, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<(), RpcError>
     where
         C: Pack + Send + Sync,
