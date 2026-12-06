@@ -356,8 +356,8 @@ clean:
 # -- MSRV verification ----------------------------------------------------------
 
 # Verify the declared Minimum Supported Rust Version still compiles.
-# Requires `rustup toolchain install 1.95.0` (done once).
-MSRV := 1.95.0
+# Requires `rustup toolchain install 1.100.1` (done once).
+MSRV := 1.100.1
 
 msrv-check:
 	@if ! rustup run $(MSRV) rustc --version > /dev/null 2>&1; then \

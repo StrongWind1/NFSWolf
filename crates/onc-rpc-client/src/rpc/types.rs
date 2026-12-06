@@ -562,7 +562,7 @@ mod tests {
         // flavor(4) + body-length(4) + body(0) = 8 bytes
         assert_eq!(buf.len(), 8);
         assert_eq!(decoded.flavor, auth_flavor::AUTH_NULL);
-        assert!(decoded.body.as_ref().is_empty());
+        assert!(decoded.body.as_ref().is_empty(), "{:?}", decoded.body.as_ref());
     }
 
     #[test]
@@ -760,9 +760,9 @@ mod tests {
                 assert_eq!(call.vers, 3);
                 assert_eq!(call.proc, 1);
                 assert_eq!(call.cred.flavor, auth_flavor::AUTH_NULL);
-                assert!(call.cred.body.as_ref().is_empty());
+                assert!(call.cred.body.as_ref().is_empty(), "{:?}", call.cred.body.as_ref());
                 assert_eq!(call.verf.flavor, auth_flavor::AUTH_NULL);
-                assert!(call.verf.body.as_ref().is_empty());
+                assert!(call.verf.body.as_ref().is_empty(), "{:?}", call.verf.body.as_ref());
             },
             msg_body::REPLY(_) => panic!("expected CALL"),
         }

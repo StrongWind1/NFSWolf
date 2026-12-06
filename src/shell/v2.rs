@@ -183,8 +183,8 @@ impl ShellOps for V2Ops {
         Ok(u32::try_from(data.len()).unwrap_or(u32::MAX))
     }
 
-    async fn io_sizes(&self, _fh: &ShellHandle) -> IoSizes {
-        IoSizes { read: NFS2_MAXDATA, write: NFS2_MAXDATA }
+    fn io_sizes(&self, _fh: &ShellHandle) -> impl Future<Output = IoSizes> {
+        std::future::ready(IoSizes { read: NFS2_MAXDATA, write: NFS2_MAXDATA })
     }
 
     async fn create_file(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
@@ -222,8 +222,8 @@ impl ShellOps for V2Ops {
         self.client.link(&to_v2_fh(fh), &to_v2_fh(dir), name).await.map_err(v2err_to_anyhow)
     }
 
-    async fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> anyhow::Result<ShellHandle> {
-        anyhow::bail!("MKNOD is not supported in NFSv2")
+    fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+        std::future::ready(Err(anyhow::anyhow!("MKNOD is not supported in NFSv2")))
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {

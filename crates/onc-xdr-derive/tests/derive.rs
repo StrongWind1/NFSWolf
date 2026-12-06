@@ -7,7 +7,6 @@
 // The proc-macro's own lib dependencies (proc_macro2, quote, syn) plus the
 // derive crate itself are visible to this test binary but only used
 // indirectly through onc_xdr's re-export of the derive macro.
-#![expect(unused_crate_dependencies, reason = "proc-macro lib deps visible to test binary but not used directly")]
 
 #[test]
 fn xdr_compile_fail() {

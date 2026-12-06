@@ -405,7 +405,7 @@ mod identity_tests {
     fn every_rung_keeps_the_operators_groups() {
         let caller = Identity::new(0, 0, &[522]);
         let ladder = identity_ladder(&caller, Some((1001, 1001)), Some(0o640), &ObservedIdentities::default());
-        assert!(!ladder.is_empty());
+        assert!(!ladder.is_empty(), "{ladder:?}");
         for id in &ladder {
             assert!(id.groups.contains(&522), "rung {id:?} dropped --aux-gids 522");
             assert!(id.groups.contains(&1001), "rung {id:?} does not claim the file's group");

@@ -289,9 +289,9 @@ async fn run_auto_escape(results: &[HostResult], globals: &GlobalOpts, concurren
     let mut all = std::mem::take(&mut *collected.lock().await);
     all.sort_by(|a, b| a.idx.cmp(&b.idx).then_with(|| a.export.cmp(&b.export)));
 
-    let proxy_flag = globals.proxy.as_ref().map(|p| format!(" --proxy {p}")).unwrap_or_default();
-    let nfs_port_flag = globals.nfs_port.map(|p| format!(" --nfs-port {p}")).unwrap_or_default();
-    let mount_port_flag = globals.mount_port.map(|p| format!(" --mount-port {p}")).unwrap_or_default();
+    let proxy_flag = globals.proxy.as_ref().map_or_default(|p| format!(" --proxy {p}"));
+    let nfs_port_flag = globals.nfs_port.map_or_default(|p| format!(" --nfs-port {p}"));
+    let mount_port_flag = globals.mount_port.map_or_default(|p| format!(" --mount-port {p}"));
 
     let mut escaped = 0usize;
     for res in &all {

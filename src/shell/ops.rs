@@ -733,7 +733,7 @@ mod tests {
     fn shell_handle_empty() {
         let h = ShellHandle(vec![]);
         assert_eq!(h.to_hex(), "");
-        assert!(h.as_bytes().is_empty());
+        assert!(h.as_bytes().is_empty(), "{:?}", h.as_bytes());
     }
 
     /// `--aux-gids` must reach the server on the very first attempt: the

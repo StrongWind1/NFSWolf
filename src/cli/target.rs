@@ -231,7 +231,7 @@ mod tests {
         // is not a valid IP.  We accept any error -- the user gets told
         // their target is malformed either way.
         let err = parse("10.0.0.5:", None, None, true).unwrap_err();
-        assert!(!err.to_string().is_empty());
+        assert!(!err.to_string().is_empty(), "{:?}", err.to_string());
     }
 
     #[test]

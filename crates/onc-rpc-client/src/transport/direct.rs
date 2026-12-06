@@ -116,8 +116,8 @@ mod tests {
     }
 
     impl AsyncWrite for Silent {
-        async fn async_write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            Ok(buf.len())
+        fn async_write(&mut self, buf: &[u8]) -> impl Future<Output = std::io::Result<usize>> {
+            std::future::ready(Ok(buf.len()))
         }
     }
 

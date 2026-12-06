@@ -1126,7 +1126,7 @@ mod tests {
         let fh = linux_ext4_handle(12345, 0xDEAD_BEEF);
         let analysis = FileHandleAnalyzer::estimate_entropy(&fh);
         assert!((analysis.entropy_bits - 32.0).abs() < 1.0, "non-root Linux handle entropy should be ~32 bits");
-        assert!(!analysis.random_fields.is_empty());
+        assert!(!analysis.random_fields.is_empty(), "{:?}", analysis.random_fields);
     }
 
     #[test]

@@ -60,6 +60,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 
 ### Changed
 
+- Minimum supported Rust version raised from 1.95 to 1.100, the release the build toolchain now pins.
 - **`analyze` is read-only by default** -- the squash probes, which create and remove a test file as uid 99999 and uid 0 and are the only checks for F-1.2, F-4.1 and F-7.5, run only with `--allow-write`. Without it the report states that those three were not tested.
 - **The credential ladder searches UIDs and GIDs separately** -- every rung after the operator's own identity claims up to 16 supplementary groups: the file's group, the operator's `--gid`/`--aux-gids`, and the groups seen owning files. A new first rung tries the operator's own UID with those groups. Group access no longer depends on pairing the right UID with the right GID, and it survives `root_squash`, which remaps only uid 0 and gid 0 (`nfsd_setuser()`).
 - **Breaking (`nfs-v4`):** `LockState` has a `seqid` field, and `Nfs4Client::unlock` takes `&mut LockState` and no longer takes the session. `Fattr4Decoded` has `filehandle`, `maxread` and `maxwrite` fields.

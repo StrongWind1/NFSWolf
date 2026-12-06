@@ -101,13 +101,13 @@ mod tests {
     #[test]
     fn export_components_root() {
         let result: Vec<&str> = export_components("/");
-        assert!(result.is_empty());
+        assert!(result.is_empty(), "{result:?}");
     }
 
     #[test]
     fn export_components_empty() {
         let result: Vec<&str> = export_components("");
-        assert!(result.is_empty());
+        assert!(result.is_empty(), "{result:?}");
     }
 
     #[test]

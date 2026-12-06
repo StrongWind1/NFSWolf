@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(written, 4); // one bool discriminant = FALSE
         assert_eq!(buf, [0, 0, 0, 0]);
         let (decoded, read) = List::<u32>::unpack(&mut buf.as_slice()).unwrap();
-        assert!(decoded.0.is_empty());
+        assert!(decoded.0.is_empty(), "{:?}", decoded.0);
         assert_eq!(read, 4);
     }
 
