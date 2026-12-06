@@ -810,8 +810,18 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// RENAME -- move a file.
-    fn rename(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, newparent: INodeNo, newname: &std::ffi::OsStr, _flags: RenameFlags, _owner: Option<Owner>, reply: ReplyEmpty) {
+    ///
+    /// NFS RENAME always replaces the target and cannot exchange two names, so
+    /// any `renameat2` flag (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`,
+    /// `RENAME_WHITEOUT`, or macOS `RENAME_SWAP`/`RENAME_EXCL`) is refused with
+    /// `EINVAL`, as the Linux NFS client refuses it. A plain RENAME in its place
+    /// would overwrite the file the caller asked to keep or swap.
+    fn rename(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, newparent: INodeNo, newname: &std::ffi::OsStr, flags: RenameFlags, _owner: Option<Owner>, reply: ReplyEmpty) {
         require_write!(self, reply);
+        if !flags.is_empty() {
+            reply.error(Errno::EINVAL);
+            return;
+        }
         let (Some(from_dir), Some(to_dir)) = (self.fh_for_ino(parent.0), self.fh_for_ino(newparent.0)) else {
             reply.error(Errno::ENOENT);
             return;
