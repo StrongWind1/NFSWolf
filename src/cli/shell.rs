@@ -68,10 +68,6 @@ pub(crate) struct ShellArgs {
     #[arg(long, value_name = "HEX", help_heading = H_TARGET)]
     pub handle: Option<String>,
 
-    /// NFS protocol version (2, 3, or 4). Auto-detected from the server if omitted.
-    #[arg(long, value_name = "VER", value_parser = clap::value_parser!(u32).range(2..=4), help_heading = H_BEHAVIOR)]
-    pub nfs_version: Option<u32>,
-
     /// AUTH_SHORT session token (hex). Replays a server-issued opaque token
     /// as the RPC credential instead of AUTH_SYS. Take it from the reply
     /// verifier in a packet capture of a client of a server that issues
@@ -233,16 +229,79 @@ async fn run_repl<O: crate::shell::ops::ShellOps>(shell: &mut NfsShell<O>, host:
 
 /// Determine the NFS version to use.
 ///
-/// If the user set `--nfs-version`, return that immediately (no network I/O).
-/// Otherwise probe the server with [`detect_nfs_version`].
+/// Precedence:
+/// 1. An explicit `--nfs-version` wins, with no network I/O.
+/// 2. With `--handle` and no explicit version, infer from the handle format:
+///    a handle that is not exactly 32 bytes cannot be NFSv2 (v2 handles are a
+///    fixed `opaque[32]`, RFC 1094 S2.3.3; v3+ are variable `opaque<64>`), so
+///    v3 is assumed. This is the whole point of `--handle` -- it must not be
+///    forced back through the portmapper probe that version detection does, the
+///    exact service `--handle` exists to bypass.
+/// 3. Otherwise probe the server with [`detect_nfs_version`].
+///
+/// A 32-byte handle is ambiguous (v2 or v3), so it falls through to detection.
 async fn resolve_version(args: &ShellArgs, globals: &GlobalOpts) -> anyhow::Result<u32> {
-    if let Some(v) = args.nfs_version {
+    if let Some(v) = globals.nfs_version {
         return Ok(v);
     }
 
-    // Parse the target just to extract the host IP.
+    // Parse the target just to extract the host IP (and the raw handle).
     let target = crate::cli::target::parse(&args.target, args.export.as_deref(), args.handle.as_deref(), false)?;
+
+    if let TargetSource::Handle(hex) = &target.source
+        && let Some(v) = infer_version_from_handle(hex)
+    {
+        if !globals.quiet {
+            eprintln!("{}", crate::output::status_info(&format!("Inferred NFSv{v} from the handle format (override with --nfs-version)")));
+        }
+        return Ok(v);
+    }
+
     detect_nfs_version(target.host, globals).await
+}
+
+/// Infer the NFS version from a raw file handle's wire length.
+///
+/// NFSv2 handles are a fixed 32-byte opaque (RFC 1094 S2.3.3); NFSv3 and v4
+/// handles are variable (`opaque<64>`, RFC 1813 / RFC 7530), and knfsd reuses
+/// the same on-disk handle across all three versions. So length is the only
+/// signal the bytes carry: anything other than 32 bytes rules out v2 and is
+/// taken as v3 (the common case, and what `escape`/`brute-handle` emit; use
+/// `--nfs-version 4` for a v4-only server). A 32-byte handle is ambiguous and
+/// returns `None` so the caller falls back to full version detection.
+///
+/// Shared with the `mount` subcommand, which has the same `--handle` bypass.
+pub(crate) fn infer_version_from_handle(hex: &str) -> Option<u32> {
+    let fh = FileHandle::from_hex(hex).ok()?;
+    if fh.as_bytes().len() == 32 { None } else { Some(3) }
+}
+
+/// Turn a failed NFS NULL probe on the `--handle` path into an operator-facing
+/// error.
+///
+/// `--handle` bypasses MOUNT and the portmapper, so nothing before the first
+/// NFS call confirms that a live responder at the chosen version accepts our
+/// credential. Probing with an RPC NULL and classifying the failure here means
+/// a dead port or a rejected credential fails at connect with a clear cause
+/// instead of surfacing as a baffling error on the user's first `ls`. The
+/// distinctions that matter to an operator:
+///
+/// * `AUTH_ERROR` -- the server is up but rejects the credential at the RPC
+///   layer (knfsd `svcauth_unix_accept`). Not a UID or handle problem; a
+///   different UID won't help. `AUTH_TOOWEAK` here means it wants a stronger
+///   flavor (krb5); `AUTH_BADCRED` means it refuses the AUTH_SYS body outright.
+/// * `ProgMismatch` / `ProgUnavail` -- wrong version or not NFS on this port.
+/// * `Io` -- the socket opened (or the proxy connected) but no valid NFS reply
+///   came back: firewall, wrong port, or not an NFS server at all.
+fn null_probe_error(version: u32, addr: SocketAddr, e: &onc_rpc_client::RpcError) -> anyhow::Error {
+    use onc_rpc_client::RpcError;
+    match e {
+        RpcError::Auth(stat) => anyhow::anyhow!("{addr} rejected the credential at the RPC layer ({stat}). The server is reachable but refuses this credential -- not a UID or handle problem. Confirm it accepts AUTH_SYS, or try another flavor (--short-token / --auth-dh)."),
+        RpcError::ProgMismatch { low, high } => anyhow::anyhow!("{addr} does not speak NFSv{version} (program version mismatch; supports v{low}..=v{high}). Re-run with a matching --nfs-version."),
+        RpcError::ProgUnavail => anyhow::anyhow!("{addr} does not serve the NFS program on this port (PROG_UNAVAIL). Wrong --nfs-port, or not an NFS server."),
+        RpcError::Io(io) => anyhow::anyhow!("no NFSv{version} responder at {addr}: {io}. The connection opened but no valid NFS reply came back (firewall, wrong port, or not an NFS server)."),
+        other => anyhow::anyhow!("NFSv{version} NULL probe to {addr} failed: {other}"),
+    }
 }
 
 /// Per-probe timeout for version detection when `--timeout` is not given.
@@ -424,10 +483,19 @@ async fn connect_v3(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
         Arc::new(Nfs3Client::new(PooledTransport::new(Arc::clone(&setup.pool), pool_key, Arc::clone(&setup.circuit), setup.stealth.clone(), setup.cred.clone(), ReconnectStrategy::Persistent)))
     };
 
+    // --handle bypassed MOUNT, so nothing has yet confirmed a live NFSv3
+    // responder that accepts our credential. Probe with an RPC NULL first.
+    if handle_hex_arg.is_some() {
+        let probe_addr = SocketAddr::new(host, direct_nfs_port.unwrap_or(2049));
+        if let Err(e) = nfs3.null().await {
+            return Err(null_probe_error(3, probe_addr, &e));
+        }
+    }
+
     let ops = V3Ops::new(Arc::clone(&nfs3));
     let root_handle = ShellHandle(root_fh.as_bytes().to_vec());
     let mut shell = NfsShell::new(ops, root_handle, setup.allow_write, setup.hostname.clone(), host.to_string(), export.clone(), globals.clone());
-    shell.refresh_tab_cache().await;
+    shell.prime_tab_cache().await;
     if !globals.quiet {
         eprintln!("{}", crate::output::status_ok(&format!("Connected to {host} as uid={uid} gid={gid}{}   --   type 'help' for commands", if setup.allow_write { "  [write enabled]" } else { "" })));
         eprintln!("# rerun: nfswolf shell {host}:{export} --nfs-version 3 --uid {uid} --gid {gid}");
@@ -473,6 +541,12 @@ async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
         if !globals.quiet {
             eprintln!("{}", crate::output::status_info(&format!("Using raw handle (NFSv4): {hex}")));
         }
+        // --handle skips PUTROOTFH (the implicit connectivity check the no-handle
+        // path gets), so probe with an empty COMPOUND -- it exercises RPC auth
+        // and confirms the server speaks v4 before the REPL opens.
+        if let Err(e) = client.compound(vec![]).await {
+            return Err(null_probe_error(4, addr, &e));
+        }
         ShellHandle::from_hex(hex).map_err(|e| anyhow::anyhow!("invalid --handle: {e}"))?
     } else {
         let fh_bytes = client.get_root_fh().await.map_err(|e| anyhow::anyhow!("PUTROOTFH failed: {e}"))?;
@@ -481,7 +555,7 @@ async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
 
     let v4ops = V4Ops::new(client);
     let mut shell = NfsShell::new(v4ops, root_fh, setup.allow_write, setup.hostname.clone(), host.to_string(), "/".to_owned(), globals.clone());
-    shell.refresh_tab_cache().await;
+    shell.prime_tab_cache().await;
     if !globals.quiet {
         eprintln!("{}", crate::output::status_ok(&format!("Connected to {host} as uid={uid} gid={gid} (NFSv4 shell  --  type 'help' for commands)")));
         eprintln!("# rerun: nfswolf shell {host} --nfs-version 4 --uid {uid} --gid {gid}");
@@ -552,14 +626,88 @@ async fn connect_v2(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
     let pool_key = PoolKey { host: addr, export: export.clone(), uid, gid };
     let client = Arc::new(Nfs2Client::new(PooledTransport::new_direct(Arc::clone(&setup.pool), pool_key, Arc::clone(&setup.circuit), setup.stealth.clone(), setup.cred.clone(), ReconnectStrategy::Persistent, nfs_port)));
 
+    // --handle skipped MOUNT; probe with an RPC NULL before the REPL so a dead
+    // port or a rejected credential fails here with a clear cause.
+    if matches!(setup.target.source, Source::Handle(_)) {
+        match client.null().await {
+            Ok(()) => {},
+            Err(nfs_v2::Nfs2Error::Rpc(e)) => return Err(null_probe_error(2, addr, &e)),
+            Err(other) => return Err(anyhow::anyhow!("NFSv2 NULL probe to {addr} failed: {other}")),
+        }
+    }
+
     let v2ops = V2Ops::new(client);
     let root = ShellHandle(root_fh.0.to_vec());
     let mut shell = NfsShell::new(v2ops, root, setup.allow_write, setup.hostname.clone(), host.to_string(), export.clone(), globals.clone());
-    shell.refresh_tab_cache().await;
+    shell.prime_tab_cache().await;
     if !globals.quiet {
         eprintln!("{}", crate::output::status_ok(&format!("Connected to {host} as uid={uid} gid={gid} (NFSv2 shell  --  type 'help' for commands)")));
         eprintln!("# rerun: nfswolf shell {host}:{export} --nfs-version 2 --uid {uid} --gid {gid}");
     }
 
     run_repl(&mut shell, host, setup.command.as_deref(), " [v2]", globals).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use onc_rpc_client::RpcError;
+    use onc_rpc_client::rpc::auth_stat;
+
+    use super::*;
+
+    fn addr() -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 2049)
+    }
+
+    #[test]
+    fn handle_shorter_than_32_bytes_infers_v3() {
+        // The 20-byte knfsd/XFS handle from the field: not 32 bytes, so it
+        // cannot be NFSv2 (RFC 1094 fixes v2 handles at 32 bytes).
+        assert_eq!(infer_version_from_handle("01000401830000000dfa3aa58000000000000000"), Some(3));
+    }
+
+    #[test]
+    fn handle_longer_than_32_bytes_infers_v3() {
+        let hex = "ab".repeat(40); // 40 bytes
+        assert_eq!(infer_version_from_handle(&hex), Some(3));
+    }
+
+    #[test]
+    fn handle_of_exactly_32_bytes_is_ambiguous() {
+        // 32 bytes could be v2 or v3, so detection must decide.
+        let hex = "cd".repeat(32);
+        assert_eq!(infer_version_from_handle(&hex), None);
+    }
+
+    #[test]
+    fn invalid_handle_hex_does_not_infer() {
+        assert_eq!(infer_version_from_handle("nothex"), None);
+        assert_eq!(infer_version_from_handle("abc"), None); // odd length
+    }
+
+    #[test]
+    fn null_probe_auth_rejection_names_the_credential_not_the_uid() {
+        let e = null_probe_error(3, addr(), &RpcError::Auth(auth_stat::AUTH_BADCRED));
+        let msg = e.to_string();
+        assert!(msg.contains("AUTH_BADCRED"), "{msg}");
+        assert!(msg.contains("credential"), "{msg}");
+        assert!(msg.contains("not a UID"), "should steer the operator away from UID laddering: {msg}");
+    }
+
+    #[test]
+    fn null_probe_prog_mismatch_suggests_another_version() {
+        let e = null_probe_error(3, addr(), &RpcError::ProgMismatch { low: 4, high: 4 });
+        let msg = e.to_string();
+        assert!(msg.contains("NFSv3"), "{msg}");
+        assert!(msg.contains("--nfs-version"), "{msg}");
+    }
+
+    #[test]
+    fn null_probe_io_failure_reads_as_no_responder() {
+        let io = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        let e = null_probe_error(4, addr(), &RpcError::Io(io));
+        assert!(e.to_string().contains("no NFSv4 responder"), "{e}");
+    }
 }

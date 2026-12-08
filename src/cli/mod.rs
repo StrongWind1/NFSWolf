@@ -110,6 +110,13 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_name = "PORT", help_heading = H_NETWORK)]
     pub nfs_port: Option<u16>,
 
+    /// NFS protocol version to use (2, 3, or 4). Applies to `shell` and
+    /// `mount`; otherwise auto-detected from the server, and -- with --handle
+    /// -- inferred from the handle format first (a non-32-byte handle cannot be
+    /// NFSv2). Ignored by subcommands that open no versioned NFS session.
+    #[arg(long, global = true, value_name = "VER", value_parser = clap::value_parser!(u32).range(2..=4), help_heading = H_NETWORK)]
+    pub nfs_version: Option<u32>,
+
     /// Override the mount-daemon port (skip portmapper GETPORT). Applies to
     /// every MOUNT call in every subcommand.
     #[arg(long, global = true, value_name = "PORT", help_heading = H_NETWORK)]
@@ -277,6 +284,8 @@ pub(crate) struct GlobalOpts {
     pub timeout: Option<u64>,
     /// Override NFS port (skip portmapper) when set.
     pub nfs_port: Option<u16>,
+    /// Explicit NFS protocol version (2/3/4); `None` means auto-detect.
+    pub nfs_version: Option<u32>,
     /// Override mount-daemon port (skip portmapper) when set.
     pub mount_port: Option<u16>,
     /// Override portmapper/rpcbind port when set.
@@ -313,6 +322,7 @@ impl Cli {
             proxy: self.proxy.clone(),
             timeout: self.timeout,
             nfs_port: self.nfs_port,
+            nfs_version: self.nfs_version,
             mount_port: self.mount_port,
             rpc_port: self.rpc_port,
             skip_rpc: self.skip_rpc,

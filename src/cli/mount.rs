@@ -7,7 +7,7 @@
 
 use clap::Parser;
 
-use crate::cli::{H_BEHAVIOR, H_PERMISSIONS, H_STEALTH, H_TARGET};
+use crate::cli::{H_PERMISSIONS, H_STEALTH, H_TARGET};
 
 /// FUSE-mount an NFS export with transparent UID spoofing.
 ///
@@ -50,10 +50,6 @@ pub(crate) struct MountArgs {
     /// Raw file handle in hex (for escaped mounts)
     #[arg(long, group = "source", help_heading = H_TARGET)]
     pub handle: Option<String>,
-
-    /// NFS protocol version (2, 3, or 4). Auto-detected from the server if omitted.
-    #[arg(long, value_name = "VER", value_parser = clap::value_parser!(u32).range(2..=4), help_heading = H_BEHAVIOR)]
-    pub nfs_version: Option<u32>,
 
     /// Allow write operations (default: read-only)
     #[arg(long, help_heading = H_PERMISSIONS)]
@@ -102,7 +98,19 @@ pub(crate) async fn run(args: MountArgs, globals: &crate::cli::GlobalOpts) -> an
 
 #[cfg(feature = "fuse")]
 async fn resolve_mount_version(args: &MountArgs, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<u32> {
-    if let Some(v) = args.nfs_version {
+    if let Some(v) = globals.nfs_version {
+        return Ok(v);
+    }
+    // With --handle, infer from the handle format before probing: --handle
+    // bypasses MOUNT/portmapper on purpose, so version detection (which probes
+    // the portmapper) must not be the first thing it hits. A 32-byte handle is
+    // ambiguous and falls through to detection. (Shared with the shell.)
+    if let Some(ref hex) = args.handle
+        && let Some(v) = crate::cli::shell::infer_version_from_handle(hex)
+    {
+        if !globals.quiet {
+            eprintln!("{}", crate::output::status_info(&format!("Inferred NFSv{v} from the handle format (override with --nfs-version)")));
+        }
         return Ok(v);
     }
     crate::cli::shell::detect_nfs_version(host, globals).await

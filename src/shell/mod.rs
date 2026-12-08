@@ -225,11 +225,46 @@ impl<O: ShellOps> NfsShell<O> {
     ///
     /// Called after every successful `cd` so Tab completion is immediately
     /// accurate in the new directory without an extra RPC on the first Tab press.
+    /// A listing failure here is non-fatal (Tab completion just has nothing to
+    /// offer), but it is logged rather than silently dropped so `-vv` shows it.
     pub(crate) async fn refresh_tab_cache(&self) {
-        let entries = self.ops.list_dir(&self.cwd).await.map_or_else(|_| Vec::new(), |es| es.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name).collect());
+        let entries = match self.ops.list_dir(&self.cwd).await {
+            Ok(es) => es.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name).collect(),
+            Err(e) => {
+                tracing::debug!(error = %format!("{e:#}"), "tab-completion cache refresh: directory listing failed");
+                Vec::new()
+            },
+        };
         if let Ok(mut cache) = self.tab_cache.lock() {
             cache.cwd = self.cwd.as_bytes().to_vec();
             cache.entries = entries;
+        }
+    }
+
+    /// Seed the Tab cache once at connect, surfacing a failed first listing.
+    ///
+    /// Unlike [`refresh_tab_cache`](Self::refresh_tab_cache) -- called silently
+    /// after every `cd` -- this runs right after connect and reports a denied or
+    /// failed initial listing. That listing is the first NFS-level operation on
+    /// the root handle, so an `NFS3ERR_ACCES` / auth failure here is the
+    /// operator's first real signal that this identity or handle cannot read the
+    /// root. It used to be swallowed, leaving the shell looking connected but
+    /// inexplicably empty until the user ran `ls`.
+    pub(crate) async fn prime_tab_cache(&self) {
+        match self.ops.list_dir(&self.cwd).await {
+            Ok(es) => {
+                let entries = es.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name).collect();
+                if let Ok(mut cache) = self.tab_cache.lock() {
+                    cache.cwd = self.cwd.as_bytes().to_vec();
+                    cache.entries = entries;
+                }
+            },
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "initial directory listing failed");
+                if !self.globals.quiet {
+                    eprintln!("{}", crate::output::status_warn(&format!("initial listing of the root failed: {e:#} -- connected, but this identity may not be able to read it (try `uid`/`gid`, `su`, or escalation)")));
+                }
+            },
         }
     }
 
