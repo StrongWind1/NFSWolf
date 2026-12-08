@@ -834,7 +834,7 @@ mod tests {
         _ = Nfs2Stat::Perm.pack(&mut wire).unwrap();
         let (res, n) = ReadRes::unpack(&mut Cursor::new(&wire)).unwrap();
         assert_eq!(res.status, Nfs2Stat::Perm);
-        assert!(res.data.is_empty());
+        assert_eq!(res.data, Vec::<u8>::new());
         assert_eq!(n, 4);
     }
 

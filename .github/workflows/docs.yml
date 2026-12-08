@@ -63,6 +63,7 @@ jobs:
           restore-keys: |
             ubuntu-cargo-docs-
             ubuntu-cargo-
+          lookup-only: true
 
       - name: cargo doc
         env:
@@ -81,7 +82,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: "**/pyproject.toml"
 
       - name: Build docs (strict)
@@ -102,14 +103,16 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: uv.lock
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 26
-          cache: npm
+          # Disable the package-manager cache: this workflow publishes to Pages,
+          # and a restored cache is a poisoning vector on the deploy path.
+          package-manager-cache: false
 
       - name: Install site checkers
         run: |
@@ -158,7 +161,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          enable-cache: true
+          enable-cache: false
           cache-dependency-glob: "**/pyproject.toml"
 
       - name: Build docs (strict)

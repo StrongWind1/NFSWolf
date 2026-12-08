@@ -401,7 +401,6 @@ jobs:
     env:
       YAMLLINT_VERSION: 1.38.0
       EDITORCONFIG_CHECKER_VERSION: 3.11.1
-      MARKDOWNLINT_CLI2_VERSION: 0.24.2
       ACTIONLINT_VERSION: 1.7.12
       TAPLO_VERSION: 0.10.0
     steps:
@@ -414,14 +413,14 @@ jobs:
         run: |
           set -euo pipefail
           pip install --user --quiet "yamllint==${YAMLLINT_VERSION}" "editorconfig-checker==${EDITORCONFIG_CHECKER_VERSION}"
-          npm install -g "markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}"
+          npm ci --prefix .github/hygiene
           go install "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
           cargo install taplo-cli --version "${TAPLO_VERSION}" --locked
 
       - name: Run hygiene targets
         run: |
           set -euo pipefail
-          export PATH="$HOME/go/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          export PATH="$PWD/.github/hygiene/node_modules/.bin:$HOME/go/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
           make hygiene
 
   # ---------------------------------------------------------------------------
