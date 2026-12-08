@@ -557,9 +557,9 @@ mod tests {
             Ok(WriteReply { count, stable: false, verifier: Some(*self.verifier.lock().unwrap()) })
         }
 
-        async fn write_verifier(&self, _fh: &ShellHandle) -> anyhow::Result<Option<[u8; 8]>> {
+        fn write_verifier(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<Option<[u8; 8]>>> {
             if !self.behaviour.unstable {
-                return Ok(None);
+                return std::future::ready(Ok(None));
             }
             let _ = self.commits.fetch_add(1, Ordering::SeqCst);
             if self.behaviour.restart_before_commit && !self.restarted.swap(true, Ordering::SeqCst) {
@@ -567,71 +567,71 @@ mod tests {
                 self.file.lock().unwrap().fill(0);
                 *self.verifier.lock().unwrap() = [2; 8];
             }
-            Ok(Some(*self.verifier.lock().unwrap()))
+            std::future::ready(Ok(Some(*self.verifier.lock().unwrap())))
         }
 
-        async fn io_sizes(&self, _fh: &ShellHandle) -> IoSizes {
-            self.behaviour.sizes
+        fn io_sizes(&self, _fh: &ShellHandle) -> impl Future<Output = IoSizes> {
+            std::future::ready(self.behaviour.sizes)
         }
 
-        async fn lookup(&self, _dir: &ShellHandle, _name: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
-            anyhow::bail!("not used by transfers")
+        fn lookup(&self, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn lookup_path(&self, _start: &ShellHandle, _path: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
-            anyhow::bail!("not used by transfers")
+        fn lookup_path(&self, _start: &ShellHandle, _path: &str) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn getattr(&self, _fh: &ShellHandle) -> anyhow::Result<ShellFileInfo> {
-            anyhow::bail!("not used by transfers")
+        fn getattr(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<ShellFileInfo>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn list_dir(&self, _dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
-            anyhow::bail!("not used by transfers")
+        fn list_dir(&self, _dir: &ShellHandle) -> impl Future<Output = anyhow::Result<Vec<ShellEntry>>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn create_file(&self, _dir: &ShellHandle, _name: &str, _mode: u32) -> anyhow::Result<ShellHandle> {
-            anyhow::bail!("not used by transfers")
+        fn create_file(&self, _dir: &ShellHandle, _name: &str, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn mkdir(&self, _dir: &ShellHandle, _name: &str, _mode: u32) -> anyhow::Result<ShellHandle> {
-            anyhow::bail!("not used by transfers")
+        fn mkdir(&self, _dir: &ShellHandle, _name: &str, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn remove(&self, _dir: &ShellHandle, _name: &str) -> anyhow::Result<()> {
-            anyhow::bail!("not used by transfers")
+        fn remove(&self, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<()>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn rmdir(&self, _dir: &ShellHandle, _name: &str) -> anyhow::Result<()> {
-            anyhow::bail!("not used by transfers")
+        fn rmdir(&self, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<()>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn rename(&self, _from_dir: &ShellHandle, _from: &str, _to_dir: &ShellHandle, _to: &str) -> anyhow::Result<()> {
-            anyhow::bail!("not used by transfers")
+        fn rename(&self, _from_dir: &ShellHandle, _from: &str, _to_dir: &ShellHandle, _to: &str) -> impl Future<Output = anyhow::Result<()>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn symlink(&self, _dir: &ShellHandle, _name: &str, _target: &str) -> anyhow::Result<()> {
-            anyhow::bail!("not used by transfers")
+        fn symlink(&self, _dir: &ShellHandle, _name: &str, _target: &str) -> impl Future<Output = anyhow::Result<()>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn hard_link(&self, _fh: &ShellHandle, _dir: &ShellHandle, _name: &str) -> anyhow::Result<()> {
-            anyhow::bail!("not used by transfers")
+        fn hard_link(&self, _fh: &ShellHandle, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<()>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> anyhow::Result<ShellHandle> {
-            anyhow::bail!("not used by transfers")
+        fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn readlink(&self, _fh: &ShellHandle) -> anyhow::Result<String> {
-            anyhow::bail!("not used by transfers")
+        fn readlink(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<String>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn set_mode(&self, _fh: &ShellHandle, _mode: u32) -> anyhow::Result<()> {
-            anyhow::bail!("not used by transfers")
+        fn set_mode(&self, _fh: &ShellHandle, _mode: u32) -> impl Future<Output = anyhow::Result<()>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        async fn set_owner(&self, _fh: &ShellHandle, _uid: Option<u32>, _gid: Option<u32>) -> anyhow::Result<()> {
-            anyhow::bail!("not used by transfers")
+        fn set_owner(&self, _fh: &ShellHandle, _uid: Option<u32>, _gid: Option<u32>) -> impl Future<Output = anyhow::Result<()>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
         fn uid(&self) -> u32 {
@@ -679,13 +679,13 @@ mod tests {
         }
 
         #[cfg(feature = "fuse")]
-        async fn setattr(&self, _fh: &ShellHandle, _attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
-            anyhow::bail!("not used by transfers")
+        fn setattr(&self, _fh: &ShellHandle, _attrs: ShellSetAttr) -> impl Future<Output = anyhow::Result<ShellFileInfo>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
         #[cfg(feature = "fuse")]
-        async fn statfs(&self, _fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
-            anyhow::bail!("not used by transfers")
+        fn statfs(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<ShellFsStat>> {
+            std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
         #[cfg(feature = "fuse")]
@@ -743,7 +743,7 @@ mod tests {
     #[tokio::test]
     async fn download_of_empty_file() {
         let ops = FakeOps::new(Behaviour::nfs3(), Vec::new());
-        assert!(fetch(&ops, 0).await.is_empty());
+        assert!(fetch(&ops, 0).await.is_empty(), "{:?}", fetch(&ops, 0).await);
     }
 
     /// NFSv2's 8 KiB transfers get the deepest window.

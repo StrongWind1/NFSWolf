@@ -56,7 +56,7 @@ pub fn decode_hex(s: &str) -> Result<Vec<u8>, HexError> {
     if !digits.len().is_multiple_of(2) || (prefixed && digits.is_empty()) {
         return Err(HexError);
     }
-    digits.chunks_exact(2).map(|pair| if let [hi, lo] = *pair { Ok((nibble(hi)? << 4) | nibble(lo)?) } else { Err(HexError) }).collect()
+    digits.as_chunks::<2>().0.iter().map(|&[hi, lo]| Ok((nibble(hi)? << 4) | nibble(lo)?)).collect()
 }
 
 /// An opaque NFSv3 file handle -- at most 64 bytes (RFC 1813 sec. 2.4).

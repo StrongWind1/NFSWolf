@@ -272,8 +272,8 @@ mod tests {
         accept_inode: u32,
     }
 
-    impl EscapeProbe for MockProbe {
-        async fn probe_getattr(&self, handle: &[u8]) -> anyhow::Result<(bool, u64)> {
+    impl MockProbe {
+        fn getattr(&self, handle: &[u8]) -> anyhow::Result<(bool, u64)> {
             anyhow::ensure!(handle.len() >= 8, "BADHANDLE");
             let fileid_type = handle.get(3).copied().unwrap_or(0);
             if fileid_type != 1 {
@@ -294,13 +294,18 @@ mod tests {
             if handle.len() < inode_offset + 4 {
                 anyhow::bail!("NFS3ERR_STALE");
             }
-            assert!(handle.len() >= inode_offset + 4, "handle too short for inode");
             let inode = u32::from_le_bytes([handle[inode_offset], handle[inode_offset + 1], handle[inode_offset + 2], handle[inode_offset + 3]]);
             if inode == self.accept_inode {
                 Ok((true, u64::from(inode)))
             } else {
                 anyhow::bail!("NFS3ERR_STALE");
             }
+        }
+    }
+
+    impl EscapeProbe for MockProbe {
+        fn probe_getattr(&self, handle: &[u8]) -> impl Future<Output = anyhow::Result<(bool, u64)>> {
+            std::future::ready(self.getattr(handle))
         }
 
         async fn probe_lookup(&self, dir: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {

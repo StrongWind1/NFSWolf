@@ -1335,7 +1335,7 @@ mod tests {
         // Zero-length handle is legal on the wire -- a degenerate edge case.
         let fh = nfs_fh3 { data: Opaque::owned(vec![]) };
         let decoded = round_trip(&fh);
-        assert!(decoded.data.as_ref().is_empty());
+        assert!(decoded.data.as_ref().is_empty(), "{:?}", decoded.data.as_ref());
     }
 
     #[test]

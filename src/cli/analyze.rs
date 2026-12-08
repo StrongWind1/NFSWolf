@@ -305,8 +305,6 @@ fn print_result(r: &AnalysisResult) {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser as _;
-
     use super::*;
 
     fn json_dest(args: &[&str]) -> Option<PathBuf> {

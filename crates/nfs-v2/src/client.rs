@@ -502,7 +502,7 @@ mod tests {
     }
 
     impl AsyncWrite for OneReply {
-        async fn async_write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        fn async_write(&mut self, buf: &[u8]) -> impl Future<Output = std::io::Result<usize>> {
             // Bytes 4..8 are the XID, after the record-marking header.
             let xid = buf.get(4..8).expect("request carries an XID");
             let mut msg = Vec::new();
@@ -516,13 +516,13 @@ mod tests {
             let mut reply = header.to_be_bytes().to_vec();
             reply.extend_from_slice(&msg);
             self.reply = std::io::Cursor::new(reply);
-            Ok(buf.len())
+            std::future::ready(Ok(buf.len()))
         }
     }
 
     impl AsyncRead for OneReply {
-        async fn async_read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            Read::read(&mut self.reply, buf)
+        fn async_read(&mut self, buf: &mut [u8]) -> impl Future<Output = std::io::Result<usize>> {
+            std::future::ready(Read::read(&mut self.reply, buf))
         }
     }
 

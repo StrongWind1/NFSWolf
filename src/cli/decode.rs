@@ -375,8 +375,8 @@ fn decode_aws_file_gateway(raw: &[u8]) {
     println!();
 
     let idx = u32::from_be_bytes([0, raw.get(1).copied().unwrap_or(0), raw.get(2).copied().unwrap_or(0), raw.get(3).copied().unwrap_or(0)]);
-    let ver_field = raw.get(4..8).map(hex_str).unwrap_or_default();
-    let rsvd = raw.get(8..12).map(hex_str).unwrap_or_default();
+    let ver_field = raw.get(4..8).map_or_default(hex_str);
+    let rsvd = raw.get(8..12).map_or_default(hex_str);
     let ino_equiv = read_le_u32(raw, 12).unwrap_or(0);
 
     println!("  {}", "Fields".bold().underline());
@@ -425,21 +425,21 @@ fn decode_netapp_ontap(raw: &[u8]) {
     println!();
 
     // File identifier block (bytes 4-19)
-    let vol_id = raw.get(4..8).map(hex_str).unwrap_or_default();
-    let file_pad = raw.get(8..12).map(hex_str).unwrap_or_default();
-    let file_flags = raw.get(12..16).map(hex_str).unwrap_or_default();
-    let file_gen = raw.get(16..20).map(hex_str).unwrap_or_default();
+    let vol_id = raw.get(4..8).map_or_default(hex_str);
+    let file_pad = raw.get(8..12).map_or_default(hex_str);
+    let file_flags = raw.get(12..16).map_or_default(hex_str);
+    let file_gen = raw.get(16..20).map_or_default(hex_str);
 
     // Parent identifier block (bytes 20-35)
-    let par_vol = raw.get(20..24).map(hex_str).unwrap_or_default();
-    let par_pad = raw.get(24..28).map(hex_str).unwrap_or_default();
-    let par_flags = raw.get(28..32).map(hex_str).unwrap_or_default();
-    let par_gen = raw.get(32..36).map(hex_str).unwrap_or_default();
+    let par_vol = raw.get(20..24).map_or_default(hex_str);
+    let par_pad = raw.get(24..28).map_or_default(hex_str);
+    let par_flags = raw.get(28..32).map_or_default(hex_str);
+    let par_gen = raw.get(32..36).map_or_default(hex_str);
 
     let is_root = raw.get(4..20) == raw.get(20..36);
 
     // Tail flags
-    let tail = raw.get(36..44).map(hex_str).unwrap_or_default();
+    let tail = raw.get(36..44).map_or_default(hex_str);
 
     println!("  {}", "File Identifier (bytes 4-19)".bold().underline());
     println!("    volume_id    = {vol_id}");
@@ -490,8 +490,8 @@ fn decode_amazon_efs(raw: &[u8]) {
     println!();
 
     // Show first and last 16 bytes as a sample
-    let head = raw.get(..16).map(hex_str).unwrap_or_default();
-    let tail = raw.get(112..128).map(hex_str).unwrap_or_default();
+    let head = raw.get(..16).map_or_default(hex_str);
+    let tail = raw.get(112..128).map_or_default(hex_str);
 
     println!("  {}", "Structure".bold().underline());
     println!("    size         = {} bytes (NFS4_FHSIZE maximum)", raw.len());

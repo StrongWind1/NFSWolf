@@ -38,7 +38,7 @@ mod tests {
         let mut buf = Vec::new();
         let written = Void.pack(&mut buf).unwrap();
         assert_eq!(written, 0);
-        assert!(buf.is_empty());
+        assert!(buf.is_empty(), "{buf:?}");
     }
 
     #[test]

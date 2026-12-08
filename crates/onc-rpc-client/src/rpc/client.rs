@@ -216,19 +216,19 @@ mod tests {
     }
 
     impl AsyncRead for ScriptedIo {
-        async fn async_read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            std::io::Read::read(&mut self.reply, buf)
+        fn async_read(&mut self, buf: &mut [u8]) -> impl Future<Output = std::io::Result<usize>> {
+            std::future::ready(std::io::Read::read(&mut self.reply, buf))
         }
     }
 
     impl AsyncWrite for ScriptedIo {
-        async fn async_write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            Ok(buf.len())
+        fn async_write(&mut self, buf: &[u8]) -> impl Future<Output = std::io::Result<usize>> {
+            std::future::ready(Ok(buf.len()))
         }
 
-        async fn async_flush(&mut self) -> std::io::Result<()> {
+        fn async_flush(&mut self) -> impl Future<Output = std::io::Result<()>> {
             self.flushes += 1;
-            Ok(())
+            std::future::ready(Ok(()))
         }
     }
 

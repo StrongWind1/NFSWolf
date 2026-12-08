@@ -30,7 +30,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fuser::{
-    AccessFlags, BsdFileFlags, Errno, FileAttr, FileHandle as FuseFileHandle, FileType as FuseFileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyStatfs, ReplyWrite, Request,
+    AccessFlags, BsdFileFlags, Errno, FileAttr, FileHandle as FuseFileHandle, FileType as FuseFileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyStatfs, ReplyWrite, Request,
     TimeOrNow, WriteFlags,
 };
 
@@ -571,6 +571,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         _chgtime: Option<SystemTime>,
         _bkuptime: Option<SystemTime>,
         _flags: Option<BsdFileFlags>,
+        _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
         require_write!(self, reply);
@@ -639,7 +640,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// MKNOD -- create a special file (FIFO, socket, char/block device).
-    fn mknod(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, rdev: u32, reply: ReplyEntry) {
+    fn mknod(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, rdev: u32, _owner: Owner, reply: ReplyEntry) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
@@ -684,7 +685,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// MKDIR -- create a subdirectory.
-    fn mkdir(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, reply: ReplyEntry) {
+    fn mkdir(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, _owner: Owner, reply: ReplyEntry) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
@@ -711,7 +712,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// SYMLINK -- create a symbolic link.
-    fn symlink(&self, _req: &Request, parent: INodeNo, link_name: &std::ffi::OsStr, target: &Path, reply: ReplyEntry) {
+    fn symlink(&self, _req: &Request, parent: INodeNo, link_name: &std::ffi::OsStr, target: &Path, _owner: Owner, reply: ReplyEntry) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
@@ -739,7 +740,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// CREATE -- atomic create-and-open of a regular file.
-    fn create(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, _flags: i32, reply: ReplyCreate) {
+    fn create(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, _flags: i32, _kill_suid_gid: bool, _owner: Owner, reply: ReplyCreate) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
@@ -797,8 +798,18 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// RENAME -- move a file.
-    fn rename(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, newparent: INodeNo, newname: &std::ffi::OsStr, _flags: RenameFlags, reply: ReplyEmpty) {
+    ///
+    /// NFS RENAME always replaces the target and cannot exchange two names, so
+    /// any `renameat2` flag (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`,
+    /// `RENAME_WHITEOUT`, or macOS `RENAME_SWAP`/`RENAME_EXCL`) is refused with
+    /// `EINVAL`, as the Linux NFS client refuses it. A plain RENAME in its place
+    /// would overwrite the file the caller asked to keep or swap.
+    fn rename(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, newparent: INodeNo, newname: &std::ffi::OsStr, flags: RenameFlags, _owner: Option<Owner>, reply: ReplyEmpty) {
         require_write!(self, reply);
+        if !flags.is_empty() {
+            reply.error(Errno::EINVAL);
+            return;
+        }
         let (Some(from_dir), Some(to_dir)) = (self.fh_for_ino(parent.0), self.fh_for_ino(newparent.0)) else {
             reply.error(Errno::ENOENT);
             return;

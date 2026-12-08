@@ -516,7 +516,7 @@ mod tests {
         assert_eq!(written, 4); // just the length prefix
         assert_eq!(buf, [0, 0, 0, 0]);
         let (decoded, read) = Vec::<u32>::unpack(&mut buf.as_slice()).unwrap();
-        assert!(decoded.is_empty());
+        assert!(decoded.is_empty(), "{decoded:?}");
         assert_eq!(read, 4);
     }
 

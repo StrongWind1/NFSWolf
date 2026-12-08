@@ -3492,7 +3492,7 @@ mod tests {
         let comps = ["srv", "nfs", "public"];
         let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let root = names(&[".", "..", "srv"]);
-        assert!(siblings_at_level(&comps, 0, &root).is_empty());
+        assert_eq!(siblings_at_level(&comps, 0, &root), Vec::<(&str, String)>::new());
         let nfs = names(&["public", "private"]);
         assert_eq!(siblings_at_level(&comps, 2, &nfs), vec![("private", "/srv/nfs/private".to_owned())]);
         let root2 = names(&["srv", "home"]);

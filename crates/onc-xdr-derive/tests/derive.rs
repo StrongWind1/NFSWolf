@@ -5,12 +5,8 @@
 //! compares actual compiler output against these snapshots.
 
 // The proc-macro's own lib dependencies (proc_macro2, quote, syn) plus the
-// derive crate itself are linked into this test binary but used only through
-// onc_xdr's re-export of the derive macro.
-use onc_xdr_derive as _;
-use proc_macro2 as _;
-use quote as _;
-use syn as _;
+// derive crate itself are visible to this test binary but only used
+// indirectly through onc_xdr's re-export of the derive macro.
 
 #[test]
 fn xdr_compile_fail() {

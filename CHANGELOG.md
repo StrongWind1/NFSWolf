@@ -16,6 +16,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 
 ### Fixed
 
+- **The FUSE mount carried out `renameat2` flags as a plain rename.** `mv --exchange` on the mount moved one file over the other instead of swapping them, destroying the target. NFS RENAME cannot exchange names, refuse to replace, or leave a whiteout, so the mount now refuses every rename flag with `EINVAL`, as the Linux NFS client does.
 - **`--aux-gids` was dropped as soon as escalation started** -- every credential-ladder rung, the shell's `uid`/`gid`/`su`, and the FUSE ladder rebuilt the AUTH_SYS credential with only the primary GID, so a group granted through `--aux-gids` never reached the server once a first attempt was refused (for example `--uid 0 --aux-gids 522` under `root_squash`). The operator's groups now go with every credential.
 - **Shell lookups did not escalate** -- `cd`, `cat` and every other path walk failed at the first directory the identity could not search, before the read ladder ever ran. LOOKUP now walks the credential ladder per component, like directory listing and READ, on NFSv2, v3 and v4.
 - **`analyze` wrote to the server without `--allow-write`**, against the read-only default every other subcommand follows (see Changed).
@@ -87,6 +88,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 
 ### Changed
 
+- Minimum supported Rust version raised from 1.95 to 1.100, the release the build toolchain now pins.
 - **`analyze` is read-only by default** -- the squash probes, which create and remove a test file as uid 99999 and uid 0 and are the only checks for F-1.2, F-4.1 and F-7.5, run only with `--allow-write`. Without it the report states that those three were not tested.
 - **The credential ladder searches UIDs and GIDs separately** -- every rung after the operator's own identity claims up to 16 supplementary groups: the file's group, the operator's `--gid`/`--aux-gids`, and the groups seen owning files. A new first rung tries the operator's own UID with those groups. Group access no longer depends on pairing the right UID with the right GID, and it survives `root_squash`, which remaps only uid 0 and gid 0 (`nfsd_setuser()`).
 - **Breaking (`nfs-v4`):** `LockState` has a `seqid` field, and `Nfs4Client::unlock` takes `&mut LockState` and no longer takes the session. `Fattr4Decoded` has `filehandle`, `maxread` and `maxwrite` fields.

@@ -257,12 +257,12 @@ mod tests {
     #[test]
     fn local_path_nonexistent_dir() {
         let result = complete_local_path("/nonexistent_dir_12345/foo");
-        assert!(result.is_empty());
+        assert!(result.is_empty(), "{result:?}");
     }
 
     #[test]
     fn local_path_root_has_entries() {
         let result = complete_local_path("/");
-        assert!(!result.is_empty());
+        assert!(!result.is_empty(), "{result:?}");
     }
 }

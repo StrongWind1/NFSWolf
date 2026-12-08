@@ -606,7 +606,7 @@ mod tests {
         let cred = AuthDesCred::Nickname { nickname: 1 };
         let auth = cred.to_opaque_auth();
         assert_eq!(auth.flavor, auth_flavor::AUTH_DES);
-        assert!(!auth.body.as_ref().is_empty());
+        assert!(!auth.body.as_ref().is_empty(), "{:?}", auth.body.as_ref());
     }
 
     #[test]

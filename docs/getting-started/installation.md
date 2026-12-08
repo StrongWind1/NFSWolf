@@ -9,7 +9,7 @@ NFSWolf is distributed as a single binary. The static musl build has no runtime 
 
 === "crates.io"
 
-    The simplest path if you already have a Rust toolchain (1.95+):
+    The simplest path if you already have a Rust toolchain (1.100+):
 
     ```bash
     cargo install nfswolf
@@ -94,8 +94,8 @@ NFSWolf is distributed as a single binary. The static musl build has no runtime 
 | Method | Requirements |
 |--------|-------------|
 | Pre-built binary | None |
-| `cargo install` | Rust 1.95+ (install via [rustup](https://rustup.rs/)) |
-| Build from source | Rust 1.95+, `git`, `make` |
+| `cargo install` | Rust 1.100+ (install via [rustup](https://rustup.rs/)) |
+| Build from source | Rust 1.100+, `git`, `make` |
 
 ### Optional dependencies
 
