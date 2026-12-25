@@ -77,10 +77,31 @@ When a LOOKUP lands on a symlink, the FUSE layer issues READLINK and re-resolves
 
 ### SUID and device passthrough
 
-The mount is configured with SUID and device passthrough enabled (`MountOption::Suid`, `MountOption::Dev`). This is intentional for security testing: it makes SUID binaries and device nodes on the NFS export functional through the local mount, matching the behavior that findings F-4.2 and F-4.3 describe. With `--allow-write`, `mknod` through the mount creates character and block devices, FIFOs and sockets on the server over NFSv3 (MKNOD) and NFSv4 (CREATE); NFSv2 has no MKNOD.
+Run as root, the mount has SUID and device passthrough enabled (`MountOption::Suid`, `MountOption::Dev`). This is intentional for security testing: it makes SUID binaries and device nodes on the NFS export functional through the local mount, matching the behavior that findings F-4.2 and F-4.3 describe. With `--allow-write`, `mknod` through the mount creates character and block devices, FIFOs and sockets on the server over NFSv3 (MKNOD) and NFSv4 (CREATE); NFSv2 has no MKNOD. A mount made by any other user is always `nosuid,nodev`: the `fusermount3` helper enforces that for every unprivileged mount.
 
 !!! danger "Security testing only"
     SUID/device passthrough means programs on the remote export can execute with elevated privileges on your local machine. Only mount exports from controlled test environments.
+
+### No local permission checks
+
+The mount does not use the kernel's `default_permissions` option, so the local kernel checks no file modes: every request reaches nfswolf, and the server decides, with the credential ladder supplying the identity. `ls -l` shows the modes and owners exactly as the server reports them. A file the local user could never open by its mode bits, such as a root-owned `0600` file or one with mode `000`, is readable whenever some identity on the ladder can read it.
+
+### Running as a non-root user
+
+`nfswolf mount` works without root. The differences are set by the kernel and the `fusermount3` helper, not by nfswolf:
+
+| | As root | As any other user |
+|---|---|---|
+| How it mounts | `mount(2)` directly | setuid `fusermount3` (package `fuse3`) |
+| Who can use the mount | every local user | the mounting user only |
+| SUID and device passthrough | on | off (`nosuid,nodev`) |
+| Credential ladder | yes | yes |
+| Exports that require a privileged source port (the knfsd default, `secure`) | yes | only with `CAP_NET_BIND_SERVICE` on the binary |
+
+The mountpoint must belong to the mounting user. For exports that insist on a source port below 1024, grant the binary the capability once: `sudo setcap cap_net_bind_service+ep "$(command -v nfswolf)"`.
+
+!!! warning "A root-run mount is open to every local user"
+    Every local account can read, and with `--allow-write` change, whatever the credential ladder can reach on the export. Mount as root only on a machine you do not share.
 
 ### Stealth unmount
 
@@ -124,7 +145,7 @@ After a SIGKILL or hard crash of the daemon process, the kernel may leave the mo
 |------------|---------|
 | **Requires libfuse3** | The `fuse` feature links against libfuse3. Install the `-dev` / `-devel` package for your distro. |
 | **Not in musl-static builds** | The cross-compiled static binary (`dist/`) drops the `fuse` feature because libfuse3 cannot be statically linked. Use a native build instead. |
-| **Requires root or fuse group** | FUSE mounts require either root privileges or membership in the `fuse` group, depending on the system's `/etc/fuse.conf` settings. |
+| **Non-root mounts are private** | A mount made by a non-root user goes through the setuid `fusermount3` helper (package `fuse3`), is usable only by that user (not even root can read it) and is `nosuid,nodev`. See [Running as a non-root user](#running-as-a-non-root-user). |
 | **Attribute cache TTL** | Attributes are cached for 1 second. Rapidly changing files on the server may show stale metadata briefly. |
 | **Read-only by default** | Write operations require `--allow-write`. Without it, all mutating FUSE operations return `EACCES`. |
 

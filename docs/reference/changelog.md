@@ -51,6 +51,11 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Read `scan -f FILE` whatever the file is called
 - Keep reading in FUSE until the requested size or EOF; create FIFOs and sockets as themselves in FUSE `mknod`
 - Keep writing in FUSE until the kernel's whole buffer is on the server, instead of answering with a short server count
+- Cap each FUSE WRITE at the server's advertised transfer size: a 1 MiB write reset the connection on a server that takes less
+- Fix `ln -s` reporting EIO, device numbers reading back wrong, and EIO instead of EACCES for a file no identity can read, all on the FUSE mount
+- Send timestamps in NFSv4 SETATTR, so `touch -d` works on an NFSv4 mount
+- Let non-root users `mount`: owner-only and `nosuid,nodev` through `fusermount3`; a root mount stays open to every local user with suid/dev passthrough
+- Drop `default_permissions` and owner-bit elevation from the FUSE mount: every request reaches the credential ladder, and `ls -l` shows the server's modes
 - Build the `fuse` feature on `fuser` 0.23; pin the build toolchain to Rust 1.101.0 (MSRV stays 1.100)
 - Keep `/ [escaped]` out of shell paths, skip symlinks in `world-writable`, and say that `root` is NFSv2-only on v3/v4 sessions
 - Honor stealth delays before UMNT and between version probes in `scan`, unmount the MOUNT v1 entry the escape handle probe leaves, and retry the NFSv4 pseudo-root with AUTH_NONE when AUTH_SYS cannot list it
