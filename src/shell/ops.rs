@@ -112,13 +112,13 @@ pub(crate) struct ShellFileInfo {
     pub size: u64,
     pub fileid: u64,
     pub atime_secs: u64,
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     pub atime_nsecs: u32,
     pub mtime_secs: u64,
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     pub mtime_nsecs: u32,
     pub ctime_secs: u64,
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     pub ctime_nsecs: u32,
     pub used: u64,
     pub rdev: (u32, u32),
@@ -259,7 +259,7 @@ impl From<nfs_v2::wire::Nfs2Stat> for ShellError {
     }
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 impl ShellError {
     pub(crate) fn to_errno(self) -> libc::c_int {
         match self {
@@ -287,7 +287,7 @@ impl ShellError {
 }
 
 /// Extract errno from an anyhow error chain containing a `ShellError`.
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 pub(crate) fn shell_err_to_errno(e: &anyhow::Error) -> libc::c_int {
     for cause in e.chain() {
         if let Some(se) = cause.downcast_ref::<ShellError>() {
@@ -298,7 +298,7 @@ pub(crate) fn shell_err_to_errno(e: &anyhow::Error) -> libc::c_int {
 }
 
 /// Atomic setattr request. Each field is `None` = don't change.
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ShellSetAttr {
     pub mode: Option<u32>,
@@ -311,7 +311,7 @@ pub(crate) struct ShellSetAttr {
 
 /// Timestamp value for `ShellSetAttr`.
 #[derive(Debug, Clone, Copy)]
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 pub(crate) enum ShellTimeSpec {
     Now,
     At(u64, u32),
@@ -319,7 +319,7 @@ pub(crate) enum ShellTimeSpec {
 
 /// Filesystem statistics for `df` / FUSE `statfs`.
 #[derive(Debug, Clone)]
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 pub(crate) struct ShellFsStat {
     pub total_bytes: u64,
     pub free_bytes: u64,
@@ -402,10 +402,10 @@ pub(crate) enum ShellDeviceType {
     Char,
     Block,
     /// Named pipe; major/minor are ignored.
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     Fifo,
     /// Unix-domain socket node; major/minor are ignored.
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     Socket,
 }
 
@@ -436,7 +436,7 @@ impl CredCache {
 
     /// An empty cache that shares this one's observations, for a backend
     /// clone carrying a different identity.
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     pub(crate) fn sharing_observations(&self) -> Self {
         Self { map: Mutex::new(std::collections::HashMap::new()), observed: std::sync::Arc::clone(&self.observed) }
     }
@@ -658,15 +658,15 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
     // -- FUSE-required operations --
 
     /// Atomic attribute update (mode, owner, size, timestamps).
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> impl Future<Output = anyhow::Result<ShellFileInfo>> + Send;
 
     /// Filesystem statistics for `df`.
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     fn statfs(&self, fh: &ShellHandle) -> impl Future<Output = anyhow::Result<ShellFsStat>> + Send;
 
     /// Flush uncommitted writes to stable storage. No-op on NFSv2.
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     fn commit(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<()>> + Send {
         async { Ok(()) }
     }
@@ -675,7 +675,7 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
     ///
     /// The returned instance shares the underlying connection pool but
     /// carries its own credential. Used by the FUSE credential ladder.
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self
     where
         Self: Sized;

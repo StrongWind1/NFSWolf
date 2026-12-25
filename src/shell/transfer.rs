@@ -426,7 +426,7 @@ mod tests {
 
     use super::*;
     use crate::shell::ops::{IoSizes, ShellDeviceType, ShellEntry, ShellFileInfo};
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     use crate::shell::ops::{ShellFsStat, ShellSetAttr};
 
     /// How the fake server behaves.
@@ -678,17 +678,17 @@ mod tests {
             Box::new(NoCompleter)
         }
 
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         fn setattr(&self, _fh: &ShellHandle, _attrs: ShellSetAttr) -> impl Future<Output = anyhow::Result<ShellFileInfo>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         fn statfs(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<ShellFsStat>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         fn with_credential(&self, _id: &crate::shell::ops::Identity, _hostname: &str) -> Self {
             Self::new(self.behaviour, self.contents())
         }

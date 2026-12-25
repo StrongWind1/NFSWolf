@@ -4,8 +4,8 @@
 # HIGH-LEVEL FLOW
 #   1. Four parallel build jobs produce platform-specific binaries and upload
 #      them as temporary run artifacts:
-#         - build-linux-x86    (x86_64 Linux: musl-static + glibc+FUSE)
-#         - build-linux-arm    (arm64  Linux: musl-static + glibc+FUSE)
+#         - build-linux-x86    (x86_64 Linux: musl-static + glibc)
+#         - build-linux-arm    (arm64  Linux: musl-static + glibc)
 #         - build-windows      (x86_64 MSVC / x86_64 GNU / arm64 MSVC)
 #         - build-macos        (arm64 + x86_64)
 #   2. The `publish` job downloads every artifact, merges the two macOS
@@ -26,13 +26,12 @@
 #   musl            -- a small C library used for statically linked Linux
 #                      binaries. A musl binary does NOT depend on the host
 #                      system's glibc, so it runs on any Linux with a kernel
-#                      new enough, including Alpine. Trade-off: musl and
-#                      libfuse3 don't mix cleanly, so the musl build does
-#                      NOT include `nfswolf mount`.
+#                      new enough, including Alpine.
 #   glibc           -- the standard C library on mainstream Linux (Ubuntu,
 #                      Debian, RHEL). Dynamic binaries linked against glibc
 #                      are smaller but depend on the host system version.
-#                      The "-full" builds are glibc + FUSE.
+#                      The "-full" builds are the glibc ones; both kinds
+#                      contain the same tool.
 #   MinGW           -- a GCC-based toolchain that produces Windows
 #                      executables from Linux. Lets us build the
 #                      `x86_64-pc-windows-gnu` target on an Ubuntu runner.
@@ -86,8 +85,8 @@ permissions:
 jobs:
   # ---------------------------------------------------------------------------
   # build-linux-x86 -- x86_64 Linux. Produces TWO binaries:
-  #   nfswolf-linux-x86_64       static, musl-linked, no FUSE
-  #   nfswolf-linux-x86_64-full  glibc + FUSE (mount subcommand works)
+  #   nfswolf-linux-x86_64       static, musl-linked
+  #   nfswolf-linux-x86_64-full  dynamic, glibc-linked (the same tool)
   # The Makefile's `dist` target detects the runner OS/arch and builds
   # whichever variants apply.
   # ---------------------------------------------------------------------------
@@ -131,12 +130,10 @@ jobs:
 
       - name: Install system dependencies
         # musl-tools    -- needed by the musl-static build.
-        # libfuse3-dev  -- headers for the FUSE feature (glibc+FUSE build).
-        # pkg-config    -- used by fuser to discover libfuse3 at compile time.
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends musl-tools libfuse3-dev pkg-config
+          sudo apt-get install -y --no-install-recommends musl-tools
 
       - name: Build release binaries
         run: make dist
@@ -153,7 +150,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # build-linux-arm -- arm64 Linux. Same shape as x86_64 but uses GitHub's
   # native arm64 Linux runner, so we compile natively (no QEMU emulation).
-  # Produces static-musl + glibc+FUSE variants.
+  # Produces static-musl + glibc variants.
   # ---------------------------------------------------------------------------
   build-linux-arm:
     name: Build (Linux arm64)
@@ -196,7 +193,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends musl-tools libfuse3-dev pkg-config
+          sudo apt-get install -y --no-install-recommends musl-tools
 
       - name: Build release binaries
         run: make dist
@@ -213,8 +210,7 @@ jobs:
   #   x86_64-msvc  canonical Windows binary, MSVC toolchain, native runner
   #   x86_64-gnu   GNU toolchain, cross-built on Ubuntu via MinGW
   #   arm64-msvc   ARM64 Windows, MSVC, native runner
-  # FUSE is omitted (fuser is Linux/macOS only), so every Windows build uses
-  # --no-default-features.
+  # `mount` is Linux-only and is compiled out here.
   # ---------------------------------------------------------------------------
   build-windows:
     name: Build (Windows ${{ matrix.label }})
@@ -287,7 +283,7 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Build release binary
-        run: cargo build --release --no-default-features --target ${{ matrix.target }}
+        run: cargo build --release --target ${{ matrix.target }}
 
       - name: Collect artifact into dist/
         # shellcheck disable=SC2086 -- GitHub Actions expressions are substituted before shell execution
@@ -307,9 +303,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # build-macos -- one per CPU. The publish job later merges the two slices
   # with `lipo` to produce a universal binary.
-  # FUSE is excluded: macFUSE is not installed on GitHub's macOS runners.
-  # Users who want `nfswolf mount` on macOS install macFUSE separately and
-  # build from source.
+  # `mount` is Linux-only and is compiled out here.
   # ---------------------------------------------------------------------------
   build-macos:
     name: Build (macOS ${{ matrix.arch }})
@@ -354,7 +348,7 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Build release binary
-        run: cargo build --release --no-default-features --target ${{ matrix.target }}
+        run: cargo build --release --target ${{ matrix.target }}
 
       - name: Collect artifact into dist/
         run: |

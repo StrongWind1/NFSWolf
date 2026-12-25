@@ -10,7 +10,7 @@ use crate::proto::nfs3::types::{DirEntryPlus, FileAttrs, FileHandle, FileType};
 use crate::proto::nfs3::{Nfs3Client, PooledNfs3 as _};
 
 use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
 
 /// NFSv3 backend wrapping a pooled `Nfs3Client` with credential escalation.
@@ -62,13 +62,13 @@ fn v3_info(a: &FileAttrs) -> ShellFileInfo {
         size: a.size,
         fileid: a.fileid,
         atime_secs: u64::from(a.atime.seconds),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         atime_nsecs: a.atime.nseconds,
         mtime_secs: u64::from(a.mtime.seconds),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         mtime_nsecs: a.mtime.nseconds,
         ctime_secs: u64::from(a.ctime.seconds),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         ctime_nsecs: a.ctime.nseconds,
         used: a.used,
         rdev: a.rdev,
@@ -255,9 +255,9 @@ impl ShellOps for V3Ops {
         let what = match dev_type {
             ShellDeviceType::Char => mknoddata3::NF3CHR(devdata),
             ShellDeviceType::Block => mknoddata3::NF3BLK(devdata),
-            #[cfg(feature = "fuse")]
+            #[cfg(target_os = "linux")]
             ShellDeviceType::Fifo => mknoddata3::NF3FIFO(sattr3_with_mode(mode)),
-            #[cfg(feature = "fuse")]
+            #[cfg(target_os = "linux")]
             ShellDeviceType::Socket => mknoddata3::NF3SOCK(sattr3_with_mode(mode)),
         };
         let args = MKNOD3args { where_: diropargs3 { dir: to_v3_fh(dir).to_nfs_fh3(), name: filename3(Opaque::owned(name.as_bytes().to_vec())) }, what };
@@ -343,7 +343,7 @@ impl ShellOps for V3Ops {
 
     // -- FUSE-required operations --
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let sa = shell_setattr_to_sattr3(&attrs);
         self.nfs3.set_attrs(&to_v3_fh(fh), sa).await.map_err(|e| fault_to_anyhow(&e))?;
@@ -352,18 +352,18 @@ impl ShellOps for V3Ops {
         Ok(v3_info(&a))
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn statfs(&self, fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
         let fs = self.nfs3.stat_fs(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(ShellFsStat { total_bytes: fs.total_bytes, free_bytes: fs.free_bytes, avail_bytes: fs.avail_bytes, total_files: fs.total_files, free_files: fs.free_files, block_size: 4096 })
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn commit(&self, fh: &ShellHandle) -> anyhow::Result<()> {
         self.nfs3.commit_range(&to_v3_fh(fh), 0, 0).await.map_err(|e| fault_to_anyhow(&e))
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self {
         let mut ops = Self::new(Arc::new(self.nfs3.with_credential(id.credential(hostname), id.uid, id.gid)));
         ops.cred_cache = self.cred_cache.sharing_observations();
@@ -452,7 +452,7 @@ async fn read_at_v3(nfs3: &Nfs3Client, fh: &FileHandle, offset: u64, count: u32)
     Ok(ReadReply { data: chunk.data, eof: chunk.eof })
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 /// Convert a `ShellSetAttr` to the NFSv3 `sattr3` wire type.
 fn shell_setattr_to_sattr3(attrs: &ShellSetAttr) -> sattr3 {
     use nfs_v3::wire::nfstime3;

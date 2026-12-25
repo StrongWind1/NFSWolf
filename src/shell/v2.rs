@@ -7,7 +7,7 @@ use nfs_v2::wire::{FHSIZE, FType, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr};
 use crate::proto::nfs2::{Nfs2Client, PooledNfs2 as _};
 
 use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation};
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
 
 /// NFSv2 backend wrapping a `Nfs2Client` over `PooledTransport`.
@@ -69,13 +69,13 @@ fn v2_info(a: &Nfs2FileAttr) -> ShellFileInfo {
         size: u64::from(a.size),
         fileid: u64::from(a.fileid),
         atime_secs: u64::from(a.atime.seconds),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         atime_nsecs: a.atime.useconds.saturating_mul(1000),
         mtime_secs: u64::from(a.mtime.seconds),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         mtime_nsecs: a.mtime.useconds.saturating_mul(1000),
         ctime_secs: u64::from(a.ctime.seconds),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         ctime_nsecs: a.ctime.useconds.saturating_mul(1000),
         // NFSv2 reports disk usage in 512-byte blocks (RFC 1094 S2.3.5).
         used: u64::from(a.blocks) * 512,
@@ -299,7 +299,7 @@ impl ShellOps for V2Ops {
 
     // -- FUSE-required operations (v2 has no ACCESS or COMMIT) --
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let sa = shell_setattr_to_v2(&attrs);
         let _ = self.client.setattr(&to_v2_fh(fh), &sa).await.map_err(|e| v2err_to_anyhow(&e))?;
@@ -308,14 +308,14 @@ impl ShellOps for V2Ops {
         Ok(v2_info(&a))
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn statfs(&self, fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
         let fs = self.client.statfs(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))?;
         let bsize = u64::from(fs.bsize);
         Ok(ShellFsStat { total_bytes: u64::from(fs.blocks).saturating_mul(bsize), free_bytes: u64::from(fs.bfree).saturating_mul(bsize), avail_bytes: u64::from(fs.bavail).saturating_mul(bsize), total_files: 0, free_files: 0, block_size: fs.bsize })
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self {
         let mut ops = Self::new(Arc::new(self.client.with_credential(id.credential(hostname), id.uid, id.gid)));
         ops.cred_cache = self.cred_cache.sharing_observations();
@@ -335,7 +335,7 @@ fn v2_sattr_owner(uid: Option<u32>, gid: Option<u32>) -> Nfs2SetAttr {
     Nfs2SetAttr { mode: SATTR_UNCHANGED, uid: uid.unwrap_or(SATTR_UNCHANGED), gid: gid.unwrap_or(SATTR_UNCHANGED), size: SATTR_UNCHANGED, atime: unchanged_time, mtime: unchanged_time }
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 /// Convert a `ShellSetAttr` to the NFSv2 `Nfs2SetAttr` wire type.
 ///
 /// Fields set to `None` use the `SATTR_UNCHANGED` sentinel (RFC 1094 S2.3.6).

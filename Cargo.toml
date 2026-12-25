@@ -72,7 +72,7 @@ include = [
 tokio = { workspace = true }
 tracing = { workspace = true }
 onc-xdr = { workspace = true }
-onc-rpc-client = { workspace = true }
+onc-rpc-client = { workspace = true, features = ["auth-dh"] }
 onc-rpcbind = { workspace = true }
 nfs-mount = { workspace = true }
 nfs-v2 = { workspace = true }
@@ -83,8 +83,6 @@ clap_complete = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dashmap = "6"
-fuser = { version = "0.23", optional = true }
-rustix = { version = "1", features = ["process"], optional = true }
 rustyline = "19"
 indicatif = "0.18"
 colored = "3"
@@ -96,6 +94,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ipnet = "2"
 libc = "0.2"
 
+# `mount` is built for Linux only. fuser has no Windows backend, and the
+# daemonising and mount-helper code here has only ever been built and run
+# on Linux (the libc crate has no daemon() for Apple targets).
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser = "0.23"
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 proptest = "1"
 assert_cmd = "2"
@@ -104,11 +109,6 @@ nfs3_server = { version = "0.12", features = ["memfs"] }
 
 [lints]
 workspace = true
-
-[features]
-default = ["fuse"]
-fuse = ["dep:fuser", "dep:rustix"]
-auth-dh = ["onc-rpc-client/auth-dh"]
 
 [[bin]]
 name = "nfswolf"

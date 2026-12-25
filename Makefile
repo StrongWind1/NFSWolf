@@ -79,11 +79,11 @@ doc:
 
 # Debug build on the native target  --  fastest compile-check.
 dev:
-	$(CARGO) build --all-features
+	$(CARGO) build
 
 # Optimized build for the native target. Use before dist to verify locally.
 build:
-	$(CARGO) build --profile release --all-features
+	$(CARGO) build --profile release
 
 # Alias so `make release` builds the native release binary.
 .PHONY: release
@@ -100,15 +100,13 @@ check:
 test:
 	$(CARGO) test --workspace --all-targets --all-features
 
-# Feature matrix: all-features / no-features (no fuse) / fuse only (binary crate),
-# then the workspace doctests.
+# The whole workspace, then `onc-rpc-client` on its own without its optional
+# `auth-dh` feature (the binary always enables it), then the workspace doctests.
 test-matrix:
-	@echo "==> test-matrix: --all-features"
+	@echo "==> test-matrix: workspace"
 	$(CARGO) test --workspace --all-targets --all-features
-	@echo "==> test-matrix: --no-default-features"
-	$(CARGO) test --workspace --all-targets --no-default-features
-	@echo "==> test-matrix: --features fuse"
-	$(CARGO) test --all-targets --features fuse
+	@echo "==> test-matrix: onc-rpc-client without auth-dh"
+	$(CARGO) test -p onc-rpc-client --all-targets
 	@echo "==> test-matrix: doctests (crate README examples)"
 	$(CARGO) test --workspace --doc --all-features
 
@@ -149,72 +147,61 @@ hygiene: editorconfig yamllint actionlint taplo markdownlint
 # if already present). The caller is responsible for system-level deps:
 #
 #   Linux musl:     apt install musl-tools
-#   Linux glibc+FUSE: apt install libfuse3-dev pkg-config
 #   macOS:          no extra deps (lipo is part of Xcode Command Line Tools)
 #   Windows:        CI-only  --  native runners have MSVC + MinGW available
 
 # -- Linux x86_64 --------------------------------------------------------------
 
-# Static binary  --  no glibc dep, no FUSE (libfuse3 cannot be statically linked via musl).
+# Static binary  --  no glibc dependency, runs on any Linux.
 build-linux-musl:
 	@if ! command -v musl-gcc > /dev/null 2>&1; then \
 		echo "WARNING: musl-gcc not found  --  skipping $(TARGET_LINUX_X86_MUSL)."; \
 		echo "  Install: apt install musl-tools && rustup target add $(TARGET_LINUX_X86_MUSL)"; \
 	else \
 		rustup target add $(TARGET_LINUX_X86_MUSL) 2>/dev/null || true; \
-		$(CARGO) build --profile release --no-default-features --target $(TARGET_LINUX_X86_MUSL); \
+		$(CARGO) build --profile release --target $(TARGET_LINUX_X86_MUSL); \
 	fi
 
-# glibc dynamic  --  full feature set including FUSE mount.
+# glibc dynamic build of the same tool.
 build-linux-x86-full:
-	@if ! pkg-config --exists fuse3 2>/dev/null; then \
-		echo "WARNING: fuse3 not found  --  skipping linux-x86_64-full."; \
-		echo "  Install: apt install libfuse3-dev pkg-config"; \
-	else \
-		rustup target add $(TARGET_LINUX_X86_GNU) 2>/dev/null || true; \
-		$(CARGO) build --profile release --all-features --target $(TARGET_LINUX_X86_GNU); \
-	fi
+	rustup target add $(TARGET_LINUX_X86_GNU) 2>/dev/null || true
+	$(CARGO) build --profile release --target $(TARGET_LINUX_X86_GNU)
 
 # -- Linux arm64 ---------------------------------------------------------------
 #
 # Run these on an ARM64 Linux machine (or the ubuntu-24.04-arm CI runner).
 # The musl-gcc from musl-tools on ARM64 Ubuntu targets aarch64, not x86_64.
 
-# Static binary  --  no FUSE.
+# Static binary.
 build-linux-arm-musl:
 	@if ! command -v musl-gcc > /dev/null 2>&1; then \
 		echo "WARNING: musl-gcc not found  --  skipping $(TARGET_LINUX_ARM_MUSL)."; \
 		echo "  Install: apt install musl-tools && rustup target add $(TARGET_LINUX_ARM_MUSL)"; \
 	else \
 		rustup target add $(TARGET_LINUX_ARM_MUSL) 2>/dev/null || true; \
-		$(CARGO) build --profile release --no-default-features --target $(TARGET_LINUX_ARM_MUSL); \
+		$(CARGO) build --profile release --target $(TARGET_LINUX_ARM_MUSL); \
 	fi
 
-# glibc dynamic  --  full feature set including FUSE mount (aarch64-linux-gnu is native on ARM64).
+# glibc dynamic build of the same tool (aarch64-linux-gnu is native on ARM64).
 build-linux-arm-full:
-	@if ! pkg-config --exists fuse3 2>/dev/null; then \
-		echo "WARNING: fuse3 not found  --  skipping linux-arm64-full."; \
-		echo "  Install: apt install libfuse3-dev pkg-config"; \
-	else \
-		rustup target add $(TARGET_LINUX_ARM_GNU) 2>/dev/null || true; \
-		$(CARGO) build --profile release --all-features --target $(TARGET_LINUX_ARM_GNU); \
-	fi
+	rustup target add $(TARGET_LINUX_ARM_GNU) 2>/dev/null || true
+	$(CARGO) build --profile release --target $(TARGET_LINUX_ARM_GNU)
 
 # -- macOS ---------------------------------------------------------------------
 #
 # Cross-compilation between arm64 and x86_64 is trivial within macOS  --  both
 # targets can be built from either Apple Silicon or Intel without extra tools.
-# No FUSE: macFUSE is not installed by default; users install it separately.
+# `mount` is Linux-only, so the macOS binaries do not have it.
 
 # Apple Silicon (M-series) binary.
 build-macos-arm:
 	rustup target add $(TARGET_MACOS_ARM) 2>/dev/null || true
-	$(CARGO) build --profile release --no-default-features --target $(TARGET_MACOS_ARM)
+	$(CARGO) build --profile release --target $(TARGET_MACOS_ARM)
 
 # Intel binary (cross-compiles from Apple Silicon or builds natively on Intel).
 build-macos-x86:
 	rustup target add $(TARGET_MACOS_X86) 2>/dev/null || true
-	$(CARGO) build --profile release --no-default-features --target $(TARGET_MACOS_X86)
+	$(CARGO) build --profile release --target $(TARGET_MACOS_X86)
 
 # Universal binary: merge arm64 + x86_64 slices with lipo.
 # Prerequisite: both build-macos-arm and build-macos-x86 must have run first.
@@ -250,8 +237,8 @@ build-windows:
 # 'make dist' (and 'make all') detects the current OS and architecture, builds
 # the appropriate release artifacts, and collects them into dist/.
 #
-#   Linux  x86_64 -> linux-x86_64 (musl)  +  linux-x86_64-full (glibc+FUSE)
-#   Linux  arm64  -> linux-arm64  (musl)  +  linux-arm64-full  (glibc+FUSE)
+#   Linux  x86_64 -> linux-x86_64 (musl)  +  linux-x86_64-full (glibc)
+#   Linux  arm64  -> linux-arm64  (musl)  +  linux-arm64-full  (glibc)
 #   macOS  any    -> macos-arm64  +  macos-x86_64  +  macos-universal (lipo)
 #   Windows       -> CI-only (run git tag to trigger release workflow)
 #
@@ -279,7 +266,7 @@ dist: $(DIST_DEPS)
 	fi; \
 	if [ -f target/$(TARGET_LINUX_X86_GNU)/release/$(BIN) ]; then \
 		cp target/$(TARGET_LINUX_X86_GNU)/release/$(BIN) $(DIST)/$(BIN)-linux-x86_64-full; \
-		echo "  $(DIST)/$(BIN)-linux-x86_64-full  (glibc+FUSE)"; \
+		echo "  $(DIST)/$(BIN)-linux-x86_64-full  (glibc)"; \
 		built=$$((built+1)); \
 	fi; \
 	if [ -f target/$(TARGET_LINUX_ARM_MUSL)/release/$(BIN) ]; then \
@@ -289,7 +276,7 @@ dist: $(DIST_DEPS)
 	fi; \
 	if [ -f target/$(TARGET_LINUX_ARM_GNU)/release/$(BIN) ]; then \
 		cp target/$(TARGET_LINUX_ARM_GNU)/release/$(BIN) $(DIST)/$(BIN)-linux-arm64-full; \
-		echo "  $(DIST)/$(BIN)-linux-arm64-full  (glibc+FUSE)"; \
+		echo "  $(DIST)/$(BIN)-linux-arm64-full  (glibc)"; \
 		built=$$((built+1)); \
 	fi; \
 	if [ -f target/$(TARGET_MACOS_ARM)/release/$(BIN) ]; then \
@@ -316,11 +303,11 @@ size:
 	@ls -lh $(DIST)/$(BIN)-linux-x86_64 2>/dev/null \
 		| awk '{print "  linux-x86_64 (musl):            " $$5}' || true
 	@ls -lh $(DIST)/$(BIN)-linux-x86_64-full 2>/dev/null \
-		| awk '{print "  linux-x86_64-full (glibc+FUSE): " $$5}' || true
+		| awk '{print "  linux-x86_64-full (glibc):      " $$5}' || true
 	@ls -lh $(DIST)/$(BIN)-linux-arm64 2>/dev/null \
 		| awk '{print "  linux-arm64 (musl):             " $$5}' || true
 	@ls -lh $(DIST)/$(BIN)-linux-arm64-full 2>/dev/null \
-		| awk '{print "  linux-arm64-full (glibc+FUSE):  " $$5}' || true
+		| awk '{print "  linux-arm64-full (glibc):       " $$5}' || true
 	@ls -lh $(DIST)/$(BIN)-macos-arm64 2>/dev/null \
 		| awk '{print "  macos-arm64:                    " $$5}' || true
 	@ls -lh $(DIST)/$(BIN)-macos-x86_64 2>/dev/null \
@@ -376,14 +363,15 @@ msrv-check:
 
 # -- Feature-powerset check (cargo-hack) ---------------------------------------
 
-# Verify every feature combination compiles.  Requires cargo-hack:
+# Verify every feature combination of the library crates compiles (the binary
+# has no features).  Requires cargo-hack:
 #   cargo install cargo-hack --locked
 hack-check:
 	@if ! command -v cargo-hack > /dev/null 2>&1; then \
 		echo "Installing cargo-hack..."; \
 		cargo install cargo-hack --locked; \
 	fi
-	cargo hack --feature-powerset --no-dev-deps check
+	cargo hack --workspace --feature-powerset --no-dev-deps check
 
 # -- Gates ---------------------------------------------------------------------
 

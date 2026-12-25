@@ -180,7 +180,7 @@ pub(crate) enum Command {
     Shell(shell::ShellArgs),
 
     /// FUSE-mount an NFS export with UID spoofing
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     Mount(mount::MountArgs),
 
     // --- Advanced: last-resort handle / credential brute force ---
@@ -210,9 +210,9 @@ pub(crate) enum Command {
 /// clap 4.x cannot group subcommands under headings the way it groups args
 /// (`help_heading` is args-only), so the help template suppresses the auto
 /// `{subcommands}` block and the grouped listing is rendered here instead. The
-/// `mount` line is gated on the `fuse` feature so the musl-static build (which
-/// drops FUSE) stays accurate.
-#[cfg(feature = "fuse")]
+/// `mount` line is there only on Linux, the one target `mount` is built for, so
+/// the listing stays accurate elsewhere.
+#[cfg(target_os = "linux")]
 const COMMANDS_HELP: &str = concat!(
     "Commands:\n",
     "  Recon:\n",
@@ -236,7 +236,7 @@ const COMMANDS_HELP: &str = concat!(
 );
 
 /// Same listing for the `--no-default-features` build, which omits `mount`.
-#[cfg(not(feature = "fuse"))]
+#[cfg(not(target_os = "linux"))]
 const COMMANDS_HELP: &str = concat!(
     "Commands:\n",
     "  Recon:\n",

@@ -2,8 +2,8 @@
 //!
 //! Mounts an NFS export as a local FUSE filesystem so the operator can use
 //! ordinary tools (ls, find, cp, etc.) without a kernel NFS client.
-//! The `mount` subcommand exists only when the `fuse` feature is enabled;
-//! without it (for example in the static musl build) clap does not offer it.
+//! The `mount` subcommand is built for Linux only; on other targets clap does
+//! not offer it.
 
 use clap::Parser;
 
@@ -64,7 +64,7 @@ pub(crate) struct MountArgs {
 }
 
 /// Synchronous pre-flight checks that must run BEFORE the binary detaches.
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 pub(crate) fn preflight(args: &MountArgs) -> anyhow::Result<()> {
     if args.hide && args.handle.is_some() {
         anyhow::bail!("--hide has no effect with --handle: there is no server-side mount to unmount");
@@ -76,7 +76,7 @@ pub(crate) fn preflight(args: &MountArgs) -> anyhow::Result<()> {
     }
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 pub(crate) async fn run(args: MountArgs, globals: &crate::cli::GlobalOpts) -> anyhow::Result<()> {
     use std::net::IpAddr;
 
@@ -98,7 +98,7 @@ pub(crate) async fn run(args: MountArgs, globals: &crate::cli::GlobalOpts) -> an
 // Version detection -- reuses the shell's probing logic
 // =============================================================================
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 async fn resolve_mount_version(args: &MountArgs, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<u32> {
     if let Some(v) = globals.nfs_version {
         return Ok(v);
@@ -122,7 +122,7 @@ async fn resolve_mount_version(args: &MountArgs, host: std::net::IpAddr, globals
 // Per-version connect + mount
 // =============================================================================
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 async fn connect_v3_mount(args: &MountArgs, target: &crate::cli::target::Target, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<()> {
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -177,7 +177,7 @@ async fn connect_v3_mount(args: &MountArgs, target: &crate::cli::target::Target,
     do_mount(ops, root, args, host, &export, handle_hex.is_some()).await
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 async fn connect_v2_mount(args: &MountArgs, target: &crate::cli::target::Target, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<()> {
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -215,7 +215,7 @@ async fn connect_v2_mount(args: &MountArgs, target: &crate::cli::target::Target,
     do_mount(ops, root, args, host, &export, handle_hex.is_some()).await
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 async fn connect_v4_mount(args: &MountArgs, target: &crate::cli::target::Target, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<()> {
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -276,7 +276,7 @@ async fn connect_v4_mount(args: &MountArgs, target: &crate::cli::target::Target,
 // Shared helpers
 // =============================================================================
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 fn parse_source(target: &crate::cli::target::Target) -> (String, Option<String>) {
     match &target.source {
         crate::cli::target::Source::Export(p) => (p.clone(), None),
@@ -285,7 +285,7 @@ fn parse_source(target: &crate::cli::target::Target) -> (String, Option<String>)
     }
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 async fn stealth_unmount(mc: &crate::proto::mount::NfsMountClient, addr: std::net::SocketAddr, export: &str, hide: bool, quiet: bool) {
     if hide {
         match mc.unmount(addr, export).await {
@@ -311,7 +311,7 @@ async fn stealth_unmount(mc: &crate::proto::mount::NfsMountClient, addr: std::ne
 /// which always mounts `nosuid,nodev` and refuses `allow_other` unless
 /// `/etc/fuse.conf` sets `user_allow_other`, so that profile asks for neither
 /// and the mount is the mounting user's alone.
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 fn mount_profile(fs_name: String, privileged: bool, allow_write: bool) -> (Vec<fuser::MountOption>, fuser::SessionACL) {
     use fuser::{MountOption, SessionACL};
 
@@ -324,7 +324,7 @@ fn mount_profile(fs_name: String, privileged: bool, allow_write: bool) -> (Vec<f
     }
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 async fn do_mount<O: crate::shell::ops::ShellOps>(ops: O, root_fh: crate::shell::ops::ShellHandle, args: &MountArgs, host: std::net::IpAddr, export: &str, is_handle: bool) -> anyhow::Result<()> {
     use std::path::Path;
 
@@ -350,7 +350,7 @@ async fn do_mount<O: crate::shell::ops::ShellOps>(ops: O, root_fh: crate::shell:
     Ok(())
 }
 
-#[cfg(all(test, feature = "fuse"))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use fuser::{MountOption, SessionACL};
 

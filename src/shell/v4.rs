@@ -17,7 +17,7 @@ use onc_xdr::Pack;
 use crate::proto::nfs4::{Nfs4Client, PooledNfs4 as _};
 
 use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr};
 
 /// Global counter for unique NFSv4 client names (prevents SETCLIENTID collisions).
@@ -167,13 +167,13 @@ fn v4_info(info: &Nfs4FileInfo) -> ShellFileInfo {
         size: info.size.unwrap_or(0),
         fileid: info.fileid.unwrap_or(0),
         atime_secs: info.time_access.map_or(0, |(s, _)| u64::try_from(s).unwrap_or(0)),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         atime_nsecs: info.time_access.map_or(0, |(_, ns)| ns),
         mtime_secs: info.time_modify.map_or(0, |(s, _)| u64::try_from(s).unwrap_or(0)),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         mtime_nsecs: info.time_modify.map_or(0, |(_, ns)| ns),
         ctime_secs: info.time_metadata.map_or(0, |(s, _)| u64::try_from(s).unwrap_or(0)),
-        #[cfg(feature = "fuse")]
+        #[cfg(target_os = "linux")]
         ctime_nsecs: info.time_metadata.map_or(0, |(_, ns)| ns),
         used: info.size.unwrap_or(0),
         rdev: info.rawdev.unwrap_or((0, 0)),
@@ -275,7 +275,7 @@ fn pack_fattr4(fattr: &Fattr4) -> Vec<u8> {
     buf
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 /// Build an `Fattr4` from a `ShellSetAttr` for SETATTR.
 ///
 /// Encodes size (attr 4), mode (attr 33), owner (attr 36), `owner_group`
@@ -319,7 +319,7 @@ fn shell_setattr_to_fattr4(attrs: &ShellSetAttr) -> Fattr4 {
     Fattr4 { bitmap: AttrRequest { words: vec![w0, w1] }, attrvals }
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 /// Encode a settime4 (RFC 7530 sec. 2.2.3): the `time_how4` discriminant,
 /// followed by an nfstime4 (sec. 2.2.1) only when the client names the time.
 fn pack_settime4(out: &mut Vec<u8>, time: super::ops::ShellTimeSpec) {
@@ -535,9 +535,9 @@ impl ShellOps for V4Ops {
         let objtype = match dev_type {
             ShellDeviceType::Char => CreateType4::Chr { specdata1: major, specdata2: minor },
             ShellDeviceType::Block => CreateType4::Blk { specdata1: major, specdata2: minor },
-            #[cfg(feature = "fuse")]
+            #[cfg(target_os = "linux")]
             ShellDeviceType::Fifo => CreateType4::Fifo,
-            #[cfg(feature = "fuse")]
+            #[cfg(target_os = "linux")]
             ShellDeviceType::Socket => CreateType4::Sock,
         };
         let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Create { objtype, objname: name.to_owned(), createattrs: fattr4_with_mode(mode) }, ArgOp::Getfh];
@@ -621,7 +621,7 @@ impl ShellOps for V4Ops {
 
     // -- FUSE-required operations --
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let fattr = shell_setattr_to_fattr4(&attrs);
         let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr).await.map_err(|e| v4_err(&e))?;
@@ -630,7 +630,7 @@ impl ShellOps for V4Ops {
         Ok(v4_info(&info))
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn statfs(&self, fh: &ShellHandle) -> anyhow::Result<ShellFsStat> {
         // Request space attributes via GETATTR with bits 10-12 of word 1
         // (space_avail=42, space_free=43, space_total=44).
@@ -647,13 +647,13 @@ impl ShellOps for V4Ops {
         Ok(ShellFsStat { total_bytes: total, free_bytes: free, avail_bytes: avail, total_files: 0, free_files: 0, block_size: 4096 })
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     async fn commit(&self, fh: &ShellHandle) -> anyhow::Result<()> {
         let _verf = self.client.commit(fh.as_bytes(), 0, 0).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self {
         let mut ops = Self::new(Arc::new(self.client.with_credential(id.credential(hostname), id.uid, id.gid)));
         ops.cred_cache = self.cred_cache.sharing_observations();
@@ -759,7 +759,7 @@ impl crate::shell::complete::RemoteCompleter for V4RemoteCompleter {
     }
 }
 
-#[cfg(all(test, feature = "fuse"))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::super::ops::{ShellSetAttr, ShellTimeSpec};
     use super::shell_setattr_to_fattr4;

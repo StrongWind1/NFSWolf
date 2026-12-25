@@ -5,7 +5,7 @@
 
 #[cfg(test)]
 use assert_cmd as _;
-#[cfg(not(feature = "fuse"))]
+#[cfg(not(target_os = "linux"))]
 use libc as _;
 #[cfg(test)]
 use nfs3_server as _;
@@ -21,7 +21,7 @@ mod proto;
 mod report;
 mod util;
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 mod fuse;
 
 mod shell;
@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
     // checks, flag conflicts) and the user-visible status banner happen
     // here too, so any argv-level error reaches the foreground shell
     // with a non-zero exit code.
-    #[cfg(feature = "fuse")]
+    #[cfg(target_os = "linux")]
     if let cli::Command::Mount(args) = &cli.command {
         cli::mount::preflight(args)?;
         eprintln!("{}", output::status_info(&format!("Mounting at {} (background; unmount with `fusermount3 -u {}`)", args.mountpoint, args.mountpoint)));
@@ -72,7 +72,7 @@ fn main() -> anyhow::Result<()> {
         match cli.command {
             cli::Command::Scan(args) => cli::scan::run(args, &globals).await,
             cli::Command::Analyze(args) => cli::analyze::run(args, &globals).await,
-            #[cfg(feature = "fuse")]
+            #[cfg(target_os = "linux")]
             cli::Command::Mount(args) => cli::mount::run(args, &globals).await,
             cli::Command::Shell(args) => cli::shell::run(args, &globals).await,
             cli::Command::Escape(args) => cli::escape::run(args, &globals).await,

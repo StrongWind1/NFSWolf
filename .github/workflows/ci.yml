@@ -25,8 +25,10 @@
 #   clippy      -- the Rust linter. Part of the standard toolchain.
 #   MSRV        -- Minimum Supported Rust Version. This project requires 1.100.
 #   feature     -- a compile-time flag that turns optional code on/off.
-#                  nfswolf exposes two: `fuse` (Linux FUSE support, on by
-#                  default) and `auth-dh` (AUTH_DH sessions, opt-in).
+#                  The nfswolf binary has none: every build is the whole
+#                  tool (`mount` is compiled for Linux only, by target).
+#                  One library crate, onc-rpc-client, keeps an opt-in
+#                  `auth-dh` feature, which the binary always enables.
 # =============================================================================
 
 name: CI
@@ -112,24 +114,6 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      # FUSE development headers are required to compile the `fuse` feature,
-      # which is on by default. Without these, `cargo check` errors before
-      # the linter even runs.
-      - name: Fix apt mirror priorities
-        run: |
-          set -euo pipefail
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -i '/archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:2/priority:0/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/azure.archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:0/priority:1/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/security.ubuntu.com\/ubuntu\/\tpriority/ s/priority:3/priority:2/' /etc/apt/apt-mirrors.txt
-          fi
-
-      - name: Install FUSE headers
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config
-
       # actions/cache (official) reuses the compiled dependency artifacts
       # between runs. Without this, every CI job would recompile tokio,
       # serde, clap, etc. from scratch (several minutes). With it, only the
@@ -151,34 +135,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- --deny warnings
 
   # ---------------------------------------------------------------------------
-  # test -- the real test gate. Runs the same three feature combinations as
-  # `make test-matrix`, but as three parallel jobs instead of serially. Each
-  # configuration needs its own compile because feature flags change which
-  # code is included.
+  # test -- the real test gate: the whole workspace, then onc-rpc-client on its
+  # own without its optional `auth-dh` feature, then the crate README doctests.
   # ---------------------------------------------------------------------------
   test:
-    name: test (${{ matrix.label }})
+    name: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      # fail-fast: false means "run all matrix entries even if one fails" so
-      # we see the full picture rather than just the first failure.
-      fail-fast: false
-      matrix:
-        include:
-          # Every feature enabled: the default `fuse` plus the opt-in
-          # `auth-dh`.
-          - label: all-features
-            flags: --all-features
-          # Minimal build: no optional features. This mirrors the musl static
-          # binary shipped in releases, which has every subcommand but `mount`.
-          - label: no-default-features
-            flags: --no-default-features
-          # Explicit fuse-only build: detects accidental cross-feature
-          # coupling (e.g. a `fuse` path relying on something gated behind
-          # another feature).
-          - label: fuse-only
-            flags: --no-default-features --features fuse
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -188,21 +151,6 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - name: Fix apt mirror priorities
-        run: |
-          set -euo pipefail
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -i '/archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:2/priority:0/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/azure.archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:0/priority:1/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/security.ubuntu.com\/ubuntu\/\tpriority/ s/priority:3/priority:2/' /etc/apt/apt-mirrors.txt
-          fi
-
-      - name: Install FUSE headers
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config
-
       - name: Cache cargo build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -211,21 +159,22 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          # Distinct cache key per feature combination: different features =
-          # different compiled target/ tree, so sharing a cache would miss or
-          # bust constantly.
-          key: ubuntu-cargo-test-${{ matrix.label }}-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml') }}
+          key: ubuntu-cargo-test-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml') }}
           restore-keys: |
-            ubuntu-cargo-test-${{ matrix.label }}-
+            ubuntu-cargo-test-
             ubuntu-cargo-
 
-      - name: cargo test ${{ matrix.flags }}
-        run: cargo test --workspace --all-targets ${{ matrix.flags }}
+      - name: cargo test (workspace)
+        run: cargo test --workspace --all-targets --all-features
+
+      # The binary always enables auth-dh, so the workspace run never builds
+      # the client without it. This one does.
+      - name: cargo test (onc-rpc-client without auth-dh)
+        run: cargo test -p onc-rpc-client --all-targets
 
       # --all-targets leaves out doctests, which is where the crate README
       # examples are compiled. Once is enough: they do not depend on features.
       - name: cargo test --doc (crate README examples)
-        if: matrix.label == 'all-features'
         run: |
           set -euo pipefail
           cargo test --workspace --doc --all-features
@@ -252,21 +201,6 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - name: Fix apt mirror priorities
-        run: |
-          set -euo pipefail
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -i '/archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:2/priority:0/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/azure.archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:0/priority:1/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/security.ubuntu.com\/ubuntu\/\tpriority/ s/priority:3/priority:2/' /etc/apt/apt-mirrors.txt
-          fi
-
-      - name: Install FUSE headers
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config
-
       - name: Cache cargo build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -288,7 +222,7 @@ jobs:
           fi
 
       - name: cargo hack --feature-powerset check
-        run: cargo hack --feature-powerset --no-dev-deps check
+        run: cargo hack --workspace --feature-powerset --no-dev-deps check
 
   # ---------------------------------------------------------------------------
   # cross-platform-check -- does the code still COMPILE on macOS and Windows?
@@ -296,7 +230,7 @@ jobs:
   # runtime for little extra coverage, since the protocol logic is OS-agnostic.
   # This catches things like an accidental Linux-only crate import.
   #
-  # FUSE is disabled (--no-default-features) because libfuse3 is Linux-only.
+  # `mount` is Linux-only and is compiled out on both.
   # ---------------------------------------------------------------------------
   cross-platform-check:
     name: cross-check (${{ matrix.os }})
@@ -328,8 +262,8 @@ jobs:
             ${{ runner.os }}-cargo-cross-
             ${{ runner.os }}-cargo-
 
-      - name: cargo check --no-default-features
-        run: cargo check --all-targets --no-default-features
+      - name: cargo check
+        run: cargo check --all-targets
 
   # ---------------------------------------------------------------------------
   # msrv -- Minimum Supported Rust Version. Cargo.toml declares
@@ -357,21 +291,6 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.100.1 --profile minimal --component clippy
           rustup default 1.100.1
-
-      - name: Fix apt mirror priorities
-        run: |
-          set -euo pipefail
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -i '/archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:2/priority:0/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/azure.archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:0/priority:1/' /etc/apt/apt-mirrors.txt
-            sudo sed -i '/security.ubuntu.com\/ubuntu\/\tpriority/ s/priority:3/priority:2/' /etc/apt/apt-mirrors.txt
-          fi
-
-      - name: Install FUSE headers
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config
 
       - name: Cache cargo build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

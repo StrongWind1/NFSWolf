@@ -73,7 +73,7 @@ fn completions_help_succeeds() {
     let _assert = Command::cargo_bin("nfswolf").expect("binary must be built").args(["completions", "--help"]).assert().success();
 }
 
-#[cfg(feature = "fuse")]
+#[cfg(target_os = "linux")]
 #[test]
 fn mount_help_succeeds() {
     let _assert = Command::cargo_bin("nfswolf").expect("binary must be built").args(["mount", "--help"]).assert().success();
