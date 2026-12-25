@@ -278,10 +278,9 @@ fn pack_fattr4(fattr: &Fattr4) -> Vec<u8> {
 #[cfg(feature = "fuse")]
 /// Build an `Fattr4` from a `ShellSetAttr` for SETATTR.
 ///
-/// Encodes mode (attr 33), owner (attr 36), `owner_group` (attr 37), and size
-/// (attr 4) in bitmap order. Timestamps are not supported by this helper --
-/// NFSv4 `time_access_set` and `time_modify_set` are settime4 unions, which it
-/// does not encode.
+/// Encodes size (attr 4), mode (attr 33), owner (attr 36), `owner_group`
+/// (attr 37), `time_access_set` (attr 48) and `time_modify_set` (attr 54) in
+/// bitmap order.
 fn shell_setattr_to_fattr4(attrs: &ShellSetAttr) -> Fattr4 {
     let mut w0: u32 = 0;
     let mut w1: u32 = 0;
@@ -307,8 +306,33 @@ fn shell_setattr_to_fattr4(attrs: &ShellSetAttr) -> Fattr4 {
         w1 |= 1 << 5;
         xdr_encode_string(&mut attrvals, &gid.to_string());
     }
+    // time_access_set (attr 48, bit 16) and time_modify_set (attr 54, bit 22).
+    if let Some(atime) = attrs.atime {
+        w1 |= 1 << 16;
+        pack_settime4(&mut attrvals, atime);
+    }
+    if let Some(mtime) = attrs.mtime {
+        w1 |= 1 << 22;
+        pack_settime4(&mut attrvals, mtime);
+    }
 
     Fattr4 { bitmap: AttrRequest { words: vec![w0, w1] }, attrvals }
+}
+
+#[cfg(feature = "fuse")]
+/// Encode a settime4 (RFC 7530 sec. 2.2.3): the `time_how4` discriminant,
+/// followed by an nfstime4 (sec. 2.2.1) only when the client names the time.
+fn pack_settime4(out: &mut Vec<u8>, time: super::ops::ShellTimeSpec) {
+    match time {
+        // SET_TO_SERVER_TIME4 = 0
+        super::ops::ShellTimeSpec::Now => drop(0u32.pack(out)),
+        // SET_TO_CLIENT_TIME4 = 1, then int64 seconds and uint32 nseconds.
+        super::ops::ShellTimeSpec::At(secs, nsecs) => {
+            drop(1u32.pack(out));
+            drop(i64::try_from(secs).unwrap_or(i64::MAX).pack(out));
+            drop(nsecs.pack(out));
+        },
+    }
 }
 
 // --- ShellOps implementation ------------------------------------------------
@@ -738,5 +762,28 @@ impl crate::shell::complete::RemoteCompleter for V4RemoteCompleter {
         let fh = start.to_vec();
         let components: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.lookup_from_fh(&fh, &components).await.ok() }))
+    }
+}
+
+#[cfg(all(test, feature = "fuse"))]
+mod tests {
+    use super::super::ops::{ShellSetAttr, ShellTimeSpec};
+    use super::shell_setattr_to_fattr4;
+
+    #[test]
+    fn setattr_encodes_times_as_settime4() {
+        let attrs = ShellSetAttr { atime: Some(ShellTimeSpec::Now), mtime: Some(ShellTimeSpec::At(1, 2)), ..ShellSetAttr::default() };
+        let fattr = shell_setattr_to_fattr4(&attrs);
+        // time_access_set is attr 48 and time_modify_set attr 54: word 1, bits 16 and 22.
+        assert_eq!(fattr.bitmap.words, vec![0, (1 << 16) | (1 << 22)]);
+        // SET_TO_SERVER_TIME4 alone, then SET_TO_CLIENT_TIME4 with an nfstime4.
+        let want: Vec<u8> = [&[0, 0, 0, 0][..], &[0, 0, 0, 1], &[0, 0, 0, 0, 0, 0, 0, 1], &[0, 0, 0, 2]].concat();
+        assert_eq!(fattr.attrvals, want);
+    }
+
+    #[test]
+    fn setattr_without_times_sets_no_time_bits() {
+        let fattr = shell_setattr_to_fattr4(&ShellSetAttr { mode: Some(0o640), ..ShellSetAttr::default() });
+        assert_eq!(fattr.bitmap.words, vec![0, 1 << 1]);
     }
 }
