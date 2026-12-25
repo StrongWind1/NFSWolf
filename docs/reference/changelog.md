@@ -54,6 +54,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Cap each FUSE WRITE at the server's advertised transfer size: a 1 MiB write reset the connection on a server that takes less
 - Fix `ln -s` reporting EIO, device numbers reading back wrong, and EIO instead of EACCES for a file no identity can read, all on the FUSE mount
 - Send timestamps in NFSv4 SETATTR, so `touch -d` works on an NFSv4 mount
+- Decode `rawdev` over NFSv4, so device nodes keep their major and minor numbers; answer ENOTSUP, not EIO, for `mknod` on an NFSv2 mount
 - Let non-root users `mount`: owner-only and `nosuid,nodev` through `fusermount3`; a root mount stays open to every local user with suid/dev passthrough
 - Drop `default_permissions` and owner-bit elevation from the FUSE mount: every request reaches the credential ladder, and `ls -l` shows the server's modes
 - Build the `fuse` feature on `fuser` 0.23; pin the build toolchain to Rust 1.101.0 (MSRV stays 1.100)
@@ -67,7 +68,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Accept `analyze --json -` for stdout
 - Document `# Errors` and `# Panics` on the library crates' public API, and enforce `doc_markdown`, `missing_errors_doc` and `missing_panics_doc`
 - Compile FUSE-only and AUTH_DH-only items out with `#[cfg(feature = ...)]`, and fix the code behind nine kinds of lint expectation instead of suppressing them
-- Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread` and `maxwrite`
+- Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread`, `maxwrite` and `rawdev`, `Nfs4FileInfo` gains `rawdev`
 - Breaking (`nfs-v3`): `WriteAck` gains `verifier`
 - Add `#[xdr(other)]` open enums, `AsyncWrite::async_flush`, `Nfs4Client::transfer_limits`, capped NFSv3 listing and read helpers, and `TooLarge` errors in `nfs-v2` and `nfs-v4`
 - Deprecate `Nfs4Session::next_seqid`, `nfs_v3::CreateMode` and `nfs_v3::DirEntry`
