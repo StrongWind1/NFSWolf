@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fuser::{
@@ -217,6 +217,8 @@ pub(crate) struct NfsFuse<O: ShellOps> {
     rt: tokio::runtime::Handle,
     /// Local mountpoint path for rewriting absolute symlink targets.
     mountpoint: String,
+    /// Largest WRITE the server takes, learned on the first write.
+    write_size: OnceLock<usize>,
 }
 
 impl<O: ShellOps> std::fmt::Debug for NfsFuse<O> {
@@ -240,7 +242,7 @@ impl<O: ShellOps> NfsFuse<O> {
     #[must_use]
     pub(crate) fn new(cfg: NfsFuseConfig<O>) -> Self {
         let state = Mutex::new(InodeMapState::new(&cfg.root_fh));
-        Self { ops: cfg.ops, state, root_fh: cfg.root_fh, allow_write: cfg.allow_write, cred_cache: Mutex::new(HashMap::new()), readdir_cache: Mutex::new(HashMap::new()), rt: cfg.rt, mountpoint: cfg.mountpoint }
+        Self { ops: cfg.ops, state, root_fh: cfg.root_fh, allow_write: cfg.allow_write, cred_cache: Mutex::new(HashMap::new()), readdir_cache: Mutex::new(HashMap::new()), rt: cfg.rt, mountpoint: cfg.mountpoint, write_size: OnceLock::new() }
     }
 
     /// Convert `ShellFileInfo` to a fuser `FileAttr`.
@@ -313,6 +315,12 @@ impl<O: ShellOps> NfsFuse<O> {
     /// Retrieve the file handle for inode `ino` from the inode map.
     fn fh_for_ino(&self, ino: u64) -> Option<ShellHandle> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fh_for(ino).cloned()
+    }
+
+    /// The most bytes one WRITE may carry, as the server advertises it
+    /// (`wtpref`/`wtmax`, `maxwrite`, or NFSv2's fixed 8 KiB). Asked once.
+    fn write_size(&self, fh: &ShellHandle) -> usize {
+        *self.write_size.get_or_init(|| self.block(self.ops.io_sizes(fh)).write as usize)
     }
 
     /// Intern a child handle, returning the assigned inode.
@@ -941,14 +949,18 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         require_write!(self, reply);
         let fh = get_fh!(self, ino.0, reply);
 
-        // A server may accept fewer bytes than it was sent (RFC 1813 sec.
-        // 3.3.7), and NFSv2 takes at most 8 KiB a call (RFC 1094 sec. 2.2.9),
-        // so keep writing until the kernel's whole buffer is on the server.
-        // The kernel fails an `O_DIRECT` write that is answered short with
-        // EIO (`FUSE_ASYNC_DIO`, which fuser negotiates by default).
+        // The kernel hands over up to 1 MiB at a time, and a server drops the
+        // connection on a WRITE above the transfer size it advertises, so
+        // send no more than that per call. A server may also accept fewer
+        // bytes than it was sent (RFC 1813 sec. 3.3.7), and NFSv2 takes at
+        // most 8 KiB (RFC 1094 sec. 2.2.9), so keep writing until the
+        // kernel's whole buffer is on the server. The kernel fails an
+        // `O_DIRECT` write that is answered short with EIO (`FUSE_ASYNC_DIO`,
+        // which fuser negotiates by default).
+        let write_size = self.write_size(&fh);
         let mut written: usize = 0;
         while let Some(rest) = data.get(written..).filter(|rest| !rest.is_empty()) {
-            let chunk = rest.to_vec();
+            let chunk = rest.get(..write_size).unwrap_or(rest).to_vec();
             let pos = offset.saturating_add(written as u64);
             let result = self.block(self.try_with_ladder(ino.0, |ops: O| {
                 let fh = fh.clone();
