@@ -69,3 +69,28 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+
+  # The docs-site checkers (/) and the pinned hygiene linters
+  # (/.github/hygiene) each install from their own package-lock.json.
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /.github/hygiene
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      npm-tools:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      npm-tools-security:
+        applies-to: security-updates
+        patterns:
+          - "*"

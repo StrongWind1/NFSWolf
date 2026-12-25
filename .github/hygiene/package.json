@@ -5,6 +5,9 @@
   "description": "Pinned CI hygiene linters, installed from this lockfile so the install is reproducible (mirrors cargo install --locked). Kept separate from the docs-site package so it never pulls Chromium/puppeteer.",
   "license": "Apache-2.0",
   "devDependencies": {
-    "markdownlint-cli2": "0.24.2"
+    "markdownlint-cli2": "0.25.0"
+  },
+  "overrides": {
+    "katex": "^0.19.2"
   }
 }
