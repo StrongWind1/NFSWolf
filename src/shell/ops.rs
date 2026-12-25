@@ -657,15 +657,6 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
 
     // -- FUSE-required operations --
 
-    /// Advisory permission check (NFSv3 ACCESS / NFSv4 ACCESS).
-    ///
-    /// Returns the subset of `mask` bits the server grants. NFSv2 has no
-    /// ACCESS procedure, so `V2Ops` returns `Ok(mask)` (all granted).
-    #[cfg(feature = "fuse")]
-    fn access(&self, _fh: &ShellHandle, mask: u32) -> impl Future<Output = anyhow::Result<u32>> + Send {
-        async move { Ok(mask) }
-    }
-
     /// Atomic attribute update (mode, owner, size, timestamps).
     #[cfg(feature = "fuse")]
     fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> impl Future<Output = anyhow::Result<ShellFileInfo>> + Send;

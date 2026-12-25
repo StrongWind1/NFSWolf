@@ -622,12 +622,6 @@ impl ShellOps for V4Ops {
     // -- FUSE-required operations --
 
     #[cfg(feature = "fuse")]
-    async fn access(&self, fh: &ShellHandle, mask: u32) -> anyhow::Result<u32> {
-        let (_supported, granted) = self.client.access(fh.as_bytes(), mask).await.map_err(|e| v4_err(&e))?;
-        Ok(granted)
-    }
-
-    #[cfg(feature = "fuse")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let fattr = shell_setattr_to_fattr4(&attrs);
         let _attrsset = self.client.setattr(fh.as_bytes(), Stateid4::ANONYMOUS, fattr).await.map_err(|e| v4_err(&e))?;

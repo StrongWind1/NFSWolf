@@ -344,12 +344,6 @@ impl ShellOps for V3Ops {
     // -- FUSE-required operations --
 
     #[cfg(feature = "fuse")]
-    async fn access(&self, fh: &ShellHandle, mask: u32) -> anyhow::Result<u32> {
-        let granted = self.nfs3.check_access(&to_v3_fh(fh), mask).await.map_err(|e| fault_to_anyhow(&e))?;
-        Ok(granted)
-    }
-
-    #[cfg(feature = "fuse")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let sa = shell_setattr_to_sattr3(&attrs);
         self.nfs3.set_attrs(&to_v3_fh(fh), sa).await.map_err(|e| fault_to_anyhow(&e))?;

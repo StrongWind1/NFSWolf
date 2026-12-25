@@ -170,7 +170,7 @@ impl InodeMapState {
 
 /// Construction parameters for `NfsFuse`.
 ///
-/// The credential ladder, owner-bit elevation, and root-credential rungs are
+/// The credential ladder and its root-credential rungs are
 /// always enabled: this is a security toolkit, the goal is unobstructed
 /// access. Callers configure write-mode and supply the ops backend + runtime
 /// handle.
@@ -248,11 +248,10 @@ impl<O: ShellOps> NfsFuse<O> {
     /// Convert `ShellFileInfo` to a fuser `FileAttr`.
     fn make_attr(ino: u64, a: &ShellFileInfo) -> FileAttr {
         let kind = to_fuse_type(a.file_type);
-        let mode16 = u16::try_from(a.mode & u32::from(u16::MAX)).unwrap_or(0);
-        // Always-on owner-bit elevation: copy owner rwx bits (bits 6-8) into
-        // the other-rwx slot (bits 0-2) so unprivileged local users can reach
-        // every file through FUSE.
-        let perm = mode16 | ((mode16 >> 6) & 0o007);
+        // The server's own permission bits. The mount has no
+        // `default_permissions`, so the kernel does not check them and they
+        // need no doctoring to let local users through.
+        let perm = u16::try_from(a.mode & 0o7777).unwrap_or(0);
         FileAttr {
             ino: INodeNo(ino),
             size: a.size,
@@ -582,29 +581,14 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         }
     }
 
-    /// ACCESS -- advisory permission check.
-    fn access(&self, _req: &Request, ino: INodeNo, mask: AccessFlags, reply: ReplyEmpty) {
-        let fh = get_fh!(self, ino.0, reply);
-
-        // Translate POSIX mask to NFS ACCESS bits. Since DefaultPermissions is
-        // set, the kernel does its own check; we just forward to the server.
-        let nfs_mask = access_flags_to_nfs(mask);
-
-        let result = self.block(self.try_with_ladder(ino.0, |ops: O| {
-            let fh = fh.clone();
-            async move { ops.access(&fh, nfs_mask).await }
-        }));
-
-        match result {
-            Ok(granted) => {
-                if (granted & nfs_mask) == nfs_mask {
-                    reply.ok();
-                } else {
-                    reply.error(Errno::EACCES);
-                }
-            },
-            Err(e) => reply.error(errno_from(&e)),
-        }
+    /// ACCESS -- always granted; the operation itself decides.
+    fn access(&self, _req: &Request, _ino: INodeNo, _mask: AccessFlags, reply: ReplyEmpty) {
+        // The mount has no `default_permissions`, so the kernel asks here for
+        // access(2) and chdir(2). What one identity may do says nothing about
+        // what the credential ladder can reach, and ACCESS is advisory anyway
+        // (RFC 1813 sec. 3.3.4): the operation itself decides. ENOSYS tells the
+        // kernel to stop asking and to treat every such check as granted.
+        reply.error(Errno::ENOSYS);
     }
 
     /// READLINK -- return the symlink target, rewriting absolute paths so they
@@ -1066,23 +1050,6 @@ fn time_or_now_to_spec(t: Option<TimeOrNow>) -> Option<ShellTimeSpec> {
             Some(ShellTimeSpec::At(d.as_secs(), d.subsec_nanos()))
         },
     }
-}
-
-/// Translate fuser's `AccessFlags` (POSIX `R_OK`/`W_OK`/`X_OK` bitset) to
-/// NFS ACCESS bits. Uses the standard NFS constants:
-///   READ=0x01, LOOKUP=0x02, MODIFY=0x04, EXTEND=0x08, DELETE=0x10, EXECUTE=0x20
-const fn access_flags_to_nfs(mask: AccessFlags) -> u32 {
-    let mut bits: u32 = 0;
-    if mask.contains(AccessFlags::R_OK) {
-        bits |= 0x01; // ACCESS_READ
-    }
-    if mask.contains(AccessFlags::W_OK) {
-        bits |= 0x04 | 0x08 | 0x10; // MODIFY | EXTEND | DELETE
-    }
-    if mask.contains(AccessFlags::X_OK) {
-        bits |= 0x02 | 0x20; // LOOKUP | EXECUTE
-    }
-    bits
 }
 
 /// Map an `anyhow::Error` to a FUSE `Errno`, extracting `ShellError` when

@@ -13,10 +13,12 @@ use crate::cli::{H_PERMISSIONS, H_STEALTH, H_TARGET};
 ///
 /// The mount surface is version-neutral: it works over NFSv2, NFSv3, or
 /// NFSv4, auto-detecting the best available version when `--nfs-version`
-/// is omitted. The auto-UID credential ladder, owner-bit elevation,
-/// server-side symlink resolution, suid/dev passthrough, and shared-mount
-/// visibility are always on -- this is a security toolkit, the goal is
-/// unobstructed access.
+/// is omitted. The auto-UID credential ladder and server-side symlink
+/// resolution are always on, and the kernel checks no file modes itself, so
+/// every request reaches the ladder -- this is a security toolkit, the goal is
+/// unobstructed access. Run as root, the mount is open to every local user and
+/// passes suid binaries and device nodes through; run as anyone else, it goes
+/// through `fusermount3`, belongs to that user alone and is `nosuid,nodev`.
 ///
 /// Cleanup: nfswolf detaches itself once the kernel mount is in place
 /// (just like mount(8)) and the FUSE handler runs in a daemon process,
@@ -297,24 +299,47 @@ async fn stealth_unmount(mc: &crate::proto::mount::NfsMountClient, addr: std::ne
     }
 }
 
+/// Mount options and local access control for the FUSE session.
+///
+/// Neither profile sets `default_permissions`. With it the kernel checks file
+/// modes against the local caller and refuses before the request reaches the
+/// adapter, so the credential ladder never runs for anyone but root.
+///
+/// Root mounts with mount(2): every local user may use the mount
+/// (`allow_other`), and suid binaries and device nodes on the export work
+/// (F-4.2, F-4.3). Anyone else mounts through the setuid `fusermount3` helper,
+/// which always mounts `nosuid,nodev` and refuses `allow_other` unless
+/// `/etc/fuse.conf` sets `user_allow_other`, so that profile asks for neither
+/// and the mount is the mounting user's alone.
+#[cfg(feature = "fuse")]
+fn mount_profile(fs_name: String, privileged: bool, allow_write: bool) -> (Vec<fuser::MountOption>, fuser::SessionACL) {
+    use fuser::{MountOption, SessionACL};
+
+    let mut options = vec![MountOption::FSName(fs_name), if allow_write { MountOption::RW } else { MountOption::RO }];
+    if privileged {
+        options.extend([MountOption::Suid, MountOption::Dev]);
+        (options, SessionACL::All)
+    } else {
+        (options, SessionACL::Owner)
+    }
+}
+
 #[cfg(feature = "fuse")]
 async fn do_mount<O: crate::shell::ops::ShellOps>(ops: O, root_fh: crate::shell::ops::ShellHandle, args: &MountArgs, host: std::net::IpAddr, export: &str, is_handle: bool) -> anyhow::Result<()> {
     use std::path::Path;
 
-    use fuser::MountOption;
-
     let fs_name = if is_handle { format!("nfswolf:{host}:handle") } else { format!("nfswolf:{host}:{export}") };
-    let mut mount_options = vec![MountOption::FSName(fs_name), MountOption::DefaultPermissions, MountOption::Suid, MountOption::Dev];
-    if args.allow_write {
-        mount_options.push(MountOption::RW);
+    let privileged = rustix::process::geteuid().is_root();
+    let (mount_options, acl) = mount_profile(fs_name, privileged, args.allow_write);
+    if privileged {
+        tracing::warn!("FUSE mount is open to every local user, with suid+dev passthrough for security testing (F-4.2, F-4.3) -- do not use on production systems");
     } else {
-        mount_options.push(MountOption::RO);
+        tracing::warn!("unprivileged FUSE mount: only this user can reach it, and suid+dev passthrough is off -- run as root for either");
     }
-    tracing::warn!("FUSE mount uses suid+dev passthrough for security testing (F-4.2, F-4.3) -- do not use on production systems");
 
     let mut config = fuser::Config::default();
     config.mount_options = mount_options;
-    config.acl = fuser::SessionACL::All;
+    config.acl = acl;
 
     let rt_handle = tokio::runtime::Handle::current();
     let fs = crate::fuse::NfsFuse::new(crate::fuse::NfsFuseConfig { ops, root_fh, allow_write: args.allow_write, rt: rt_handle, mountpoint: args.mountpoint.clone() });
@@ -323,4 +348,50 @@ async fn do_mount<O: crate::shell::ops::ShellOps>(ops: O, root_fh: crate::shell:
     let mountpoint = Path::new(&args.mountpoint).to_path_buf();
     tokio::task::spawn_blocking(move || fuser::mount(fs, &mountpoint, &config)).await??;
     Ok(())
+}
+
+#[cfg(all(test, feature = "fuse"))]
+mod tests {
+    use fuser::{MountOption, SessionACL};
+
+    use super::mount_profile;
+
+    #[test]
+    fn no_profile_lets_the_kernel_check_modes() {
+        // `default_permissions` would stop a non-root caller before the
+        // credential ladder is asked.
+        for privileged in [true, false] {
+            let (options, _acl) = mount_profile("fs".to_owned(), privileged, true);
+            assert!(!options.contains(&MountOption::DefaultPermissions), "privileged={privileged}");
+        }
+    }
+
+    #[test]
+    fn root_opens_the_mount_to_every_user_with_suid_and_dev() {
+        let (options, acl) = mount_profile("fs".to_owned(), true, false);
+        assert_eq!(acl, SessionACL::All);
+        assert!(options.contains(&MountOption::Suid));
+        assert!(options.contains(&MountOption::Dev));
+    }
+
+    #[test]
+    fn unprivileged_asks_for_nothing_the_mount_helper_refuses() {
+        // fusermount3 rejects allow_other without user_allow_other, and
+        // ignores suid and dev.
+        let (options, acl) = mount_profile("fs".to_owned(), false, false);
+        assert_eq!(acl, SessionACL::Owner);
+        assert!(!options.contains(&MountOption::Suid));
+        assert!(!options.contains(&MountOption::Dev));
+    }
+
+    #[test]
+    fn allow_write_selects_rw() {
+        for privileged in [true, false] {
+            let (rw, _) = mount_profile("fs".to_owned(), privileged, true);
+            let (ro, _) = mount_profile("fs".to_owned(), privileged, false);
+            assert!(rw.contains(&MountOption::RW) && !rw.contains(&MountOption::RO));
+            assert!(ro.contains(&MountOption::RO) && !ro.contains(&MountOption::RW));
+            assert!(rw.contains(&MountOption::FSName("fs".to_owned())));
+        }
+    }
 }

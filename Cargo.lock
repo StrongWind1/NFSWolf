@@ -792,6 +792,7 @@ dependencies = [
  "predicates",
  "proptest",
  "rand",
+ "rustix",
  "rustyline",
  "serde",
  "serde_json",
