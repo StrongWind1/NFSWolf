@@ -940,19 +940,33 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     fn write(&self, _req: &Request, ino: INodeNo, _fh: FuseFileHandle, offset: u64, data: &[u8], _write_flags: WriteFlags, _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyWrite) {
         require_write!(self, reply);
         let fh = get_fh!(self, ino.0, reply);
-        let data_owned = data.to_vec();
-        let sent = u32::try_from(data.len()).unwrap_or(u32::MAX);
 
-        let result = self.block(self.try_with_ladder(ino.0, |ops: O| {
-            let fh = fh.clone();
-            let data_owned = data_owned.clone();
-            async move { ops.write_chunk(&fh, offset, &data_owned).await }
-        }));
-
-        match result {
-            Ok(count) => reply.written(count.min(sent)),
-            Err(e) => reply.error(errno_from(&e)),
+        // A server may accept fewer bytes than it was sent (RFC 1813 sec.
+        // 3.3.7), and NFSv2 takes at most 8 KiB a call (RFC 1094 sec. 2.2.9),
+        // so keep writing until the kernel's whole buffer is on the server.
+        // The kernel fails an `O_DIRECT` write that is answered short with
+        // EIO (`FUSE_ASYNC_DIO`, which fuser negotiates by default).
+        let mut written: usize = 0;
+        while let Some(rest) = data.get(written..).filter(|rest| !rest.is_empty()) {
+            let chunk = rest.to_vec();
+            let pos = offset.saturating_add(written as u64);
+            let result = self.block(self.try_with_ladder(ino.0, |ops: O| {
+                let fh = fh.clone();
+                let chunk = chunk.clone();
+                async move { ops.write_chunk(&fh, pos, &chunk).await }
+            }));
+            match result {
+                // A server that accepts nothing would loop forever.
+                Ok(0) => break,
+                Ok(count) => written = written.saturating_add(count as usize).min(data.len()),
+                Err(e) if written == 0 => {
+                    reply.error(errno_from(&e));
+                    return;
+                },
+                Err(_) => break,
+            }
         }
+        reply.written(u32::try_from(written).unwrap_or(u32::MAX));
     }
 
     /// FSYNC -- flush uncommitted writes.
