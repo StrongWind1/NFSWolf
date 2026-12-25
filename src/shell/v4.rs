@@ -176,7 +176,7 @@ fn v4_info(info: &Nfs4FileInfo) -> ShellFileInfo {
         #[cfg(feature = "fuse")]
         ctime_nsecs: info.time_metadata.map_or(0, |(_, ns)| ns),
         used: info.size.unwrap_or(0),
-        rdev: (0, 0),
+        rdev: info.rawdev.unwrap_or((0, 0)),
         fsid: info.fsid.map_or(0, |(maj, _)| maj),
     }
 }

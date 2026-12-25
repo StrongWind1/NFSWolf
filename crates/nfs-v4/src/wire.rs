@@ -1189,9 +1189,10 @@ impl AttrRequest {
         let w0: u32 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 8) | (1 << 20);
         // Word 1: mode(bit 1, attr 33) | numlinks(bit 3, attr 35) |
         //   owner(bit 4, attr 36) | owner_group(bit 5, attr 37) |
+        //   rawdev(bit 9, attr 41) |
         //   time_access(bit 15, attr 47) | time_metadata(bit 20, attr 52) |
         //   time_modify(bit 21, attr 53)
-        let w1: u32 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 15) | (1 << 20) | (1 << 21);
+        let w1: u32 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 9) | (1 << 15) | (1 << 20) | (1 << 21);
         Self { words: vec![w0, w1] }
     }
 
@@ -2338,6 +2339,8 @@ pub struct Fattr4Decoded {
     pub owner: Option<String>,
     /// Owner group name (attr 37, word 1 bit 5, RFC 7530 S5.8.2.23).
     pub owner_group: Option<String>,
+    /// Device numbers as (major, minor) (attr 41, word 1 bit 9, RFC 7530 S5.8.2.27).
+    pub rawdev: Option<(u32, u32)>,
     /// Last access time (attr 47, word 1 bit 15, RFC 7530 S5.8.2.33).
     pub time_access: Option<(i64, u32)>,
     /// Metadata change time (attr 52, word 1 bit 20, RFC 7530 S5.8.2.38).
@@ -2373,6 +2376,7 @@ impl Fattr4Decoded {
             && self.numlinks.is_none()
             && self.owner.is_none()
             && self.owner_group.is_none()
+            && self.rawdev.is_none()
             && self.time_access.is_none()
             && self.time_metadata.is_none()
             && self.time_modify.is_none()
@@ -2681,12 +2685,11 @@ fn decode_fattr4(bitmap_words: &[u32], attrvals: &[u8]) -> Fattr4Decoded {
                     return out;
                 }
             },
+            // rawdev (attr 41): specdata4, the major then the minor (RFC 7530 sec. 2.2.4).
             9 => {
-                // rawdev (attr 41): specdata4 = u32+u32
-                off += 8;
-                if off > attrvals.len() {
-                    return out;
-                }
+                let major = read_u32!();
+                let minor = read_u32!();
+                out.rawdev = Some((major, minor));
             },
             10 => out.space_avail = Some(read_u64!()),
             11 => out.space_free = Some(read_u64!()),
@@ -4017,6 +4020,8 @@ pub struct Nfs4FileInfo {
     pub owner_group: Option<String>,
     /// Hard link count.
     pub numlinks: Option<u32>,
+    /// Device numbers as (major, minor); (0, 0) for anything but a device node.
+    pub rawdev: Option<(u32, u32)>,
     /// File ID / inode number.
     pub fileid: Option<u64>,
     /// Filesystem ID as (major, minor).
@@ -4033,7 +4038,21 @@ pub struct Nfs4FileInfo {
 
 impl From<Fattr4Decoded> for Nfs4FileInfo {
     fn from(d: Fattr4Decoded) -> Self {
-        Self { ftype: d.ftype.map(Nfs4FileType::from), size: d.size, mode: d.mode, owner: d.owner, owner_group: d.owner_group, numlinks: d.numlinks, fileid: d.fileid, fsid: d.fsid, change: d.change, time_access: d.time_access, time_modify: d.time_modify, time_metadata: d.time_metadata }
+        Self {
+            ftype: d.ftype.map(Nfs4FileType::from),
+            size: d.size,
+            mode: d.mode,
+            owner: d.owner,
+            owner_group: d.owner_group,
+            numlinks: d.numlinks,
+            rawdev: d.rawdev,
+            fileid: d.fileid,
+            fsid: d.fsid,
+            change: d.change,
+            time_access: d.time_access,
+            time_modify: d.time_modify,
+            time_metadata: d.time_metadata,
+        }
     }
 }
 
@@ -6794,11 +6813,14 @@ mod tests {
         12345u64.pack(&mut attrvals).unwrap(); // fileid
 
         // Word 1 attributes in bit order: mode(1), numlinks(3), owner(4),
-        //   owner_group(5), time_access(15), time_metadata(20), time_modify(21).
+        //   owner_group(5), rawdev(9), time_access(15), time_metadata(20),
+        //   time_modify(21).
         0o755u32.pack(&mut attrvals).unwrap(); // mode
         2u32.pack(&mut attrvals).unwrap(); // numlinks
         onc_xdr::pack_string("root", &mut attrvals).unwrap(); // owner
         onc_xdr::pack_string("wheel", &mut attrvals).unwrap(); // owner_group
+        8u32.pack(&mut attrvals).unwrap(); // rawdev: specdata1 (major)
+        1u32.pack(&mut attrvals).unwrap(); // rawdev: specdata2 (minor)
         // time_access: nfstime4 = i64 seconds + u32 nseconds
         1700000000i64.pack(&mut attrvals).unwrap();
         123456u32.pack(&mut attrvals).unwrap();
@@ -6819,6 +6841,7 @@ mod tests {
         assert_eq!(decoded.numlinks, Some(2));
         assert_eq!(decoded.owner.as_deref(), Some("root"));
         assert_eq!(decoded.owner_group.as_deref(), Some("wheel"));
+        assert_eq!(decoded.rawdev, Some((8, 1)));
         assert_eq!(decoded.time_access, Some((1_700_000_000, 123_456)));
         assert_eq!(decoded.time_metadata, Some((1_700_000_100, 654_321)));
         assert_eq!(decoded.time_modify, Some((1_700_000_200, 111_222)));
@@ -6902,6 +6925,8 @@ mod tests {
         onc_xdr::pack_string("nobody", &mut attrvals).unwrap();
         // owner_group
         onc_xdr::pack_string("nogroup", &mut attrvals).unwrap();
+        0u32.pack(&mut attrvals).unwrap(); // rawdev: specdata1 (major)
+        0u32.pack(&mut attrvals).unwrap(); // rawdev: specdata2 (minor)
         // time_access
         1000i64.pack(&mut attrvals).unwrap();
         0u32.pack(&mut attrvals).unwrap();
@@ -6940,6 +6965,7 @@ mod tests {
                 assert_eq!(attrs.numlinks, Some(1));
                 assert_eq!(attrs.owner.as_deref(), Some("nobody"));
                 assert_eq!(attrs.owner_group.as_deref(), Some("nogroup"));
+                assert_eq!(attrs.rawdev, Some((0, 0)));
                 assert_eq!(attrs.time_access, Some((1000, 0)));
                 assert_eq!(attrs.time_metadata, Some((2000, 0)));
                 assert_eq!(attrs.time_modify, Some((3000, 0)));
@@ -7651,6 +7677,22 @@ mod tests {
         0u32.pack(&mut attrvals).unwrap(); // time_modify_set: SET_TO_SERVER_TIME4, no time
         let decoded = decode_fattr4(&[0, w1], &attrvals);
         assert_eq!(decoded.time_modify, Some((1_700_000_200, 0)));
+    }
+
+    /// rawdev (attr 41) is a specdata4: the major, then the minor. What
+    /// follows it must still decode.
+    #[test]
+    fn decode_fattr4_reads_rawdev() {
+        let w1: u32 = (1 << 9) | (1 << 21);
+        let mut attrvals = Vec::new();
+        1u32.pack(&mut attrvals).unwrap(); // specdata1: major
+        3u32.pack(&mut attrvals).unwrap(); // specdata2: minor
+        1_700_000_200i64.pack(&mut attrvals).unwrap(); // time_modify
+        0u32.pack(&mut attrvals).unwrap();
+        let decoded = decode_fattr4(&[0, w1], &attrvals);
+        assert_eq!(decoded.rawdev, Some((1, 3)));
+        assert_eq!(decoded.time_modify, Some((1_700_000_200, 0)));
+        assert_eq!(Nfs4FileInfo::from(decoded).rawdev, Some((1, 3)));
     }
 
     /// Attribute 19 is the object's file handle, which READDIR asks for so a
