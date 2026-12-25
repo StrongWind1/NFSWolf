@@ -24,8 +24,8 @@ use crate::cli::{H_PERMISSIONS, H_STEALTH, H_TARGET};
 /// (just like mount(8)) and the FUSE handler runs in a daemon process,
 /// so the mount survives the operator's shell exiting.  Always unmount
 /// manually:
-///   `fusermount3 -u MOUNTPOINT`   # Linux
-///   `umount MOUNTPOINT`           # macOS
+///   `fusermount3 -u MOUNTPOINT`
+///   `umount MOUNTPOINT`           # as root, needs no helper
 /// After a SIGKILL or hard panic of the daemon, the kernel may keep the
 /// mount in a "Transport endpoint is not connected" state; the same
 /// command clears it.

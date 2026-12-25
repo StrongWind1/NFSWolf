@@ -73,7 +73,7 @@ Every FUSE callback that returns `EACCES` or `EPERM` triggers the same credentia
 
 ### Server-side symlink resolution
 
-When a LOOKUP lands on a symlink, the FUSE layer issues READLINK and re-resolves the target relative to the parent (or the FUSE root for absolute paths). The local kernel never sees the underlying symlink, so `cd /mnt/nfs/link` enters the server-side target transparently. A depth cap prevents symlink loops.
+When a LOOKUP lands on a symlink, the FUSE layer issues READLINK and re-resolves the target relative to the parent (or the FUSE root for absolute paths). The local kernel never sees the underlying symlink, so `cd /mnt/nfs/link` enters the server-side target transparently. A depth cap prevents symlink loops. The one exception is a link you create through the mount: `ln -s` gets the link itself back, because the kernel refuses any other answer, and it resolves server-side again once that entry expires.
 
 ### SUID and device passthrough
 
@@ -130,10 +130,9 @@ This connects directly to the NFS data port (2049 by default) without any MOUNT 
 Always unmount the FUSE filesystem when done:
 
 ```bash
-# Linux
 fusermount3 -u /mnt/nfs
 
-# macOS
+# As root, plain umount works too and needs no helper
 umount /mnt/nfs
 ```
 

@@ -193,7 +193,7 @@ nfswolf analyze 192.168.1.10 --delay 200 --jitter 50 --proxy 127.0.0.1:1080
 | Recon | `analyze` | Per-host security audit: detects 43 of the 62 documented findings |
 | Recon | `escape` | Export escape across 17 filesystem types. Full mode (every export, every handle source) by default; `--fast` for a single export. `--json`, `--read-shadow`, `--all-handles` |
 | Connect | `shell` | Interactive REPL with 46 commands. Auto-detects NFSv2/v3/v4. `--handle` for MOUNT bypass, `-c` for scripting |
-| Connect | `mount` | FUSE mount with spoofed credentials (glibc build only) |
+| Connect | `mount` | FUSE mount with spoofed credentials (Linux only) |
 | Advanced | `brute-handle` | Handle brute-force with STALE/BADHANDLE oracle. `--mask` nibble-mask mode |
 | Advanced | `uid-spray` | Last-resort UID/GID brute force |
 | Stealth | `clean` | Remove your mount-list entries (UMNTALL, then a looped UMNT over MOUNT v3/v1). `--list` shows the mount list |

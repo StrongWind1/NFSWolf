@@ -36,7 +36,7 @@ All XDR data types from RFC 4506 are implemented:
 
 - [x] RPC v2 message format (call + reply)
 - [x] AUTH_NONE, AUTH_SYS (sec. 14), AUTH_SHORT
-- [x] AUTH_DH / AUTH_DES (RFC 2695, behind `auth-dh` feature)
+- [x] AUTH_DH / AUTH_DES (RFC 2695; the `auth-dh` feature of `onc-rpc-client`, always on in nfswolf)
 - [x] `auth_flavor` wire enum: AUTH_NULL, AUTH_UNIX, AUTH_SHORT, AUTH_DES, RPCSEC_GSS (6), AUTH_TLS (7), plus `Unknown(u32)` so an unlisted flavor still decodes (the IANA flavor-name table used for display lives in the nfswolf binary, `flavor_name` in `src/proto/auth.rs`)
 - [x] All 19 IANA-registered auth status codes
 - [x] RPCSEC_GSS v3 status codes 15-18 (RFC 7861)

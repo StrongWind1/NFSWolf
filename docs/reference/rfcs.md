@@ -185,7 +185,7 @@ Quick lookup from primary RFCs to the nfswolf crate that implements them.
 | 1094 | `nfs-v2` | NFSv2: 18 procedures, fixed 32-byte handles, domain API |
 | 1813 | `nfs-v3` | NFSv3: 22 procedures, domain types, `Nfs3Error` classification |
 | 7530 | `nfs-v4` | NFSv4.0: 37 ops, COMPOUND, stateful infrastructure, 40 public client methods |
-| 2695 | `onc-rpc-client` | AUTH_DH cryptographic sessions (behind `auth-dh` feature) |
+| 2695 | `onc-rpc-client` | AUTH_DH cryptographic sessions (the crate's `auth-dh` feature, which nfswolf always enables) |
 
 ---
 

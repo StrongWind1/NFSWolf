@@ -9,10 +9,15 @@
 //!   we issue READLINK and re-resolve the target relative to the parent (or
 //!   the FUSE root for absolute paths). The local kernel never sees the
 //!   underlying symlink, so `cd /mnt/link` enters the server-side target
-//!   rather than dereferencing locally. A depth cap blocks loops.
+//!   rather than dereferencing locally. A depth cap blocks loops. The one
+//!   exception is the reply to SYMLINK, which has to describe the link itself.
 //! - **Null-attr readdir fix-up.** Some servers return entries with missing
 //!   attributes or handles. We re-LOOKUP those entries so the kernel sees
 //!   complete metadata.
+//! - **No local permission checks.** The mount has no `default_permissions`,
+//!   so the kernel checks no file modes and every request arrives here; the
+//!   server decides. Attributes carry the server's own modes, and ACCESS is
+//!   answered ENOSYS so the operation itself is what succeeds or fails.
 //! - **Auto-UID ladder (always on).** Any callback that returns EACCES or
 //!   EPERM triggers the same credential-escalation ladder the interactive
 //!   shell uses (`engine::credential::identity_ladder`), and the resolved

@@ -54,7 +54,7 @@ Target formats (same across every subcommand):
 | `-u`/`-g`, `--uid`/`--gid N` | AUTH_SYS UID and GID |
 | `--hostname NAME` | AUTH_SYS machine name |
 | `--aux-gids N,N,...` | Auxiliary group list |
-| `--privileged-port` | Bind below port 1024 (for `secure` exports; requires root) |
+| `--privileged-port` | Bind below port 1024 (for `secure` exports; needs root or `CAP_NET_BIND_SERVICE`) |
 | `--proxy HOST:PORT` | SOCKS5 proxy |
 | `--delay MS`, `--jitter MS` | Stealth pacing between RPC calls |
 | `--nfs-port PORT` | Override NFS data port (default: portmapper lookup, else 2049) |

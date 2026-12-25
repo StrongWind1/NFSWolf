@@ -140,7 +140,7 @@ sudo nfswolf shell 10.0.0.1:/srv --privileged-port
 ```
 
 !!! info "When is this needed?"
-    The `secure` export option (default on Linux knfsd) rejects connections from unprivileged source ports. If you see `NFS3ERR_ACCES` immediately on MOUNT, try adding `--privileged-port`. NFSWolf already runs as root in most assessment scenarios, so this flag mainly signals intent.
+    The `secure` export option (default on Linux knfsd) rejects connections from unprivileged source ports. If you see `NFS3ERR_ACCES` immediately on MOUNT, try adding `--privileged-port`. Binding below port 1024 needs root or `CAP_NET_BIND_SERVICE` on the binary; a non-root user can grant it once with `sudo setcap cap_net_bind_service+ep "$(command -v nfswolf)"`.
 
 ### `--proxy <HOST:PORT>`
 

@@ -166,7 +166,7 @@ nfswolf mount [OPTIONS] <TARGET> <MOUNTPOINT>
 | `--allow-write` | bool | `false` | Allow write operations (default: read-only) |
 | `--hide` | bool | `false` | Immediately unmount from server after capturing the handle (stealth). Rejected with `--handle`; no effect over NFSv4, which sends no MOUNT. |
 
-Unmount manually with `fusermount3 -u MOUNTPOINT` (Linux) or `umount MOUNTPOINT` (macOS). The FUSE handler runs as a daemon.
+Unmount manually with `fusermount3 -u MOUNTPOINT`, or with `umount MOUNTPOINT` as root. The FUSE handler runs as a daemon.
 
 ---
 
