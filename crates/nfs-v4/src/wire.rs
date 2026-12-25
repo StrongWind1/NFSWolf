@@ -4062,7 +4062,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[expect(clippy::cognitive_complexity, reason = "flat list of assert_eq! checking all known status codes")]
     fn nfs4_status_from_u32_maps_known_codes() {
         assert_eq!(Nfs4Status::from_u32(0), Nfs4Status::Ok);
         assert_eq!(Nfs4Status::from_u32(1), Nfs4Status::Perm);
@@ -4368,7 +4367,6 @@ mod tests {
     // --- Operation code constants (RFC 7530 S16) ---
 
     #[test]
-    #[expect(clippy::cognitive_complexity, reason = "flat list of assert_eq! checking all 38 opcodes, no real branching")]
     fn operation_codes_match_rfc7530() {
         // All 37 NFSv4.0 ops (3-39) + ILLEGAL (10044) per RFC 7530 S16.
         assert_eq!(OP_ACCESS, 3, "ACCESS must be 3 (RFC 7530 S16.1)");

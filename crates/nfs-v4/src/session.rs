@@ -90,7 +90,7 @@ impl Nfs4Session {
     /// one of the errors RFC 7530 sec. 9.1.7 exempts. The client is then one
     /// ahead and every later open-owner operation fails with
     /// `NFS4ERR_BAD_SEQID`.
-    #[deprecated(note = "advances even when the server does not; send current_seqid() and call record_outcome() with the reply")]
+    #[deprecated(since = "2.0.0", note = "advances even when the server does not; send current_seqid() and call record_outcome() with the reply")]
     pub fn next_seqid(&self) -> u32 {
         self.advance_seqid()
     }

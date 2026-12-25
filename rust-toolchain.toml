@@ -1,10 +1,10 @@
 [toolchain]
 # Pinned to an exact release so every developer and CI job lints with the same
-# compiler. The pin currently equals the MSRV (`rust-version` in Cargo.toml);
-# the `msrv` job in .github/workflows/ci.yml keeps verifying that floor once
-# the pin moves ahead of it. Every lint named in Cargo.toml's lint tables must
-# exist in this release, or rustc warns about an unknown lint on every target.
-channel = "1.100.1"
+# compiler. The pin is one release ahead of the MSRV (`rust-version` in
+# Cargo.toml, 1.100); the `msrv` job in .github/workflows/ci.yml keeps
+# verifying that floor. Every lint named in Cargo.toml's lint tables must
+# exist in both releases, or rustc warns about an unknown lint on every target.
+channel = "1.101.0"
 # Use the `default` profile so we don't pull miri / rustc-codegen-cranelift
 # which are not always published alongside every stable point release and
 # which we don't need for this project.

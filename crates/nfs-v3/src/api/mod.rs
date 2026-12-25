@@ -255,7 +255,7 @@ pub struct DirEntryPlus {
 ///
 /// No method of this crate produces one: the domain API lists directories
 /// with READDIRPLUS ([`DirEntryPlus`]).
-#[deprecated(note = "no method returns this type; directory listings use DirEntryPlus")]
+#[deprecated(since = "2.0.0", note = "no method returns this type; directory listings use DirEntryPlus")]
 #[derive(Debug, Clone)]
 pub struct DirEntry {
     /// Server-assigned inode number.
@@ -372,7 +372,7 @@ impl From<WriteStable> for stable_how {
 /// Nothing in this crate accepts it: [`create_file`](crate::Nfs3Client::create_file)
 /// always creates `UNCHECKED`, and an `EXCLUSIVE` create needs a verifier this
 /// enum cannot carry. Build a `createhow3` and call the raw `create` instead.
-#[deprecated(note = "no method accepts this type; pass a createhow3 to the raw create() instead")]
+#[deprecated(since = "2.0.0", note = "no method accepts this type; pass a createhow3 to the raw create() instead")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u32)]

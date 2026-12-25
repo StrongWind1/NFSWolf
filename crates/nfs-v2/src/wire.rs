@@ -719,6 +719,205 @@ impl Pack for ReaddirArgs {
     }
 }
 
+/// Single READDIR entry.
+#[derive(Debug, Clone)]
+pub struct ReaddirEntry {
+    /// Inode number.
+    pub fileid: u32,
+    /// File name.
+    pub name: String,
+    /// Cookie for resuming enumeration after this entry.
+    pub cookie: u32,
+}
+
+impl Unpack for ReaddirEntry {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (fileid, n0) = u32::unpack(input)?;
+        let (name, n1) = onc_xdr::unpack_string(input)?;
+        let (cookie, n2) = u32::unpack(input)?;
+        Ok((Self { fileid, name, cookie }, n0 + n1 + n2))
+    }
+}
+
+// --- STATFS ---
+
+/// Result of STATFS.
+#[derive(Debug, Clone, Copy)]
+pub struct StatFsRes {
+    /// Status code.
+    pub status: Nfs2Stat,
+    /// Optimal transfer size in bytes.
+    pub tsize: u32,
+    /// Block size in bytes.
+    pub bsize: u32,
+    /// Total data blocks in filesystem.
+    pub blocks: u32,
+    /// Free blocks in filesystem.
+    pub bfree: u32,
+    /// Free blocks available to non-superuser.
+    pub bavail: u32,
+}
+
+impl Unpack for StatFsRes {
+    /// RFC 1094  --  statfsres is an XDR union: on error status, only the status
+    /// discriminant is present (no filesystem info follows).
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (status, n0) = Nfs2Stat::unpack(input)?;
+        if status != Nfs2Stat::Ok {
+            return Ok((Self { status, tsize: 0, bsize: 0, blocks: 0, bfree: 0, bavail: 0 }, n0));
+        }
+        let (tsize, n1) = u32::unpack(input)?;
+        let (bsize, n2) = u32::unpack(input)?;
+        let (blocks, n3) = u32::unpack(input)?;
+        let (bfree, n4) = u32::unpack(input)?;
+        let (bavail, n5) = u32::unpack(input)?;
+        Ok((Self { status, tsize, bsize, blocks, bfree, bavail }, n0 + n1 + n2 + n3 + n4 + n5))
+    }
+}
+
+// --- Compound argument and result types (RFC 1094) ---
+//
+// Several NFSv2 procedures take two or three concatenated structures with no
+// enclosing tag, so each combination needs its own type. They live here with
+// the rest of the wire format rather than beside the client that happens to
+// use them.
+
+/// Wire-encodes fhandle followed by sattr (for SETATTR).
+#[derive(Debug)]
+pub struct sattrargs {
+    pub fh: Nfs2FileHandle,
+    pub attrs: Nfs2SetAttr,
+}
+
+impl Pack for sattrargs {
+    fn packed_size(&self) -> usize {
+        self.fh.packed_size() + self.attrs.packed_size()
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        Ok(self.fh.pack(out)? + self.attrs.pack(out)?)
+    }
+}
+
+/// Wire-encodes diropargs followed by sattr (for CREATE/MKDIR).
+#[derive(Debug)]
+pub struct createargs {
+    pub args: DirOpArgs,
+    pub attrs: Nfs2SetAttr,
+}
+
+impl Pack for createargs {
+    fn packed_size(&self) -> usize {
+        self.args.packed_size() + self.attrs.packed_size()
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        Ok(self.args.pack(out)? + self.attrs.pack(out)?)
+    }
+}
+
+/// Wire-encodes two diropargs (for RENAME).
+#[derive(Debug)]
+pub struct renameargs {
+    pub from: DirOpArgs,
+    pub to: DirOpArgs,
+}
+
+impl Pack for renameargs {
+    fn packed_size(&self) -> usize {
+        self.from.packed_size() + self.to.packed_size()
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        Ok(self.from.pack(out)? + self.to.pack(out)?)
+    }
+}
+
+/// Wire-encodes fhandle followed by diropargs (for LINK).
+#[derive(Debug)]
+pub struct linkargs {
+    pub fh: Nfs2FileHandle,
+    pub to: DirOpArgs,
+}
+
+impl Pack for linkargs {
+    fn packed_size(&self) -> usize {
+        self.fh.packed_size() + self.to.packed_size()
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        Ok(self.fh.pack(out)? + self.to.pack(out)?)
+    }
+}
+
+/// Wire-encodes diropargs + target string + sattr (for SYMLINK).
+#[derive(Debug)]
+pub struct symlinkargs {
+    pub from: DirOpArgs,
+    pub target: String,
+    pub attrs: Nfs2SetAttr,
+}
+
+impl Pack for symlinkargs {
+    fn packed_size(&self) -> usize {
+        self.from.packed_size() + onc_xdr::string_packed_size(&self.target) + self.attrs.packed_size()
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        Ok(self.from.pack(out)? + onc_xdr::pack_string(&self.target, out)? + self.attrs.pack(out)?)
+    }
+}
+
+/// READLINK result: status + path string.
+#[derive(Debug)]
+pub struct readlinkres {
+    pub status: Nfs2Stat,
+    pub data: String,
+}
+
+impl Unpack for readlinkres {
+    /// RFC 1094  --  readlinkres is an XDR union: on error status, only the
+    /// status discriminant is present (no path string follows).
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (status, n0) = Nfs2Stat::unpack(input)?;
+        if status != Nfs2Stat::Ok {
+            return Ok((Self { status, data: String::new() }, n0));
+        }
+        let (data, n1) = onc_xdr::unpack_string(input)?;
+        Ok((Self { status, data }, n0 + n1))
+    }
+}
+
+/// READDIR result: status + entry list + eof flag (RFC 1094 sec 2.2.17).
+#[derive(Debug)]
+pub struct readdirres {
+    pub status: Nfs2Stat,
+    pub entries: Vec<ReaddirEntry>,
+    /// Whether the server has returned all remaining entries.
+    pub eof: bool,
+}
+
+impl Unpack for readdirres {
+    /// RFC 1094  --  readdirres is an XDR union: on error status, only the
+    /// status discriminant is present (no entry list or EOF flag follows).
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (status, mut n) = Nfs2Stat::unpack(input)?;
+        if status != Nfs2Stat::Ok {
+            return Ok((Self { status, entries: Vec::new(), eof: true }, n));
+        }
+        let mut entries = Vec::new();
+        loop {
+            let (has_entry, dn) = u32::unpack(input)?;
+            n += dn;
+            if has_entry == 0 {
+                break;
+            }
+            let (entry, en) = ReaddirEntry::unpack(input)?;
+            n += en;
+            entries.push(entry);
+        }
+        // EOF flag (RFC 1094 sec 2.2.17)
+        let (eof, dn) = bool::unpack(input)?;
+        n += dn;
+        Ok((Self { status, entries, eof }, n))
+    }
+}
+
 // --- Tests ---
 
 #[cfg(test)]
@@ -1264,204 +1463,5 @@ mod tests {
         let mut repacked = Vec::new();
         _ = fh.pack(&mut repacked).unwrap();
         assert_eq!(repacked.as_slice(), &golden[..]);
-    }
-}
-
-/// Single READDIR entry.
-#[derive(Debug, Clone)]
-pub struct ReaddirEntry {
-    /// Inode number.
-    pub fileid: u32,
-    /// File name.
-    pub name: String,
-    /// Cookie for resuming enumeration after this entry.
-    pub cookie: u32,
-}
-
-impl Unpack for ReaddirEntry {
-    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
-        let (fileid, n0) = u32::unpack(input)?;
-        let (name, n1) = onc_xdr::unpack_string(input)?;
-        let (cookie, n2) = u32::unpack(input)?;
-        Ok((Self { fileid, name, cookie }, n0 + n1 + n2))
-    }
-}
-
-// --- STATFS ---
-
-/// Result of STATFS.
-#[derive(Debug, Clone, Copy)]
-pub struct StatFsRes {
-    /// Status code.
-    pub status: Nfs2Stat,
-    /// Optimal transfer size in bytes.
-    pub tsize: u32,
-    /// Block size in bytes.
-    pub bsize: u32,
-    /// Total data blocks in filesystem.
-    pub blocks: u32,
-    /// Free blocks in filesystem.
-    pub bfree: u32,
-    /// Free blocks available to non-superuser.
-    pub bavail: u32,
-}
-
-impl Unpack for StatFsRes {
-    /// RFC 1094  --  statfsres is an XDR union: on error status, only the status
-    /// discriminant is present (no filesystem info follows).
-    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
-        let (status, n0) = Nfs2Stat::unpack(input)?;
-        if status != Nfs2Stat::Ok {
-            return Ok((Self { status, tsize: 0, bsize: 0, blocks: 0, bfree: 0, bavail: 0 }, n0));
-        }
-        let (tsize, n1) = u32::unpack(input)?;
-        let (bsize, n2) = u32::unpack(input)?;
-        let (blocks, n3) = u32::unpack(input)?;
-        let (bfree, n4) = u32::unpack(input)?;
-        let (bavail, n5) = u32::unpack(input)?;
-        Ok((Self { status, tsize, bsize, blocks, bfree, bavail }, n0 + n1 + n2 + n3 + n4 + n5))
-    }
-}
-
-// --- Compound argument and result types (RFC 1094) ---
-//
-// Several NFSv2 procedures take two or three concatenated structures with no
-// enclosing tag, so each combination needs its own type. They live here with
-// the rest of the wire format rather than beside the client that happens to
-// use them.
-
-/// Wire-encodes fhandle followed by sattr (for SETATTR).
-#[derive(Debug)]
-pub struct sattrargs {
-    pub fh: Nfs2FileHandle,
-    pub attrs: Nfs2SetAttr,
-}
-
-impl Pack for sattrargs {
-    fn packed_size(&self) -> usize {
-        self.fh.packed_size() + self.attrs.packed_size()
-    }
-    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.fh.pack(out)? + self.attrs.pack(out)?)
-    }
-}
-
-/// Wire-encodes diropargs followed by sattr (for CREATE/MKDIR).
-#[derive(Debug)]
-pub struct createargs {
-    pub args: DirOpArgs,
-    pub attrs: Nfs2SetAttr,
-}
-
-impl Pack for createargs {
-    fn packed_size(&self) -> usize {
-        self.args.packed_size() + self.attrs.packed_size()
-    }
-    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.args.pack(out)? + self.attrs.pack(out)?)
-    }
-}
-
-/// Wire-encodes two diropargs (for RENAME).
-#[derive(Debug)]
-pub struct renameargs {
-    pub from: DirOpArgs,
-    pub to: DirOpArgs,
-}
-
-impl Pack for renameargs {
-    fn packed_size(&self) -> usize {
-        self.from.packed_size() + self.to.packed_size()
-    }
-    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.from.pack(out)? + self.to.pack(out)?)
-    }
-}
-
-/// Wire-encodes fhandle followed by diropargs (for LINK).
-#[derive(Debug)]
-pub struct linkargs {
-    pub fh: Nfs2FileHandle,
-    pub to: DirOpArgs,
-}
-
-impl Pack for linkargs {
-    fn packed_size(&self) -> usize {
-        self.fh.packed_size() + self.to.packed_size()
-    }
-    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.fh.pack(out)? + self.to.pack(out)?)
-    }
-}
-
-/// Wire-encodes diropargs + target string + sattr (for SYMLINK).
-#[derive(Debug)]
-pub struct symlinkargs {
-    pub from: DirOpArgs,
-    pub target: String,
-    pub attrs: Nfs2SetAttr,
-}
-
-impl Pack for symlinkargs {
-    fn packed_size(&self) -> usize {
-        self.from.packed_size() + onc_xdr::string_packed_size(&self.target) + self.attrs.packed_size()
-    }
-    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.from.pack(out)? + onc_xdr::pack_string(&self.target, out)? + self.attrs.pack(out)?)
-    }
-}
-
-/// READLINK result: status + path string.
-#[derive(Debug)]
-pub struct readlinkres {
-    pub status: Nfs2Stat,
-    pub data: String,
-}
-
-impl Unpack for readlinkres {
-    /// RFC 1094  --  readlinkres is an XDR union: on error status, only the
-    /// status discriminant is present (no path string follows).
-    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
-        let (status, n0) = Nfs2Stat::unpack(input)?;
-        if status != Nfs2Stat::Ok {
-            return Ok((Self { status, data: String::new() }, n0));
-        }
-        let (data, n1) = onc_xdr::unpack_string(input)?;
-        Ok((Self { status, data }, n0 + n1))
-    }
-}
-
-/// READDIR result: status + entry list + eof flag (RFC 1094 sec 2.2.17).
-#[derive(Debug)]
-pub struct readdirres {
-    pub status: Nfs2Stat,
-    pub entries: Vec<ReaddirEntry>,
-    /// Whether the server has returned all remaining entries.
-    pub eof: bool,
-}
-
-impl Unpack for readdirres {
-    /// RFC 1094  --  readdirres is an XDR union: on error status, only the
-    /// status discriminant is present (no entry list or EOF flag follows).
-    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
-        let (status, mut n) = Nfs2Stat::unpack(input)?;
-        if status != Nfs2Stat::Ok {
-            return Ok((Self { status, entries: Vec::new(), eof: true }, n));
-        }
-        let mut entries = Vec::new();
-        loop {
-            let (has_entry, dn) = u32::unpack(input)?;
-            n += dn;
-            if has_entry == 0 {
-                break;
-            }
-            let (entry, en) = ReaddirEntry::unpack(input)?;
-            n += en;
-            entries.push(entry);
-        }
-        // EOF flag (RFC 1094 sec 2.2.17)
-        let (eof, dn) = bool::unpack(input)?;
-        n += dn;
-        Ok((Self { status, entries, eof }, n))
     }
 }
