@@ -718,10 +718,14 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
 
         match result {
             Ok(()) => {
-                let Some((_child_fh, child_ino, info)) = self.intern_with_lookup_fallback(parent.0, &parent_fh, &name_str) else {
+                // Answer with the link itself, not what it points to: the
+                // kernel fails SYMLINK with EIO unless the entry it gets back
+                // is a symlink, and a dangling target has nothing to resolve.
+                let Ok((link_fh, info)) = self.block(self.lookup_no_intern(&parent_fh, &name_str, parent.0)) else {
                     reply.error(Errno::EIO);
                     return;
                 };
+                let child_ino = self.intern(link_fh, parent.0);
                 self.record_lookup(child_ino);
                 reply.entry(&ATTR_TTL, &Self::make_attr(child_ino, &info), Generation(0));
             },
