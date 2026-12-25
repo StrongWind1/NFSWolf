@@ -227,7 +227,10 @@ impl ShellOps for V2Ops {
     }
 
     fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
-        std::future::ready(Err(anyhow::anyhow!("MKNOD is not supported in NFSv2")))
+        // NFSv2 has no MKNOD among its procedures (RFC 1094 sec. 2.2). Carry
+        // the errno beneath the message so the FUSE adapter answers ENOTSUP
+        // rather than EIO.
+        std::future::ready(Err(anyhow::Error::new(super::ops::ShellError::NotSupp).context("MKNOD is not supported in NFSv2")))
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
