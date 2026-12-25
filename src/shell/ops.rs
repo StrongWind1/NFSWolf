@@ -512,7 +512,9 @@ where
         }
     }
 
-    anyhow::bail!("{bail_msg}")
+    // Every identity was refused. Keep the message, and carry the errno
+    // beneath it so the FUSE adapter answers EACCES rather than EIO.
+    Err(anyhow::Error::new(ShellError::Acces).context(bail_msg.to_owned()))
 }
 
 // ---------------------------------------------------------------------------
