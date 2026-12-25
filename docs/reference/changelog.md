@@ -19,7 +19,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Fix NFSv4 open-owner and lock-owner seqid handling; the shell re-establishes a session the server refuses with `BAD_SEQID`, `STALE_CLIENTID` or `EXPIRED`
 - Fix NFSv4 whole-file helpers, the SETCLIENTID verifier, and the handles in `readdir_plus`
 - Fix NFSv2 `root()`, oversized RPC reply handling, credential restore on cancelled calls, and hex input parsing
-- Add `Unknown(u32)` to `auth_stat`, `auth_flavor`, `ftype3`, `mountstat3` and `nfs_v3::FileType` so unlisted values decode
+- Breaking (`onc-rpc-client`, `nfs-mount`, `nfs-v3`): add `Unknown(u32)` to `auth_stat`, `auth_flavor`, `ftype3`, `mountstat3` and `nfs_v3::FileType` so unlisted values decode
 - Fix circuit breaker window accounting, stop counting a MOUNT refusal as a transport failure, and decode login records as little-endian
 - Honor `--rpc-port`, `--mount-port`, `--nfs-port` and `--privileged-port` on every portmapper query and pooled NFS connection; `analyze` honors `--nfs-port`, `--rpc-port`, `--skip-rpc`, `--skip-mountd` and `--timeout`; shell and mount version detection honor `--rpc-port`, `--skip-rpc` and `--timeout`
 - Send the `analyze` rquota lookup through `--proxy`

@@ -105,7 +105,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - **The credential ladder searches UIDs and GIDs separately** -- every rung after the operator's own identity claims up to 16 supplementary groups: the file's group, the operator's `--gid`/`--aux-gids`, and the groups seen owning files. A new first rung tries the operator's own UID with those groups. Group access no longer depends on pairing the right UID with the right GID, and it survives `root_squash`, which remaps only uid 0 and gid 0 (`nfsd_setuser()`).
 - **Breaking (`nfs-v4`):** `LockState` has a `seqid` field, and `Nfs4Client::unlock` takes `&mut LockState` and no longer takes the session. `Fattr4Decoded` has `filehandle`, `maxread`, `maxwrite` and `rawdev` fields, `Nfs4FileInfo` has a `rawdev` field, and `AttrRequest::shell_attrs()` asks for `rawdev`.
 - **Breaking (`nfs-v3`):** `WriteAck` has a `verifier` field carrying the WRITE's write verifier. `Nfs3Client::commit_verifier` is documented as what it is: a COMMIT of the whole file.
-- `nfs_v3::FileType` has an `Unknown(u32)` variant.
+- **Breaking (`onc-rpc-client`, `nfs-mount`, `nfs-v3`):** `auth_stat`, `auth_flavor`, `mountstat3`, `ftype3` and `nfs_v3::FileType` have an `Unknown(u32)` variant (see Fixed), so an exhaustive `match` on them needs a new arm and they no longer cast with `as u32`.
 - **F-5.9 is reported at Low**, matching the findings catalog; it was emitted at Info.
 - `onc_rpc_client::RpcClient::reply_verf` keeps an AUTH_NONE reply verifier that has a body (the RFC 9289 STARTTLS token); only an empty AUTH_NONE verifier is `None`.
 - `analyze --json` export entries gain `hosts_known`, false for exports found through the NFSv4 pseudo-FS; older dumps read as true.

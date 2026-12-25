@@ -159,6 +159,10 @@ impl FileHandleAnalyzer {
             let linux_marker = data.first().copied() == Some(0x01) && data.get(1).copied() == Some(0x00);
             if !linux_marker {
                 // Windows handles have non-zero trailing bytes; Linux NFSv2 pads with zeros.
+                // Known limit: a Solaris handle carries its extended fid in these
+                // same bytes, so a signed-looking Solaris handle can be called
+                // Windows here. Left as is until there is a real Solaris handle
+                // to tell the two apart with.
                 let tail_nonzero = data.get(28..32).is_some_and(|s| s != [0u8, 0, 0, 0]);
                 let hmac_nonzero = data.get(22..32).is_some_and(|s| s.iter().any(|&b| b != 0));
                 // With signing disabled the signature bytes are zero, so fall back
