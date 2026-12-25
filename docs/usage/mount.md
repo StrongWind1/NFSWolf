@@ -2,8 +2,8 @@
 
 The `mount` subcommand exposes a remote NFS export as a local FUSE filesystem. Once mounted, the export is accessible through standard Unix tools (`ls`, `cat`, `find`, `grep`, `cp`, `file`, `strings`, etc.) without a kernel NFS client or any NFS-specific tooling. The FUSE layer is generic over NFS version and provides auto-credential escalation, attribute caching, and full SUID/device passthrough for security testing.
 
-!!! note "Requires the `fuse` Cargo feature and libfuse3"
-    The `fuse` feature is enabled by default in native builds. It is not available in the musl-static distribution because libfuse3 cannot be statically linked against musl. Install `libfuse3-dev` (Debian/Ubuntu) or `fuse3-devel` (RHEL/Fedora) before building.
+!!! note "Linux only, nothing to install"
+    `mount` is built into every Linux binary, the static musl one included. It speaks the FUSE protocol to the kernel itself, so there is no libfuse to install. Run as root it needs nothing else; run as any other user it needs the `fusermount3` helper from the `fuse3` package. The macOS and Windows binaries do not have `mount`.
 
 ## Usage
 
@@ -143,8 +143,7 @@ After a SIGKILL or hard crash of the daemon process, the kernel may leave the mo
 
 | Limitation | Details |
 |------------|---------|
-| **Requires libfuse3** | The `fuse` feature links against libfuse3. Install the `-dev` / `-devel` package for your distro. |
-| **Not in musl-static builds** | The cross-compiled static binary (`dist/`) drops the `fuse` feature because libfuse3 cannot be statically linked. Use a native build instead. |
+| **Linux only** | `mount` is compiled for Linux. The macOS and Windows binaries have every other subcommand. |
 | **Non-root mounts are private** | A mount made by a non-root user goes through the setuid `fusermount3` helper (package `fuse3`), is usable only by that user (not even root can read it) and is `nosuid,nodev`. See [Running as a non-root user](#running-as-a-non-root-user). |
 | **Attribute cache TTL** | Attributes are cached for 1 second. Rapidly changing files on the server may show stale metadata briefly. |
 | **Read-only by default** | Write operations require `--allow-write`. Without it, all mutating FUSE operations return `EACCES`. |

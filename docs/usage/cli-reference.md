@@ -141,14 +141,14 @@ nfswolf shell [OPTIONS] <TARGET>
 | `-c`, `--command` | `CMD` | -- | Run a single shell command then exit (non-interactive / scripting mode) |
 | `--nfs-version` | `2\|3\|4` | auto | NFS protocol version. Auto-detected (v3 -> v2 -> v4) when omitted. |
 | `--short-token` | `HEX` | -- | AUTH_SHORT session token (hex). Replays a server-issued opaque token as the RPC credential instead of AUTH_SYS. |
-| `--auth-dh-netname` | `NAME` | -- | AUTH_DH network name (e.g. `unix.0@domain`). Enables AUTH_DH authentication using 192-bit DH + 56-bit DES (RFC 1057 S9.3). Requires `--auth-dh-pubkey`, and a build with the `auth-dh` feature (without it the flag is accepted but the shell exits with an error). |
+| `--auth-dh-netname` | `NAME` | -- | AUTH_DH network name (e.g. `unix.0@domain`). Enables AUTH_DH authentication using 192-bit DH + 56-bit DES (RFC 1057 S9.3). Requires `--auth-dh-pubkey`. |
 | `--auth-dh-pubkey` | `HEX` | -- | Server's DH public key (48 hex chars = 192 bits). Obtain from the NIS `publickey.byname` map. |
 
 ---
 
 ## nfswolf mount
 
-FUSE-mount an NFS export with transparent UID spoofing. Requires the `fuse` Cargo feature (enabled by default; omitted in the musl-static build). Auto-detects NFS version when `--nfs-version` is omitted.
+FUSE-mount an NFS export with transparent UID spoofing. Built into every Linux binary, the static one included; the macOS and Windows binaries do not have it. Auto-detects NFS version when `--nfs-version` is omitted.
 
 ```
 nfswolf mount [OPTIONS] <TARGET> <MOUNTPOINT>

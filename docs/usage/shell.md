@@ -44,7 +44,7 @@ Target formats (same across every subcommand):
 | Flag | Description |
 |------|-------------|
 | `--short-token HEX` | AUTH_SHORT session token (replays server-issued opaque credential instead of AUTH_SYS) |
-| `--auth-dh-netname NAME` | AUTH_DH network name (e.g. `unix.0@domain`); requires `--auth-dh-pubkey` and a build with the `auth-dh` feature; Solaris/Illumos only |
+| `--auth-dh-netname NAME` | AUTH_DH network name (e.g. `unix.0@domain`); requires `--auth-dh-pubkey`; Solaris/Illumos only |
 | `--auth-dh-pubkey HEX` | Server's DH public key (48 hex chars = 192 bits) |
 
 ### Global options (apply to all subcommands)

@@ -72,7 +72,7 @@ nfswolf shell 10.0.0.1:/srv --short-token 0a1b2c3d4e5f
 
 #### `--auth-dh-netname <NAME>` and `--auth-dh-pubkey <HEX>` { #auth-dh }
 
-`shell` only. Enable AUTH_DH (Diffie-Hellman) authentication using 192-bit DH + 56-bit DES (RFC 1057 S9.3). Only useful against Solaris/Illumos servers that still support AUTH_DH. Requires the `auth-dh` Cargo feature. Both flags must be provided together.
+`shell` only. Enable AUTH_DH (Diffie-Hellman) authentication using 192-bit DH + 56-bit DES (RFC 1057 S9.3). Only useful against Solaris/Illumos servers that still support AUTH_DH. Both flags must be provided together.
 
 ```bash
 # AUTH_DH session against a Solaris server

@@ -57,7 +57,8 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Decode `rawdev` over NFSv4, so device nodes keep their major and minor numbers; answer ENOTSUP, not EIO, for `mknod` on an NFSv2 mount
 - Let non-root users `mount`: owner-only and `nosuid,nodev` through `fusermount3`; a root mount stays open to every local user with suid/dev passthrough
 - Drop `default_permissions` and owner-bit elevation from the FUSE mount: every request reaches the credential ladder, and `ls -l` shows the server's modes
-- Build the `fuse` feature on `fuser` 0.23; pin the build toolchain to Rust 1.101.0 (MSRV stays 1.100)
+- Build `mount` on `fuser` 0.23; pin the build toolchain to Rust 1.101.0 (MSRV stays 1.100)
+- Drop the `fuse` and `auth-dh` Cargo features from the binary: every build is the whole tool, the static musl binaries now include `mount` and AUTH_DH, and `mount` is compiled for Linux only
 - Keep `/ [escaped]` out of shell paths, skip symlinks in `world-writable`, and say that `root` is NFSv2-only on v3/v4 sessions
 - Honor stealth delays before UMNT and between version probes in `scan`, unmount the MOUNT v1 entry the escape handle probe leaves, and retry the NFSv4 pseudo-root with AUTH_NONE when AUTH_SYS cannot list it
 - Wrap NFSv4 seqids to 1, not 0; count space attributes in `Fattr4Decoded::is_empty`; cap `onc_xdr::vec_with_capacity` at 1 MiB of memory
@@ -67,7 +68,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Breaking (`onc-rpc-client`, `auth-dh`): the DES helpers take the key, block and IV by value
 - Accept `analyze --json -` for stdout
 - Document `# Errors` and `# Panics` on the library crates' public API, and enforce `doc_markdown`, `missing_errors_doc` and `missing_panics_doc`
-- Compile FUSE-only and AUTH_DH-only items out with `#[cfg(feature = ...)]`, and fix the code behind nine kinds of lint expectation instead of suppressing them
+- Compile items only `mount` uses out where `mount` is not built, and fix the code behind nine kinds of lint expectation instead of suppressing them
 - Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread`, `maxwrite` and `rawdev`, `Nfs4FileInfo` gains `rawdev`
 - Breaking (`nfs-v3`): `WriteAck` gains `verifier`
 - Add `#[xdr(other)]` open enums, `AsyncWrite::async_flush`, `Nfs4Client::transfer_limits`, capped NFSv3 listing and read helpers, and `TooLarge` errors in `nfs-v2` and `nfs-v4`

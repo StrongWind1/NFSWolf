@@ -101,15 +101,15 @@ git clone https://github.com/StrongWind1/NFSWolf && cd NFSWolf && make release
 
 Download from the [Releases page](https://github.com/StrongWind1/NFSWolf/releases). Each release ships with a `SHA256SUMS` checksum file, a `SHA256SUMS.sig` cosign signature, and per-artifact SLSA build-provenance attestations.
 
-**Pick your artifact carefully** -- the `mount` subcommand is NOT in the musl static build:
+**Every Linux artifact is the whole tool**, `mount` included; the two builds per architecture differ only in how they are linked:
 
 | File | Link | FUSE / `nfswolf mount` | When to use it |
 | --- | --- | :---: | --- |
-| `nfswolf-linux-x86_64` | musl, static | **no** | Zero-dependency binary, runs on any Linux kernel (Alpine, distroless, CI runners) |
-| `nfswolf-linux-x86_64-full` | glibc, dynamic | **yes** | `nfswolf mount` (FUSE). Requires libfuse3 on the host |
-| `nfswolf-linux-arm64`, `-arm64-full` | same split on ARM64 | same split | Same trade-off on ARM64 |
-| `nfswolf-macos-universal`, `-arm64`, `-x86_64` | macOS | **no** | Built without FUSE; for `mount`, install [macFUSE](https://osxfuse.github.io/) and build from source |
-| `nfswolf-windows-x86_64-msvc.exe`, `-gnu.exe`, `-arm64-msvc.exe` | Windows | **no** | FUSE is Linux / macOS only |
+| `nfswolf-linux-x86_64` | musl, static | **yes** | Zero-dependency binary, runs on any Linux kernel (Alpine, distroless, CI runners) |
+| `nfswolf-linux-x86_64-full` | glibc, dynamic | **yes** | The same tool linked against glibc |
+| `nfswolf-linux-arm64`, `-arm64-full` | same split on ARM64 | **yes** | The same two builds on ARM64 |
+| `nfswolf-macos-universal`, `-arm64`, `-x86_64` | macOS | **no** | `mount` is Linux only |
+| `nfswolf-windows-x86_64-msvc.exe`, `-gnu.exe`, `-arm64-msvc.exe` | Windows | **no** | `mount` is Linux only |
 
 ```sh
 # Integrity:
@@ -133,13 +133,13 @@ cosign verify-blob \
 - **Interactive shell** -- 46 commands (plus 12 aliases) across NFSv2, NFSv3, and NFSv4 with tab completion, recursive `get -r`/`put -r` with SHA-256 verification, `--handle` for MOUNT bypass, `-c` for scripting, `suid-scan`, `secrets-scan`, `last`/`lastb`/`lastlog` for login history, and auto-version detection.
 - **FUSE mount** -- mount any NFS export locally with spoofed credentials, per-inode credential escalation, and symlink rewriting on escaped roots. NFSv2, v3, and v4.
 - **Brute-forces handles** -- inode/generation cross-product sweep with STALE/BADHANDLE oracle discrimination and `--mask` nibble-mask mode for OS-agnostic file handle brute force.
-- **Pure-Rust protocol stack** -- no `libnfs`. The static musl binary has no C dependencies and runs on any Linux, but leaves out `mount`; the default build links libfuse3 for `nfswolf mount`. Also builds for macOS and Windows.
+- **Pure-Rust protocol stack** -- no `libnfs`. Every binary is the whole tool, with no Cargo features to choose. The static musl binary has no C dependencies and runs on any Linux, `mount` included: FUSE is spoken straight to the kernel, with no libfuse. Also builds for macOS and Windows.
 
 <details>
 <summary><strong>Protocol and engine details</strong></summary>
 
 - **Protocols**: NFSv2 (RFC 1094), NFSv3 (RFC 1813), NFSv4.0 (RFC 7530) over TCP. MOUNT v1/v3, portmapper v2, rpcbind v3/v4. NFS_ACL (program 100227) for POSIX ACL enumeration, RQUOTA (program 100011) for UID existence oracle. UDP for portmapper probes.
-- **Auth**: AUTH_SYS with per-call stamp rotation, AUTH_DH cryptographic sessions (RFC 2695, optional `auth-dh` feature), AUTH_SHORT credential replay from server verifiers.
+- **Auth**: AUTH_SYS with per-call stamp rotation, AUTH_DH cryptographic sessions (RFC 2695), AUTH_SHORT credential replay from server verifiers.
 - **RPC engine**: connection-pooled per (host, export, uid, gid) with LIFO reuse, circuit breaker (sliding window, exponential cooldown -- only transient errors trip it, never permission denials), per-call timeouts, stealth delay + jitter pacing.
 - **Handle oracle**: STALE = right format, wrong inode/generation (the handle space is warm). BADHANDLE = wrong format entirely (cold). This distinction guides brute-force strategy.
 - **Network**: SOCKS5 proxy for all TCP, privileged source port binding (`--privileged-port`), IPv6.
@@ -240,9 +240,9 @@ nfswolf analyze 192.168.1.10 --delay 200 --jitter 50 --proxy 127.0.0.1:1080
 | Platform | Scan / Analyze / Escape / Shell | `mount` (FUSE) |
 | --- | :---: | :---: |
 | Linux x86_64 (glibc) | yes | yes |
-| Linux x86_64 (musl static) | yes | no |
+| Linux x86_64 (musl static) | yes | yes |
 | Linux arm64 | yes | yes |
-| macOS (Apple Silicon & Intel) | yes | macFUSE req. |
+| macOS (Apple Silicon & Intel) | yes | no |
 | Windows x86_64 / arm64 | yes | no |
 
 <details>

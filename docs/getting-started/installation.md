@@ -1,6 +1,6 @@
 # Installation
 
-NFSWolf is distributed as a single binary. The static musl build has no runtime dependencies; the `-full` builds need libfuse3 for `nfswolf mount`. Pick whichever installation method fits your workflow.
+NFSWolf is distributed as a single binary. Every Linux build contains the whole tool, `nfswolf mount` included; the static musl build has no runtime dependencies. Pick whichever installation method fits your workflow.
 
 !!! warning "Authorization required"
     NFSWolf is a security research tool. Only use it against systems you own or have explicit written authorization to test. Unauthorized access to computer systems is illegal in most jurisdictions.
@@ -50,19 +50,19 @@ NFSWolf is distributed as a single binary. The static musl build has no runtime 
 
     | Artifact | Platform | Notes |
     |----------|----------|-------|
-    | `nfswolf-linux-x86_64` | Linux x86_64 (musl) | Static binary, no dependencies, no FUSE |
-    | `nfswolf-linux-x86_64-full` | Linux x86_64 (glibc) | Dynamic, includes FUSE mount support |
-    | `nfswolf-linux-arm64` | Linux ARM64 (musl) | Static binary, no dependencies, no FUSE |
-    | `nfswolf-linux-arm64-full` | Linux ARM64 (glibc) | Dynamic, includes FUSE mount support |
-    | `nfswolf-macos-arm64` | macOS Apple Silicon | No FUSE |
-    | `nfswolf-macos-x86_64` | macOS Intel | No FUSE |
-    | `nfswolf-macos-universal` | macOS Universal | Fat binary (arm64 + x86_64), no FUSE |
-    | `nfswolf-windows-x86_64-msvc.exe` | Windows x86_64 (MSVC) | No FUSE |
-    | `nfswolf-windows-x86_64-gnu.exe` | Windows x86_64 (MinGW) | No FUSE |
-    | `nfswolf-windows-arm64-msvc.exe` | Windows ARM64 (MSVC) | No FUSE |
+    | `nfswolf-linux-x86_64` | Linux x86_64 (musl) | Static binary, no dependencies |
+    | `nfswolf-linux-x86_64-full` | Linux x86_64 (glibc) | Dynamic (glibc), the same tool |
+    | `nfswolf-linux-arm64` | Linux ARM64 (musl) | Static binary, no dependencies |
+    | `nfswolf-linux-arm64-full` | Linux ARM64 (glibc) | Dynamic (glibc), the same tool |
+    | `nfswolf-macos-arm64` | macOS Apple Silicon | No `mount` (Linux only) |
+    | `nfswolf-macos-x86_64` | macOS Intel | No `mount` (Linux only) |
+    | `nfswolf-macos-universal` | macOS Universal | Fat binary (arm64 + x86_64), no `mount` |
+    | `nfswolf-windows-x86_64-msvc.exe` | Windows x86_64 (MSVC) | No `mount` (Linux only) |
+    | `nfswolf-windows-x86_64-gnu.exe` | Windows x86_64 (MinGW) | No `mount` (Linux only) |
+    | `nfswolf-windows-arm64-msvc.exe` | Windows ARM64 (MSVC) | No `mount` (Linux only) |
 
     !!! note "Static vs full builds"
-        The musl builds are fully static and run on any Linux distribution without dependencies. The `-full` builds link against glibc and libfuse3, enabling the `nfswolf mount` subcommand. If you do not need FUSE mounting, use the static build.
+        The musl builds are fully static and run on any Linux distribution without dependencies. The `-full` builds are the same tool linked against glibc. Both include `nfswolf mount`; when in doubt, use the static build.
 
 === "Build from source"
 
@@ -97,49 +97,18 @@ NFSWolf is distributed as a single binary. The static musl build has no runtime 
 | `cargo install` | Rust 1.100+ (install via [rustup](https://rustup.rs/)) |
 | Build from source | Rust 1.100+, `git`, `make` |
 
-### Optional dependencies
+### Runtime requirements for `mount`
 
-**libfuse3-dev** -- Required only for the `nfswolf mount` subcommand, which FUSE-mounts an NFS export as a local directory. Install it before building if you want mount support:
+`nfswolf mount` speaks the FUSE protocol to the kernel itself. There is no libfuse to install, at build time or at run time, and the static binary mounts like any other.
 
-```bash
-# Debian / Ubuntu
-sudo apt install libfuse3-dev pkg-config
+- **As root:** nothing beyond a kernel with FUSE, which every mainstream distribution has.
+- **As any other user:** the `fusermount3` helper, from the `fuse3` package (`apt install fuse3`, `dnf install fuse3`, `pacman -S fuse3`).
 
-# Fedora / RHEL
-sudo dnf install fuse3-devel pkg-config
-
-# Arch
-sudo pacman -S fuse3 pkgconf
-```
-
-The static musl builds intentionally omit FUSE because libfuse3 cannot be statically linked. If you need both static linking and FUSE, use the glibc `-full` build.
+`mount` is built for Linux only; the macOS and Windows binaries have every other subcommand.
 
 ## Cargo features
 
-NFSWolf has two Cargo features:
-
-| Feature | Default | Description |
-|---------|---------|-------------|
-| `fuse` | On | Enables the `nfswolf mount` subcommand (requires libfuse3 at build time) |
-| `auth-dh` | Off | Enables AUTH_DH cryptographic sessions ([RFC 2695](../reference/rfcs.md)) for testing Diffie-Hellman authentication |
-
-To build without FUSE (for static musl builds or systems without libfuse3):
-
-```bash
-cargo build --release --no-default-features
-```
-
-To build with AUTH_DH support:
-
-```bash
-cargo build --release --features auth-dh
-```
-
-To build with everything:
-
-```bash
-cargo build --release --all-features
-```
+The `nfswolf` binary has none: `cargo install nfswolf` and `cargo build --release` build the whole tool, AUTH_DH sessions ([RFC 2695](../reference/rfcs.md)) included. One library crate, `onc-rpc-client`, keeps an opt-in `auth-dh` feature for its own users.
 
 ## Verify the installation
 
@@ -198,7 +167,6 @@ nfswolf --help
       -q, --quiet                 Suppress status lines; only emit findings and errors
       -h, --help                  Print help
       -V, --version               Print version
-
 
     Commands:
       Recon:

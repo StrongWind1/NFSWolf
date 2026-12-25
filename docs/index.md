@@ -41,7 +41,7 @@ nfswolf escape 10.0.0.1:/export
 
 ## Key features
 
-- **Pure Rust protocol stack, no libnfs** — the static musl build has no C dependencies and runs on any Linux, but leaves out `mount`; the default build's `fuse` feature links libfuse3 for `nfswolf mount`
+- **Pure Rust protocol stack, no libnfs** — every build is the whole tool, and the static musl build has no C dependencies and runs on any Linux, `mount` included: FUSE is spoken straight to the kernel, with no libfuse
 - **Own protocol stack** — NFSv2, NFSv3, NFSv4, MOUNT v1/v3, portmapper, rpcbind, NFS_ACL, RQUOTA all implemented in-tree. An NFS export is a directory the server shares over the network; NFSWolf targets these exports.
 - **No mount required** — operates entirely in userspace via raw RPC, no kernel NFS client needed
 - **62 documented security findings** — each traced to an RFC (protocol specification) section, with severity, detection method, and exploitation steps; `analyze` detects 43 of them, and the rest are out-of-scope DoS findings or manual tests
