@@ -266,7 +266,7 @@ impl<O: ShellOps> NfsFuse<O> {
             nlink: a.nlink,
             uid: a.uid,
             gid: a.gid,
-            rdev: a.rdev.0,
+            rdev: encode_dev(a.rdev.0, a.rdev.1),
             blksize: 4096,
             flags: 0,
         }
@@ -651,9 +651,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
             },
         };
 
-        // FUSE delivers `rdev` in the kernel's new_encode_dev packing.
-        let major = (rdev >> 8) & 0xfff;
-        let minor = (rdev & 0xff) | ((rdev >> 12) & 0x000f_ff00);
+        let (major, minor) = decode_dev(rdev);
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
             let parent_fh = parent_fh.clone();
@@ -1035,6 +1033,18 @@ const fn to_fuse_type(ft: ShellFileType) -> FuseFileType {
     }
 }
 
+/// Pack a device number the way FUSE carries it in `rdev`: the kernel's
+/// `new_encode_dev()` (`include/linux/kdev_t.h`), 12 bits of major and 20 of
+/// minor.
+const fn encode_dev(major: u32, minor: u32) -> u32 {
+    (minor & 0xff) | ((major & 0xfff) << 8) | ((minor & 0x000f_ff00) << 12)
+}
+
+/// Split a FUSE `rdev` into `(major, minor)`: the kernel's `new_decode_dev()`.
+const fn decode_dev(rdev: u32) -> (u32, u32) {
+    ((rdev >> 8) & 0xfff, (rdev & 0xff) | ((rdev >> 12) & 0x000f_ff00))
+}
+
 /// The permission bits of a fuser `Mode` as the `u32` that `ShellOps` takes.
 /// A `Mode` never carries file-type bits.
 fn mode_bits(mode: Mode) -> u32 {
@@ -1086,5 +1096,26 @@ fn reply_result(result: &anyhow::Result<()>, reply: ReplyEmpty) {
     match result {
         Ok(()) => reply.ok(),
         Err(e) => reply.error(errno_from(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_dev, encode_dev};
+
+    #[test]
+    fn device_numbers_use_the_kernel_packing() {
+        // new_encode_dev(): /dev/null is 1:3, /dev/sda is 8:0.
+        assert_eq!(encode_dev(1, 3), 0x0103);
+        assert_eq!(encode_dev(8, 0), 0x0800);
+        // A minor above 255 keeps its high bits above the major.
+        assert_eq!(encode_dev(259, 0x1_2345), 0x1230_0345 | (259 << 8));
+    }
+
+    #[test]
+    fn device_numbers_round_trip() {
+        for (major, minor) in [(0, 0), (1, 3), (8, 16), (259, 0x1_2345), (0xfff, 0x000f_ffff)] {
+            assert_eq!(decode_dev(encode_dev(major, minor)), (major, minor));
+        }
     }
 }
