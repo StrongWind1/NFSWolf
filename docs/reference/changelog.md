@@ -50,6 +50,8 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Let `get` stream files over 256 MiB; stop only 256 MiB past the size GETATTR reported
 - Read `scan -f FILE` whatever the file is called
 - Keep reading in FUSE until the requested size or EOF; create FIFOs and sockets as themselves in FUSE `mknod`
+- Keep writing in FUSE until the kernel's whole buffer is on the server, instead of answering with a short server count
+- Build the `fuse` feature on `fuser` 0.23; pin the build toolchain to Rust 1.101.0 (MSRV stays 1.100)
 - Keep `/ [escaped]` out of shell paths, skip symlinks in `world-writable`, and say that `root` is NFSv2-only on v3/v4 sessions
 - Honor stealth delays before UMNT and between version probes in `scan`, unmount the MOUNT v1 entry the escape handle probe leaves, and retry the NFSv4 pseudo-root with AUTH_NONE when AUTH_SYS cannot list it
 - Wrap NFSv4 seqids to 1, not 0; count space attributes in `Fattr4Decoded::is_empty`; cap `onc_xdr::vec_with_capacity` at 1 MiB of memory

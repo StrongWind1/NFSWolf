@@ -62,6 +62,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - **`get` aborted on files over 256 MiB** -- the in-memory read cap applied to streamed downloads; a download now stops only once it runs 256 MiB past the size GETATTR reported.
 - **`scan -f FILE` resolved some file names as hostnames** -- a path containing `/` and not ending in `.txt` went to DNS; `-f` now always reads the file.
 - **FUSE reads handed a short server reply to the kernel**, which takes it as end of file; reads now continue to the requested size or the server's EOF flag.
+- **FUSE writes answered the kernel with the server's count**, which is short whenever the server accepts fewer bytes than it was sent -- always over NFSv2 for a write above 8 KiB. A write now continues until the kernel's whole buffer is on the server; with `fuser` 0.23 the kernel fails an `O_DIRECT` write that is answered short with EIO.
 - **FUSE `mknod` created a character device 0:0 for a FIFO or socket**, and matched sockets on the wrong mode bits; both are now created as themselves over NFSv3 and NFSv4.
 - **`escape-root` set the shell's path to `/ [escaped]`**, which then prefixed every path `find`, `grep` and the scans printed; the marker is now in the prompt only.
 - **`world-writable` listed every symlink** (Linux reports symlinks as 0777), and **`root` on NFSv3/NFSv4** said the server returned no handle without sending anything.
@@ -88,7 +89,8 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 
 ### Changed
 
-- Minimum supported Rust version raised from 1.95 to 1.100, the release the build toolchain now pins.
+- Minimum supported Rust version raised from 1.95 to 1.100. The build toolchain pins 1.101.0.
+- The `fuse` feature builds on `fuser` 0.23 (was 0.19), which has no libfuse backend left and negotiates `FUSE_ASYNC_DIO` by default.
 - **`analyze` is read-only by default** -- the squash probes, which create and remove a test file as uid 99999 and uid 0 and are the only checks for F-1.2, F-4.1 and F-7.5, run only with `--allow-write`. Without it the report states that those three were not tested.
 - **The credential ladder searches UIDs and GIDs separately** -- every rung after the operator's own identity claims up to 16 supplementary groups: the file's group, the operator's `--gid`/`--aux-gids`, and the groups seen owning files. A new first rung tries the operator's own UID with those groups. Group access no longer depends on pairing the right UID with the right GID, and it survives `root_squash`, which remaps only uid 0 and gid 0 (`nfsd_setuser()`).
 - **Breaking (`nfs-v4`):** `LockState` has a `seqid` field, and `Nfs4Client::unlock` takes `&mut LockState` and no longer takes the session. `Fattr4Decoded` has `filehandle`, `maxread` and `maxwrite` fields.
@@ -108,7 +110,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 
 ### Deprecated
 
-- `Nfs4Session::next_seqid` (advances unconditionally), `nfs_v3::CreateMode` and `nfs_v3::DirEntry` (no method accepts or returns them).
+- `Nfs4Session::next_seqid` (advances unconditionally), `nfs_v3::CreateMode` and `nfs_v3::DirEntry` (no method accepts or returns them), each marked `since = "2.0.0"`.
 
 ### Removed
 
