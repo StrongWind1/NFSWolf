@@ -30,8 +30,8 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fuser::{
-    AccessFlags, BsdFileFlags, Errno, FileAttr, FileHandle as FuseFileHandle, FileType as FuseFileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyStatfs, ReplyWrite, Request,
-    TimeOrNow, WriteFlags,
+    AccessFlags, Errno, FileAttr, FileHandle as FuseFileHandle, FileType as FuseFileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, Mode, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyStatfs, ReplyWrite, Request,
+    SecurityContext, SetAttr, TimeOrNow, WriteFlags,
 };
 
 use crate::engine::credential::{Identity, identity_ladder};
@@ -555,29 +555,12 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// SETATTR -- chmod / chown / utime / truncate.
-    fn setattr(
-        &self,
-        _req: &Request,
-        ino: INodeNo,
-        mode: Option<u32>,
-        uid: Option<u32>,
-        gid: Option<u32>,
-        size: Option<u64>,
-        atime: Option<TimeOrNow>,
-        mtime: Option<TimeOrNow>,
-        _ctime: Option<SystemTime>,
-        _fh: Option<FuseFileHandle>,
-        _crtime: Option<SystemTime>,
-        _chgtime: Option<SystemTime>,
-        _bkuptime: Option<SystemTime>,
-        _flags: Option<BsdFileFlags>,
-        _kill_suid_gid: bool,
-        reply: ReplyAttr,
-    ) {
+    fn setattr(&self, _req: &Request, ino: INodeNo, changes: SetAttr, _fh: Option<FuseFileHandle>, _kill_suid_gid: bool, reply: ReplyAttr) {
         require_write!(self, reply);
         let fh = get_fh!(self, ino.0, reply);
 
-        let sa = ShellSetAttr { mode, uid, gid, size, atime: time_or_now_to_spec(atime), mtime: time_or_now_to_spec(mtime) };
+        // ctime and the macOS-only fields have no NFS SETATTR counterpart.
+        let sa = ShellSetAttr { mode: changes.mode.map(mode_bits), uid: changes.uid, gid: changes.gid, size: changes.size, atime: time_or_now_to_spec(changes.atime), mtime: time_or_now_to_spec(changes.mtime) };
 
         let result = self.block(self.try_with_ladder(ino.0, |ops: O| {
             let fh = fh.clone();
@@ -640,22 +623,21 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// MKNOD -- create a special file (FIFO, socket, char/block device).
-    fn mknod(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, rdev: u32, _owner: Owner, reply: ReplyEntry) {
+    fn mknod(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, kind: FuseFileType, mode: Mode, _umask: Mode, rdev: u32, _owner: Owner, _security_contexts: &[SecurityContext<'_>], reply: ReplyEntry) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
-        let kind = mode & 0o170_000;
-        let perms = mode & 0o7777;
+        let perms = mode_bits(mode);
         let name_str = name.to_string_lossy().into_owned();
 
-        // Validate the file-type bits up front (S_IFCHR, S_IFBLK, S_IFIFO,
-        // S_IFSOCK). Regular files arrive through `create`, not here.
+        // Only the special file types are made here. Regular files arrive
+        // through `create`, not here.
         let dev_type = match kind {
-            0o020_000 => crate::shell::ops::ShellDeviceType::Char,
-            0o060_000 => crate::shell::ops::ShellDeviceType::Block,
-            0o010_000 => crate::shell::ops::ShellDeviceType::Fifo,
-            0o140_000 => crate::shell::ops::ShellDeviceType::Socket,
-            _ => {
+            FuseFileType::CharDevice => crate::shell::ops::ShellDeviceType::Char,
+            FuseFileType::BlockDevice => crate::shell::ops::ShellDeviceType::Block,
+            FuseFileType::NamedPipe => crate::shell::ops::ShellDeviceType::Fifo,
+            FuseFileType::Socket => crate::shell::ops::ShellDeviceType::Socket,
+            FuseFileType::Directory | FuseFileType::RegularFile | FuseFileType::Symlink => {
                 reply.error(Errno::ENOTSUP);
                 return;
             },
@@ -685,12 +667,12 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// MKDIR -- create a subdirectory.
-    fn mkdir(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, _owner: Owner, reply: ReplyEntry) {
+    fn mkdir(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: Mode, _umask: Mode, _owner: Owner, _security_contexts: &[SecurityContext<'_>], reply: ReplyEntry) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
         let name_str = name.to_string_lossy().into_owned();
-        let perms = mode & 0o7777;
+        let perms = mode_bits(mode);
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
             let parent_fh = parent_fh.clone();
@@ -712,7 +694,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// SYMLINK -- create a symbolic link.
-    fn symlink(&self, _req: &Request, parent: INodeNo, link_name: &std::ffi::OsStr, target: &Path, _owner: Owner, reply: ReplyEntry) {
+    fn symlink(&self, _req: &Request, parent: INodeNo, link_name: &std::ffi::OsStr, target: &Path, _owner: Owner, _security_contexts: &[SecurityContext<'_>], reply: ReplyEntry) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
@@ -740,12 +722,12 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     }
 
     /// CREATE -- atomic create-and-open of a regular file.
-    fn create(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: u32, _umask: u32, _flags: i32, _kill_suid_gid: bool, _owner: Owner, reply: ReplyCreate) {
+    fn create(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, mode: Mode, _umask: Mode, _flags: OpenFlags, _kill_suid_gid: bool, _owner: Owner, _security_contexts: &[SecurityContext<'_>], reply: ReplyCreate) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
         let name_str = name.to_string_lossy().into_owned();
-        let perms = mode & 0o7777;
+        let perms = mode_bits(mode);
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
             let parent_fh = parent_fh.clone();
@@ -1021,6 +1003,12 @@ const fn to_fuse_type(ft: ShellFileType) -> FuseFileType {
         ShellFileType::Socket => FuseFileType::Socket,
         _ => FuseFileType::RegularFile,
     }
+}
+
+/// The permission bits of a fuser `Mode` as the `u32` that `ShellOps` takes.
+/// A `Mode` never carries file-type bits.
+fn mode_bits(mode: Mode) -> u32 {
+    u32::from(mode.bits())
 }
 
 /// Build a `SystemTime` from NFS time fields (seconds + nanoseconds since epoch).

@@ -83,7 +83,7 @@ clap_complete = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dashmap = "6"
-fuser = { version = "0.19", optional = true }
+fuser = { version = "0.23", optional = true }
 rustyline = "19"
 indicatif = "0.18"
 colored = "3"

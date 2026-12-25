@@ -27,10 +27,14 @@ highlight = "all"
 
 # Transitive duplicates we cannot resolve -- different direct deps pin
 # incompatible major versions of the same crate.
-#   hashbrown: dashmap 6.x -> 0.14, indexmap 2.x (via fuser) -> 0.17
+#   nix:          rustyline 19 -> 0.31, fuser 0.23 -> 0.32
+#   windows-sys:  mio, socket2, rustyline, colored and others -> 0.61,
+#                 tokio 1.55 -> 0.101 (windows-link follows it)
 skip = [
-  { crate = "hashbrown@0.14", reason = "dashmap 6.x has not upgraded to hashbrown 0.17" },
   { crate = "syn@2", reason = "proc-macro crates have not all upgraded to syn 3" },
+  { crate = "nix@0.31", reason = "rustyline 19 has not upgraded to nix 0.32, which fuser 0.23 requires" },
+  { crate = "windows-sys@0.61", reason = "mio, socket2 and rustyline have not upgraded to windows-sys 0.101, which tokio 1.55 requires" },
+  { crate = "windows-link@0.2", reason = "windows-sys 0.61 and parking_lot_core have not upgraded to windows-link 0.101, which tokio 1.55 requires" },
 ]
 
 [[bans.deny]]
