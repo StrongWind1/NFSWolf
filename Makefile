@@ -347,14 +347,14 @@ hooks:
 # Remove everything a build, docs build or lint run creates in the repo:
 # Rust output, the built docs site (site/), the MkDocs privacy plugin's
 # downloaded fonts and emoji (.cache/), Python bytecode and lint caches, the
-# uv environment (.venv/) and the npm checkers (node_modules/). The next docs
-# build re-downloads .cache/ and the next `uv run` / `npm ci` re-creates the
-# environments.
+# uv environment (.venv/) and the npm checkers (node_modules/ here and under
+# .github/hygiene/). The next docs build re-downloads .cache/ and the next
+# `uv run` / `npm ci` re-creates the environments.
 clean:
 	$(CARGO) clean
 	rm -rf $(DIST)
 	rm -f *.rlib
-	rm -rf site .cache .ruff_cache .venv node_modules
+	rm -rf site .cache .ruff_cache .venv node_modules .github/hygiene/node_modules
 	find . -type d -name '__pycache__' -exec rm -rf {} +
 	find . -type f -name '*.py[co]' -exec rm -f {} +
 	# Note: ~/.cargo/advisory-db lives outside the repo and is preserved so
