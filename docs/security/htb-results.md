@@ -4,6 +4,8 @@ Three NFS protocol weaknesses — [export escape](access-control/index.md) (F-2.
 
 The boxes below are HackTheBox machines designed as multi-step penetration testing challenges. Each has an intended path that chains together binary exploitation, web application vulnerabilities, or credential cracking before reaching a user shell. nfswolf bypasses those chains entirely when the NFS export is writable, and extracts every credential the intended path discovers when it is not.
 
+Twelve machines were tested. Eight had NFS externally accessible; four exposed NFS only on internal networks after initial compromise and are listed at the end.
+
 ---
 
 ## Writable exports: escape → shell
@@ -22,9 +24,10 @@ ssh -i key frank@<target>
 
 | Result | |
 |--------|-|
-| Export escape | XFS inode 64 — 5 OS-ESCAPE handles |
+| Export escape | XFS inode 64 — `/opt` and `/var/nfsshare` both escaped via MOUNT v3 |
 | Shell | frank (uid 1000) — planted `authorized_keys` |
 | `/etc/shadow` | Not readable (shadow group hardened) |
+| Findings | 12 total: 2 critical (F-2.1 × 2), 6 high, 4 low/info |
 
 ### Squashed — Easy (Ext4)
 
@@ -37,11 +40,14 @@ nfswolf shell --privileged-port --nfs-version 3 -u 2017 -g 2017 --allow-write <t
 ssh -i key alex@<target>
 ```
 
+FUSE mount also tested — the escaped handle was mounted with `nfswolf mount --privileged-port --nfs-version 3 --handle <escaped> <target> /mnt/squashed`. Shadow file, home directories and web root were accessible through the mount as ordinary files.
+
 | Result | |
 |--------|-|
-| Export escape | Ext4 inode 2 — 5 OS-ESCAPE handles |
+| Export escape | Ext4 inode 2 — `/home/ross` and `/var/www/html` both escaped |
 | Shell | alex (uid 2017) + ross (uid 1001) — planted `authorized_keys` |
 | `/etc/shadow` | Root hash readable via `--aux-gids 42` (F-1.3) |
+| Findings | 14 total: 4 critical, 6 high, 4 low/info |
 
 ### Clicker — Medium (Ext4)
 
@@ -55,10 +61,11 @@ ssh -i /tmp/jack_key jack@<target>
 
 | Result | |
 |--------|-|
-| Export escape | Ext4 inode 2 — 3 OS-ESCAPE handles |
+| Export escape | Ext4 inode 2 — `/mnt/backups` escaped; full mode found 13 handles from 6 seeds |
 | Shell | jack (uid 1000) — exfiltrated existing `id_rsa` (filesystem read-only, key plant not possible) |
-| `/etc/shadow` | Root hash readable via `--aux-gids 42` (F-1.3) |
-| Bonus | jack is in `sudo` group; site backup zip readable |
+| `/etc/shadow` | Root yescrypt hash readable via `--aux-gids 42` (F-1.3) |
+| Bonus | jack is in `sudo` group; `clicker.htb_backup.zip` readable from export |
+| Findings | 9 total: 2 critical (F-2.1, F-1.3), 3 high, 4 low/info |
 
 ---
 
@@ -87,6 +94,10 @@ psql -h localhost -U postgres -c "COPY ... FROM PROGRAM 'echo key >> /var/lib/po
 ssh postgres@<target>
 ```
 
+!!! note
+
+    NFS is not externally accessible on this box — port 2049 is firewalled. The NFS path in the walkthrough requires SSH access first. The results above are from a prior test session.
+
 | Result | |
 |--------|-|
 | Export escape | Ext4 inode 2 — 6 OS-ESCAPE handles |
@@ -109,26 +120,112 @@ john --wordlist=<(echo 'Enigma2024!') shadow.txt
 
 Two of five shadow hashes crack instantly with the password from the onboarding PDF. Roundcube MySQL credentials and the DES encryption key are also readable from `config.inc.php` via the escaped handle. The web exploitation chain is still needed for shell access, but starts from known credentials.
 
+The analyzer detected AUTH_TLS support (F-3.8, RFC 9289) on this box — the first such detection across all tested machines.
+
 | Result | |
 |--------|-|
 | Export escape | Ext4 inode 2 — 3 OS-ESCAPE handles |
-| `/etc/shadow` | 5 hashes via `--aux-gids 42` (F-1.3) — 2 cracked |
+| `/etc/shadow` | 5 yescrypt hashes via `--aux-gids 42` (F-1.3) — 2 cracked |
 | Credentials | Plaintext password in onboarding PDF; Roundcube MySQL password + DES key |
 | Shell | Indirect — exports are `ro` |
+| Findings | 10 total: 2 critical, 3 high, 5 low/info (including F-3.8 AUTH_TLS) |
+
+---
+
+## Windows NFS: no escape, full data access
+
+Windows NFS Server uses opaque, server-generated file handles that cannot be forged. Export escape does not apply — nfswolf correctly reports "no new handles found" on every Windows box. However, the exports themselves are misconfigured: all are world-accessible (`*`), all accept AUTH_SYS, and all enable NFSv2 alongside NFSv3/v4, allowing version downgrade (F-1.6). UID spoofing against AUTH_SYS still works.
+
+### Remote — Easy (Windows Server)
+
+```
+nfswolf scan <target>
+nfswolf shell --privileged-port --nfs-version 3 <target>:/site_backups -c 'll'
+```
+
+The export contains a full Umbraco CMS site backup. The intended path requires finding admin credentials in an SDF database file, cracking the SHA-1 hash, then abusing the Umbraco admin panel for RCE. nfswolf reads `Umbraco.sdf` directly from the NFS share.
+
+NFSv4 fails on this box with `NFS4ERR_MINOR_VERS_MISMATCH` — Windows NFS requires a specific minor version. NFSv2 and NFSv3 both work.
+
+| Result | |
+|--------|-|
+| Export escape | Not possible (Windows opaque handles) |
+| Data access | Full `Umbraco.sdf` database with admin hash readable |
+| Findings | 8 total: 4 high (F-1.6, F-7.1, F-1.1, F-3.4), 1 medium, 3 low/info (F-5.7 case-insensitive) |
+
+### Mirage — Medium (Windows AD DC)
+
+```
+nfswolf scan <target>
+nfswolf shell --privileged-port --nfs-version 3 <target>:/MirageReports -c 'll'
+```
+
+An Active Directory domain controller with an NFS export containing pentest report PDFs. The export is world-writable (F-4.4), allowing symlink planting.
+
+| Result | |
+|--------|-|
+| Export escape | Not possible (Windows opaque handles) |
+| Data access | Pentest report PDFs readable |
+| Findings | 9 total: 5 high (F-1.6, F-7.1, F-1.1, F-3.4, F-4.4), 1 medium, 3 low/info |
+
+### Scepter — Medium (Windows AD DC)
+
+```
+nfswolf scan <target>
+nfswolf shell --privileged-port --nfs-version 3 <target>:/helpdesk -c 'll'
+```
+
+Another AD DC. The export advertises Kerberos (`krb5`, `krb5i`, `krb5p`) alongside AUTH_SYS, triggering the mixed-auth finding F-1.7. AUTH_SYS still works, so the Kerberos protection is bypassable. The share contains PFX certificates and private keys.
+
+| Result | |
+|--------|-|
+| Export escape | Not possible (Windows opaque handles) |
+| Data access | Certificates: `baker.crt`, `baker.key`, `clark.pfx`, `lewis.pfx`, `scott.pfx` |
+| Findings | 7 total: 4 high (F-1.6, F-7.1, F-1.7, F-3.4), 1 medium, 2 low/info (F-5.7) |
+
+### VulnCicada — Medium (Windows AD DC)
+
+```
+nfswolf scan <target>
+nfswolf analyze --privileged-port <target>
+nfswolf shell --privileged-port --nfs-version 3 <target>:/profiles -c 'll'
+```
+
+An AD DC with an NFS-exported user profile directory. Twelve subdirectories are world-writable (F-4.4), exposing AD user profile data to any host on the network. This box had the highest finding count of any tested machine.
+
+| Result | |
+|--------|-|
+| Export escape | Not possible (Windows opaque handles) |
+| Data access | AD user profile directories (AppData, Desktop, Documents, etc.) |
+| Findings | 20 total: 16 high (12 × F-4.4 world-writable dirs), 1 medium, 3 low/info |
+
+---
+
+## NFS behind firewalls
+
+Four boxes have NFS services that are not externally accessible. NFS is part of their intended exploitation path but requires SSH or other access first.
+
+| Box | NFS exposure | Reason |
+|-----|-------------|--------|
+| Fortune — Insane (OpenBSD) | Behind SSH | NFS opens after pivoting through an SSH certificate chain (HTTP/HTTPS exposed) |
+| Fries — Hard (Linux) | Internal network | NFS runs on `192.168.100.0/24`, accessible after pivoting through SSH into a container (HTTP/SSH/Kerberos exposed) |
+| Corporate — Hard (Linux) | Internal network | NFS behind firewall; only HTTP externally accessible |
+| Slonik — Medium (Linux) | Behind SSH | Port 2049 firewalled; NFS accessible only after gaining SSH |
 
 ---
 
 ## Summary
 
-Every Linux NFS export tested was escaped via crafted file handles (F-2.1). Every box with a writable export was shelled in 3-4 commands. Every box with GID 42 in the shadow group leaked `/etc/shadow` via auxiliary GID injection (F-1.3).
+| | Linux writable | Linux read-only | Windows |
+|-|----------------|-----------------|---------|
+| **Boxes** | Jail, Squashed, Clicker | Enigma (Slonik behind firewall) | Remote, Mirage, Scepter, VulnCicada |
+| **Export escape** | 3/3 | 1/1 (+ Slonik prior) | 0/4 (Windows handles not forgeable) |
+| **Shell via NFS** | 3/3 | 0/1 (credentials extracted) | N/A |
+| **`/etc/shadow`** | 2/3 | 1/1 (+ Slonik prior) | N/A |
+| **Sensitive data** | 3/3 | 1/1 | 4/4 |
 
-| | Writable exports | Read-only exports |
-|-|-------------------|-------------------|
-| **Boxes** | Jail, Squashed, Clicker | Slonik, Enigma |
-| **Export escape** | 3/3 | 2/2 |
-| **Shell via NFS** | 3/3 | 0/2 (credentials extracted) |
-| **`/etc/shadow`** | 2/3 | 2/2 |
+Subcommands tested across all eight externally accessible machines: `scan`, `escape` (fast and full mode), `shell`, `analyze`, `decode`. `mount` tested on Squashed.
 
 !!! info "Limitations"
 
-    `root_squash` blocked root-level writes on every box — no box was rootable through NFS alone. All escapes required NFSv3 with a privileged source port (`--privileged-port`). UID spoofing (F-1.1) depends on [AUTH_SYS](../nfs/authentication.md), which Kerberos-authenticated exports would prevent.
+    `root_squash` blocked root-level writes on every Linux box — no box was rootable through NFS alone. All Linux escapes required NFSv3 with a privileged source port (`--privileged-port`). UID spoofing (F-1.1) depends on [AUTH_SYS](../nfs/authentication.md), which Kerberos-only exports would prevent — though Scepter showed that mixed Kerberos + AUTH_SYS still allows AUTH_SYS access (F-1.7). Windows NFS handles are opaque and cannot be forged, but AUTH_SYS credential spoofing still grants access to any file the export permissions allow.
