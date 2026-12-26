@@ -17,6 +17,11 @@ use onc_xdr::{Opaque, Pack, Unpack};
 use crate::proto::mount::MountResult;
 use crate::proto::nfs3::types::FileHandle;
 
+/// Modern rpcbind often restricts or silently drops CALLIT (RFC 1057
+/// Appendix A, proc 5). Cap the wait so the escape pipeline does not
+/// block indefinitely on a non-responding portmapper.
+const CALLIT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// RPC program numbers relevant to NFS infrastructure.
 /// NFSv2/v3/v4 server (program 100003, RFC 1094 S2.2).
 const PROG_NFS: u32 = 100_003;
@@ -180,7 +185,7 @@ impl PortmapClient {
         let mut mnt_args = Vec::new();
         let _ = Opaque::borrowed(export.as_bytes()).pack(&mut mnt_args).context("pack MNT dirpath")?;
 
-        let result = pm.callit(100_005, 3, 1, &mnt_args).await.context("PMAPPROC_CALLIT MOUNT v3 MNT")?;
+        let result = tokio::time::timeout(CALLIT_TIMEOUT, pm.callit(100_005, 3, 1, &mnt_args)).await.map_err(|_| anyhow::anyhow!("CALLIT MOUNT v3 timed out after {CALLIT_TIMEOUT:?}"))?.context("PMAPPROC_CALLIT MOUNT v3 MNT")?;
         decode_mnt3_response(result.res.as_ref()).with_context(|| format!("decode CALLIT MNT v3 response for {export}"))
     }
 
@@ -196,7 +201,7 @@ impl PortmapClient {
         let mut mnt_args = Vec::new();
         let _ = Opaque::borrowed(export.as_bytes()).pack(&mut mnt_args).context("pack MNT v1 dirpath")?;
 
-        let result = pm.callit(100_005, 1, 1, &mnt_args).await.context("PMAPPROC_CALLIT MOUNT v1 MNT")?;
+        let result = tokio::time::timeout(CALLIT_TIMEOUT, pm.callit(100_005, 1, 1, &mnt_args)).await.map_err(|_| anyhow::anyhow!("CALLIT MOUNT v1 timed out after {CALLIT_TIMEOUT:?}"))?.context("PMAPPROC_CALLIT MOUNT v1 MNT")?;
         decode_mnt1_response(result.res.as_ref()).with_context(|| format!("decode CALLIT MNT v1 response for {export}"))
     }
 

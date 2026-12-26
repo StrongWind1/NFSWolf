@@ -390,6 +390,14 @@ pub(crate) fn parse_proxy_addr(proxy: &str) -> anyhow::Result<SocketAddr> {
 /// through to the single ephemeral attempt instead of retrying all ~724 ports against an
 /// unreachable host.
 async fn connect_privileged_nfs(addr: SocketAddr) -> std::io::Result<NfsIo> {
+    const RANGE_START: u16 = 300;
+    const RANGE_END: u16 = 1024;
+    const RANGE_LEN: u16 = RANGE_END - RANGE_START;
+
+    // Randomise the start offset so concurrent connections spread across the
+    // range instead of all contending for port 300 first.
+    let offset: u16 = rand::random::<u16>() % RANGE_LEN;
+
     // Retry up to 3 times with a brief sleep between sweeps. Under heavy
     // use all 724 privileged ports (300-1023) can land in TIME_WAIT; a
     // short pause lets the kernel recycle them (tcp_tw_reuse / fin_timeout).
@@ -398,7 +406,8 @@ async fn connect_privileged_nfs(addr: SocketAddr) -> std::io::Result<NfsIo> {
             tracing::debug!(%addr, attempt, "privileged ports exhausted, waiting for TIME_WAIT recycle");
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        for port in 300_u16..1024 {
+        for i in 0..RANGE_LEN {
+            let port = RANGE_START + (offset + i) % RANGE_LEN;
             match TokioConnector.connect_with_port(addr, port).await {
                 Ok(io) => return Ok(io),
                 Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {},
@@ -407,8 +416,6 @@ async fn connect_privileged_nfs(addr: SocketAddr) -> std::io::Result<NfsIo> {
                     return TokioConnector.connect(addr).await;
                 },
                 Err(e) => {
-                    // Destination-side failure (refused / timed out / unreachable):
-                    // same outcome awaits every other source port, stop immediately.
                     tracing::debug!(%addr, %e, "destination connect failed, not retrying other source ports");
                     return TokioConnector.connect(addr).await;
                 },
