@@ -315,7 +315,7 @@ jobs:
             runner: macos-latest
             target: aarch64-apple-darwin
           - arch: x86_64
-            runner: macos-15-intel
+            runner: macos-26-intel
             target: x86_64-apple-darwin
 
     runs-on: ${{ matrix.runner }}
