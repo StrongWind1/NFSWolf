@@ -123,7 +123,7 @@ machete:
 # old ascii-check + lf-check (LF endings, final newline, charset, whitespace).
 
 editorconfig:
-	ec
+	editorconfig-checker
 
 yamllint:
 	yamllint --strict -c .yamllint.yml .

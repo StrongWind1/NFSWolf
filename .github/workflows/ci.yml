@@ -319,7 +319,7 @@ jobs:
     timeout-minutes: 5
     env:
       YAMLLINT_VERSION: 1.38.0
-      EDITORCONFIG_CHECKER_VERSION: 3.11.1
+      EDITORCONFIG_CHECKER_VERSION: 4.1.0
       ACTIONLINT_VERSION: 1.7.12
       TAPLO_VERSION: 0.10.0
     steps:
@@ -331,9 +331,11 @@ jobs:
       - name: Install hygiene tools
         run: |
           set -euo pipefail
-          pip install --user --quiet "yamllint==${YAMLLINT_VERSION}" "editorconfig-checker==${EDITORCONFIG_CHECKER_VERSION}"
+          pip install --user --quiet "yamllint==${YAMLLINT_VERSION}"
           npm ci --prefix .github/hygiene
           go install "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
+          # editorconfig-checker 4 is not on PyPI; the Go module is the upstream release.
+          go install "github.com/editorconfig-checker/editorconfig-checker/v4/cmd/editorconfig-checker@v${EDITORCONFIG_CHECKER_VERSION}"
           cargo install taplo-cli --version "${TAPLO_VERSION}" --locked
 
       - name: Run hygiene targets
