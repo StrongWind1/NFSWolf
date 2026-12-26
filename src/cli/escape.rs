@@ -851,7 +851,10 @@ async fn upward_chain_v4_lookup_dotdot(client: &mut crate::proto::nfs4::compound
 // =============================================================================
 
 /// Maximum number of in-flight probes when stealth is not active.
-const PROBE_DEPTH: usize = 16;
+/// Each probe does GETATTR + LOOKUP + potential credential escalation,
+/// so we keep this lower than the transfer window to avoid saturating
+/// the connection pool or overwhelming the server.
+const PROBE_DEPTH: usize = 4;
 
 /// Test every candidate against the server across all protocol versions (or
 /// the active version only in fast mode). Confirm tree-tops via LOOKUP ".."

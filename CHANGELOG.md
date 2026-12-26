@@ -14,7 +14,7 @@ The next release is 2.0.0: the breaking `nfs-v4` and `nfs-v3` library API change
 - The shell's connection pool keeps up to 16 idle connections per identity so a transfer's parallel connections are reused, and handing a connection back no longer drops it when the per-key queue is momentarily locked.
 - RPC connections set `TCP_NODELAY`, so the tail of a large request does not wait on Nagle's algorithm.
 - **Privileged-port binding starts at a random offset** in the 300-1023 range instead of always scanning from 300, so concurrent connections spread across the range and reach a free port faster on shared hosts where many low ports are in use. This now applies to MOUNT connections as well as NFS data connections.
-- **Escape probing runs up to 16 candidates in parallel** instead of one at a time. The bounded-concurrency window from the transfer engine is reused; with stealth pacing active, probing falls back to sequential. On a four-export server this cuts the full escape from about 4 minutes to under 30 seconds.
+- **Escape probing runs up to 4 candidates in parallel** instead of one at a time. The bounded-concurrency window from the transfer engine is reused; with stealth pacing active, probing falls back to sequential. Measured on Squashed (4 exports, 6647 candidates): 1m32s vs 3m39s sequential.
 - **Escape scoring accounts for squash mode.** `score_tree_top()` adds an `access_rank` bonus, so handles on `no_root_squash` exports rank above `all_squash` ones, and v3 handles on a mixed-squash server consistently outscore v4 handles where everything is squashed.
 
 ### Fixed

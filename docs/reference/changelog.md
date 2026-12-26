@@ -13,7 +13,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Pipeline NFSv2 transfers at 8 KiB with 16 calls in flight; the NFSv2 shell now shares the session's connection pool and credential
 - Keep up to 16 idle pooled connections per identity; set `TCP_NODELAY` on RPC connections
 - Randomise the privileged-port binding start offset so concurrent connections spread across the 300-1023 range, including MOUNT connections
-- Probe escape candidates up to 16 at a time (falls back to sequential with stealth pacing)
+- Probe escape candidates up to 4 at a time (falls back to sequential with stealth pacing)
 - Score escape handles by squash mode, so `no_root_squash` handles rank above `all_squash` ones
 - Fix `put` over a larger existing file keeping the old tail (the create step now truncates)
 - Fix NFSv2 `put` sending 64 KiB WRITEs, over the protocol's 8 KiB limit
