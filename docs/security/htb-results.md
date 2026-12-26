@@ -24,7 +24,7 @@ ssh -i key frank@<target>
 
 | Result | |
 |--------|-|
-| Export escape | XFS inode 64 — `/opt` and `/var/nfsshare` both escaped via MOUNT v3 |
+| Export escape | XFS inode 64 — `/opt` and `/var/nfsshare` both escaped via MOUNT v3; full mode found 7 handles from 10 seeds across 3 exports (5 confirmed rootfs) in 1m25s |
 | Shell | frank (uid 1000) — planted `authorized_keys` |
 | `/etc/shadow` | Not readable (shadow group hardened) |
 | Findings | 12 total: 2 critical (F-2.1 × 2), 6 high, 4 low/info |
@@ -44,9 +44,9 @@ FUSE mount also tested — the escaped handle was mounted with `nfswolf mount --
 
 | Result | |
 |--------|-|
-| Export escape | Ext4 inode 2 — `/home/ross` and `/var/www/html` both escaped |
+| Export escape | Ext4 inode 2 — `/home/ross` and `/var/www/html` both escaped; full mode found 14 handles from 19 seeds across 4 exports (5 confirmed rootfs) in 3m41s |
 | Shell | alex (uid 2017) + ross (uid 1001) — planted `authorized_keys` |
-| `/etc/shadow` | Root hash readable via `--aux-gids 42` (F-1.3) |
+| `/etc/shadow` | Root SHA-512 hash readable via `--aux-gids 42` (F-1.3) |
 | Findings | 14 total: 4 critical, 6 high, 4 low/info |
 
 ### Clicker — Medium (Ext4)
@@ -61,7 +61,7 @@ ssh -i /tmp/jack_key jack@<target>
 
 | Result | |
 |--------|-|
-| Export escape | Ext4 inode 2 — `/mnt/backups` escaped; full mode found 13 handles from 6 seeds |
+| Export escape | Ext4 inode 2 — `/mnt/backups` escaped; full mode found 25 handles from 6 seeds across 2 exports (3 confirmed rootfs) in 1m16s |
 | Shell | jack (uid 1000) — exfiltrated existing `id_rsa` (filesystem read-only, key plant not possible) |
 | `/etc/shadow` | Root yescrypt hash readable via `--aux-gids 42` (F-1.3) |
 | Bonus | jack is in `sudo` group; `clicker.htb_backup.zip` readable from export |
@@ -124,7 +124,7 @@ The analyzer detected AUTH_TLS support (F-3.8, RFC 9289) on this box — the fir
 
 | Result | |
 |--------|-|
-| Export escape | Ext4 inode 2 — 3 OS-ESCAPE handles |
+| Export escape | Ext4 inode 2 — 3 OS-ESCAPE handles; full mode found 7 handles from 7 seeds (3 confirmed rootfs) in 1m17s |
 | `/etc/shadow` | 5 yescrypt hashes via `--aux-gids 42` (F-1.3) — 2 cracked |
 | Credentials | Plaintext password in onboarding PDF; Roundcube MySQL password + DES key |
 | Shell | Indirect — exports are `ro` |
@@ -224,8 +224,8 @@ Four boxes have NFS services that are not externally accessible. NFS is part of 
 | **`/etc/shadow`** | 2/3 | 1/1 (+ Slonik prior) | N/A |
 | **Sensitive data** | 3/3 | 1/1 | 4/4 |
 
-Subcommands tested across all eight externally accessible machines: `scan`, `escape` (fast and full mode), `shell`, `analyze`, `decode`. `mount` tested on Squashed.
+Subcommands tested across all eight externally accessible machines: `scan`, `escape` (fast and full mode with `--all-handles`), `shell`, `analyze`, `decode`. `mount` tested on Squashed. Full escape across four Linux boxes found 53 handles from 42 seeds in under 8 minutes total.
 
 !!! info "Limitations"
 
-    `root_squash` blocked root-level writes on every Linux box — no box was rootable through NFS alone. All Linux escapes required NFSv3 with a privileged source port (`--privileged-port`). UID spoofing (F-1.1) depends on [AUTH_SYS](../nfs/authentication.md), which Kerberos-only exports would prevent — though Scepter showed that mixed Kerberos + AUTH_SYS still allows AUTH_SYS access (F-1.7). Windows NFS handles are opaque and cannot be forged, but AUTH_SYS credential spoofing still grants access to any file the export permissions allow.
+    `root_squash` blocked root-level writes on every Linux box — no box was rootable through NFS alone. All Linux boxes accepted connections from unprivileged source ports (none enforced the `secure` export option), so `--privileged-port` is not required. UID spoofing (F-1.1) depends on [AUTH_SYS](../nfs/authentication.md), which Kerberos-only exports would prevent — though Scepter showed that mixed Kerberos + AUTH_SYS still allows AUTH_SYS access (F-1.7). Windows NFS handles are opaque and cannot be forged, but AUTH_SYS credential spoofing still grants access to any file the export permissions allow.
