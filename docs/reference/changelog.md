@@ -12,9 +12,11 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Read `cat`, `grep`, `last`, `lastb` and `lastlog` through the same pipelined engine
 - Pipeline NFSv2 transfers at 8 KiB with 16 calls in flight; the NFSv2 shell now shares the session's connection pool and credential
 - Keep up to 16 idle pooled connections per identity; set `TCP_NODELAY` on RPC connections
+- Randomise the privileged-port binding start offset so concurrent connections spread across the 300-1023 range
 - Fix `put` over a larger existing file keeping the old tail (the create step now truncates)
 - Fix NFSv2 `put` sending 64 KiB WRITEs, over the protocol's 8 KiB limit
 - Fix NFSv4 attribute numbering from attribute 51 on, which misreported ctime and mtime
+- Fix CALLIT relay hanging indefinitely when the portmapper does not respond (10 s timeout)
 - Fix process abort on a forged element count in the NFSv4 GETATTR/READDIR and CALLIT MOUNT v3 decoders
 - Fix NFSv4 open-owner and lock-owner seqid handling; the shell re-establishes a session the server refuses with `BAD_SEQID`, `STALE_CLIENTID` or `EXPIRED`
 - Fix NFSv4 whole-file helpers, the SETCLIENTID verifier, and the handles in `readdir_plus`
