@@ -89,8 +89,10 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_delimiter = ',', value_name = "G1,G2,...", help_heading = H_IDENTITY)]
     pub aux_gids: Vec<u32>,
 
-    /// Bind from a privileged source port (<1024). Required by servers with
-    /// the `secure` export option. Needs root or `CAP_NET_BIND_SERVICE`.
+    /// Require a privileged source port (<1024) and fail if binding is not
+    /// possible. Without this flag, nfswolf already tries a privileged port
+    /// first and falls back to an ephemeral one automatically.
+    /// Needs root or `CAP_NET_BIND_SERVICE`.
     #[arg(long, global = true, help_heading = H_NETWORK)]
     pub privileged_port: bool,
 

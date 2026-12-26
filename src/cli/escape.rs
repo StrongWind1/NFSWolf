@@ -850,6 +850,9 @@ async fn upward_chain_v4_lookup_dotdot(client: &mut crate::proto::nfs4::compound
 // Phase 3: Probe candidates
 // =============================================================================
 
+/// Maximum number of in-flight probes when stealth is not active.
+const PROBE_DEPTH: usize = 16;
+
 /// Test every candidate against the server across all protocol versions (or
 /// the active version only in fast mode). Confirm tree-tops via LOOKUP ".."
 /// == self, with credential escalation on ACCES.
@@ -877,44 +880,48 @@ async fn probe_candidates(candidates: &[EscapeCandidate], addr: SocketAddr, expo
         None
     };
 
-    for candidate in candidates {
-        let mut v3_confirmed = false;
-        let mut v2_confirmed = false;
-        let mut v4_confirmed = false;
-        // (uid, gid) of the identity that confirmed the candidate.
-        let mut working = (globals.uid, globals.gid);
+    // When stealth is configured, probe sequentially to honour the rate limit.
+    // Otherwise, probe with a bounded in-flight window for parallelism.
+    let use_parallel = !stealth.is_active();
 
-        // Step 1 & 2: Probe via v3
-        if let Some(ref v3) = v3_client {
-            stealth.wait().await;
-            if let Some((uid, gid)) = probe_and_confirm_v3(v3, candidate, stealth, globals).await {
-                v3_confirmed = true;
-                working = (uid, gid);
+    if use_parallel {
+        let mut window = crate::shell::transfer::Window::new();
+
+        for candidate in candidates {
+            while window.len() >= PROBE_DEPTH {
+                if let Some(Some(tt)) = window.next().await {
+                    results.push(tt);
+                }
+                if let Some(ref pb) = pb {
+                    pb.set_message(format!("{} tree-top(s)", results.len()));
+                    pb.inc(1);
+                }
+            }
+            let v3_ref = v3_client.as_ref();
+            let v2_ref = v2_client.as_ref();
+            let v4_ref = v4_client.as_ref();
+            window.push(async move { probe_one_candidate(candidate, v3_ref, v2_ref, v4_ref, stealth, globals).await });
+        }
+        // Drain remaining in-flight probes.
+        while let Some(result) = window.next().await {
+            if let Some(tt) = result {
+                results.push(tt);
+            }
+            if let Some(ref pb) = pb {
+                pb.set_message(format!("{} tree-top(s)", results.len()));
+                pb.inc(1);
             }
         }
-
-        // Step 1 & 2: Probe via v2
-        if let Some(ref v2) = v2_client {
+    } else {
+        for candidate in candidates {
             stealth.wait().await;
-            if probe_and_confirm_v2(v2, candidate).await {
-                v2_confirmed = true;
+            if let Some(tt) = probe_one_candidate(candidate, v3_client.as_ref(), v2_client.as_ref(), v4_client.as_ref(), stealth, globals).await {
+                results.push(tt);
             }
-        }
-
-        // Step 1 & 2: Probe via v4
-        if let Some(ref v4) = v4_client {
-            stealth.wait().await;
-            if probe_and_confirm_v4(v4, candidate).await {
-                v4_confirmed = true;
+            if let Some(ref pb) = pb {
+                pb.set_message(format!("{} tree-top(s)", results.len()));
+                pb.inc(1);
             }
-        }
-
-        if v3_confirmed || v2_confirmed || v4_confirmed {
-            results.push(VerifiedTreeTop { candidate: candidate.clone(), v3_confirmed, v2_confirmed, v4_confirmed, uid: working.0, gid: working.1, rootfs_score: 0, rootfs_dirs: Vec::new(), os_escape: false, access_rank: AccessRank::Unknown });
-        }
-        if let Some(ref pb) = pb {
-            pb.set_message(format!("{} tree-top(s)", results.len()));
-            pb.inc(1);
         }
     }
 
@@ -922,6 +929,33 @@ async fn probe_candidates(candidates: &[EscapeCandidate], addr: SocketAddr, expo
         pb.finish_and_clear();
     }
     results
+}
+
+/// Probe a single candidate across all protocol versions.
+async fn probe_one_candidate(candidate: &EscapeCandidate, v3_client: Option<&Nfs3Client>, v2_client: Option<&crate::proto::nfs2::Nfs2Client>, v4_client: Option<&crate::proto::nfs4::Nfs4Client>, stealth: &StealthConfig, globals: &GlobalOpts) -> Option<VerifiedTreeTop> {
+    let mut v3_confirmed = false;
+    let mut v2_confirmed = false;
+    let mut v4_confirmed = false;
+    let mut working = (globals.uid, globals.gid);
+
+    if let Some(v3) = v3_client
+        && let Some((uid, gid)) = probe_and_confirm_v3(v3, candidate, stealth, globals).await
+    {
+        v3_confirmed = true;
+        working = (uid, gid);
+    }
+    if let Some(v2) = v2_client
+        && probe_and_confirm_v2(v2, candidate).await
+    {
+        v2_confirmed = true;
+    }
+    if let Some(v4) = v4_client
+        && probe_and_confirm_v4(v4, candidate).await
+    {
+        v4_confirmed = true;
+    }
+
+    if v3_confirmed || v2_confirmed || v4_confirmed { Some(VerifiedTreeTop { candidate: candidate.clone(), v3_confirmed, v2_confirmed, v4_confirmed, uid: working.0, gid: working.1, rootfs_score: 0, rootfs_dirs: Vec::new(), os_escape: false, access_rank: AccessRank::Unknown }) } else { None }
 }
 
 /// Probe a candidate via NFSv3: GETATTR to check validity, then LOOKUP ".."

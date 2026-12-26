@@ -23,7 +23,7 @@ Global options inherited by every subcommand. They can be given before or after 
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--privileged-port` | bool | `false` | Bind from a privileged source port (<1024). Required by servers with the `secure` export option. Honored by every MOUNT call in every subcommand, `scan` included. Needs root or `CAP_NET_BIND_SERVICE`. |
+| `--privileged-port` | bool | `false` | Require a privileged source port (<1024) and fail if binding is not possible. Without this flag, privileged ports are tried automatically with fallback to ephemeral. Needs root or `CAP_NET_BIND_SERVICE`. |
 | `--proxy` | `HOST:PORT` | -- | Route all connections through a SOCKS5 proxy |
 | `-t`, `--timeout` | `MS` | per subcommand | Probe timeout in milliseconds. When omitted: 3000 for `scan` probes, 5000 for `analyze` probes, 2000 for NFS version detection in `shell` and `mount`. An explicit value applies to all of them. Calls on an established NFS session keep a fixed 30 s deadline that this flag does not change. |
 | `--nfs-port` | `PORT` | -- | Override the NFS port (skip portmapper GETPORT). Applies to every subcommand that opens an NFS connection, `analyze` included, and to every pooled NFS connection; `scan` adds it to the ports it probes instead. |

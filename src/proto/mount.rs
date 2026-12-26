@@ -522,7 +522,13 @@ async fn connect_privileged_or_fallback(addr: SocketAddr) -> std::io::Result<cra
     use onc_rpc_client::transport::net::Connector as _;
     use onc_rpc_client::transport::tokio::TokioConnector;
 
-    for local_port in 300_u16..1024 {
+    const RANGE_START: u16 = 300;
+    const RANGE_END: u16 = 1024;
+    const RANGE_LEN: u16 = RANGE_END - RANGE_START;
+    let offset: u16 = rand::random::<u16>() % RANGE_LEN;
+
+    for i in 0..RANGE_LEN {
+        let local_port = RANGE_START + (offset + i) % RANGE_LEN;
         match TokioConnector.connect_with_port(addr, local_port).await {
             Ok(io) => return Ok(io),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -551,8 +557,14 @@ async fn connect_privileged_only(addr: SocketAddr) -> std::io::Result<crate::pro
     use onc_rpc_client::transport::net::Connector as _;
     use onc_rpc_client::transport::tokio::TokioConnector;
 
+    const RANGE_START: u16 = 300;
+    const RANGE_END: u16 = 1024;
+    const RANGE_LEN: u16 = RANGE_END - RANGE_START;
+    let offset: u16 = rand::random::<u16>() % RANGE_LEN;
+
     let mut last_err: Option<std::io::Error> = None;
-    for local_port in 300_u16..1024 {
+    for i in 0..RANGE_LEN {
+        let local_port = RANGE_START + (offset + i) % RANGE_LEN;
         match TokioConnector.connect_with_port(addr, local_port).await {
             Ok(io) => return Ok(io),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(e),

@@ -542,10 +542,15 @@ pub(crate) fn score_tree_top(tt: &VerifiedTreeTop) -> u32 {
         version_bonus += 5;
     }
 
+    // Access rank bonus: squash mode and write access matter for exploitation.
+    // no_root_squash,rw = 30, root_squash,rw = 20, root_squash,ro = 10,
+    // all_squash variants = 5-15, Unknown = 0.
+    let access_bonus = (tt.access_rank as u32) * 5;
+
     // Rootfs bonus: confirmed server rootfs gets top priority
     let rootfs_bonus = if tt.os_escape { ROOTFS_BONUS } else { 0 };
 
-    fsid_score + fileid_score + version_bonus + rootfs_bonus
+    fsid_score + fileid_score + version_bonus + access_bonus + rootfs_bonus
 }
 
 /// Generate a human-readable annotation for a verified tree-top.
@@ -989,6 +994,23 @@ mod pipeline_tests {
         // fsid_type=7 -> 100, fileid_type=0x4d -> 10, v3 -> +10
         let tt = make_tree_top(&[0x01, 0x00, 0x07, 0x4d, 0, 0, 0, 0], true, false, false, false);
         assert_eq!(score_tree_top(&tt), 100 + 10 + 10);
+    }
+
+    #[test]
+    fn score_tree_top_access_rank_bonus() {
+        // Same handle, different access ranks should produce different scores.
+        let mut tt_squash = make_tree_top(&[0x01, 0x00, 0x07, 0x01, 0, 0, 0, 0], true, false, false, true);
+        tt_squash.access_rank = AccessRank::AllSquash; // value 1 -> +5
+        let mut tt_root = make_tree_top(&[0x01, 0x00, 0x07, 0x01, 0, 0, 0, 0], true, false, false, true);
+        tt_root.access_rank = AccessRank::RootSquashRo; // value 2 -> +10
+        let mut tt_nosquash = make_tree_top(&[0x01, 0x00, 0x07, 0x01, 0, 0, 0, 0], true, false, false, true);
+        tt_nosquash.access_rank = AccessRank::NoSquashRw; // value 6 -> +30
+
+        assert_eq!(score_tree_top(&tt_squash), 100 + 15 + 10 + 5 + 200);
+        assert_eq!(score_tree_top(&tt_root), 100 + 15 + 10 + 10 + 200);
+        assert_eq!(score_tree_top(&tt_nosquash), 100 + 15 + 10 + 30 + 200);
+        assert!(score_tree_top(&tt_nosquash) > score_tree_top(&tt_root));
+        assert!(score_tree_top(&tt_root) > score_tree_top(&tt_squash));
     }
 
     // --- dedup_and_filter tests ---

@@ -61,7 +61,7 @@ These are global flags; they can be given before or after the `scan` subcommand.
 | `-t`, `--timeout <MS>` | Timeout per probe (default 3000 ms for scan). |
 | `--delay <MS>` / `--jitter <MS>` | Stealth pacing between RPC calls. |
 | `-u`, `--uid <UID>` / `-g`, `--gid <GID>` | AUTH_SYS identity presented on MOUNT MNT calls, together with `--hostname` and `--aux-gids`. |
-| `--privileged-port` | Bind MOUNT calls from a source port below 1024 (required by servers with the `secure` export option). |
+| `--privileged-port` | Require a privileged source port and fail if binding is not possible (privileged ports are tried automatically by default). |
 | `-q`, `--quiet` | Suppress status lines; only emit the results table. |
 
 ## How it works
@@ -114,7 +114,7 @@ If the RPC port is reachable (and `--skip-rpc` is not set), the scanner runs a p
 
 With versions and ports confirmed, the scanner collects:
 
-- **Export lists** via MOUNT v1/v3 EXPORT (unless `--skip-mountd`), including ACL entries, auth flavors, and root file handles from MNT. The MNT calls present the global AUTH_SYS identity (`-u`, `-g`, `--hostname`, `--aux-gids`) and honor `--privileged-port`.
+- **Export lists** via MOUNT v1/v3 EXPORT (unless `--skip-mountd`), including ACL entries, auth flavors, and root file handles from MNT. The MNT calls present the global AUTH_SYS identity (`-u`, `-g`, `--hostname`, `--aux-gids`). Privileged source ports are tried automatically; `--privileged-port` turns the fallback into a hard error.
 - **NFSv4 pseudo-FS** via READDIR on the root filehandle (always, when v4 is confirmed).
 - **Connected clients** via MOUNT DUMP (who is currently mounted where).
 - **RDMA transport** detection via rpcbind GETADDR and a port 20049 probe.
@@ -271,13 +271,13 @@ nfswolf scan 10.0.0.0/24 --proxy 127.0.0.1:1080
 nfswolf scan 10.0.0.0/24 --auto-escape --json scan.json --csv scan.csv
 ```
 
-### Scan from a targets file with privileged port binding
+### Scan from a targets file with strict privileged port
 
 ```bash
 nfswolf scan -f targets.txt --privileged-port -u 0 -g 0
 ```
 
-The MOUNT MNT calls go out from a source port below 1024, which servers using the `secure` export option require, and carry uid 0 / gid 0 in the AUTH_SYS credential.
+The `--privileged-port` flag makes the scan fail instead of falling back to an ephemeral port when no privileged port can be bound. Without the flag, privileged ports are still tried automatically. The `-u 0 -g 0` flags set the AUTH_SYS identity to root.
 
 ## Interrupt handling
 

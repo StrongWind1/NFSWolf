@@ -40,6 +40,11 @@ impl StealthConfig {
         self.delay + jitter
     }
 
+    /// Whether any delay or jitter is configured (i.e. `wait()` will sleep).
+    pub(crate) fn is_active(&self) -> bool {
+        !self.delay.is_zero() || !self.jitter.is_zero()
+    }
+
     /// Sleep for the configured delay + jitter.
     pub(crate) async fn wait(&self) {
         let d = self.next_delay();

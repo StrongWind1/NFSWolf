@@ -67,7 +67,7 @@ These can be given before or after the subcommand. See [Global Options](global-o
 | `--mount-port <PORT>` | Send every MOUNT call to this port instead of asking the portmapper. |
 | `--rpc-port <PORT>` | Portmapper/rpcbind port used to look up the MOUNT port (default 111). |
 | `--skip-rpc` | Never contact the portmapper. MOUNT uses `--mount-port`, or probes the well-known mountd ports 2049 and 20048. |
-| `--privileged-port` | Bind MOUNT calls from a source port below 1024. |
+| `--privileged-port` | Require a privileged source port (auto-tried by default). |
 | `--proxy <HOST:PORT>` | Route MOUNT calls through a SOCKS5 proxy. The server sees the proxy's IP, so this only clears entries made through the same proxy. |
 | `-q`, `--quiet` | Suppress status lines. |
 

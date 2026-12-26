@@ -141,8 +141,9 @@ nfswolf --help
                                   Capped at 16 per RFC 1057 S9.2. Useful for the shadow GID trick: add
                                   42 (Debian/Ubuntu shadow group) or 15 (SUSE shadow) to read
                                   /etc/shadow without no_root_squash
-          --privileged-port       Bind from a privileged source port (<1024). Required by servers with
-                                  the `secure` export option. Needs root or CAP_NET_BIND_SERVICE
+          --privileged-port       Require a privileged source port (<1024) and fail if binding is not
+                                  possible. Privileged ports are tried automatically by default.
+                                  Needs root or CAP_NET_BIND_SERVICE
           --proxy <HOST:PORT>     Route all connections through a SOCKS5 proxy
       -t, --timeout <MS>          Probe timeout in milliseconds. Defaults: 3000 for scan probes, 5000
                                   for analyze probes, 2000 for shell/mount NFS version detection. Calls

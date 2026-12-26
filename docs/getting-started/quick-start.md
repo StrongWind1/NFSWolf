@@ -279,7 +279,7 @@ These global flags apply to every subcommand (`--nfs-version`, in the last examp
 # Spoof UID/GID — AUTH_SYS is trust-based, so the server believes whatever you send
 nfswolf shell 10.0.0.1:/srv/nfs -u 0 -g 0
 
-# Bind to a privileged port (required by servers with the `secure` export option)
+# Strict mode: fail (instead of falling back) if no privileged port binds
 nfswolf shell 10.0.0.1:/srv/nfs --privileged-port
 
 # Add stealth delays between RPC calls
@@ -296,7 +296,7 @@ nfswolf shell 10.0.0.1:/srv/nfs --nfs-version 2
 ```
 
 !!! note "Root not required"
-    NFSWolf operates entirely in userspace via raw RPC calls. It does not use the kernel NFS client and does not require root on the attacker's machine. The only exception is `--privileged-port`, which needs root or `CAP_NET_BIND_SERVICE` to bind below port 1024.
+    NFSWolf operates entirely in userspace via raw RPC calls. It does not use the kernel NFS client and does not require root on the attacker's machine. Privileged source ports (<1024) are tried automatically and fall back to ephemeral ports; pass `--privileged-port` to make that fallback a hard error. Binding below 1024 needs root or `CAP_NET_BIND_SERVICE`.
 
 ## What to read next
 

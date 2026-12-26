@@ -111,7 +111,7 @@ pub(crate) async fn run_concurrently<T>(depth: usize, jobs: impl IntoIterator<It
 }
 
 /// One in-flight call and, once it has finished, its output.
-struct Slot<'a, T> {
+pub(crate) struct Slot<'a, T> {
     future: Option<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
     output: Option<T>,
 }
@@ -121,25 +121,25 @@ struct Slot<'a, T> {
 ///
 /// Every unfinished future is polled whenever the task wakes, so all of them
 /// make progress while the caller waits on the oldest.
-struct Window<'a, T> {
+pub(crate) struct Window<'a, T> {
     slots: VecDeque<Slot<'a, T>>,
 }
 
 impl<'a, T> Window<'a, T> {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { slots: VecDeque::new() }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.slots.len()
     }
 
-    fn push(&mut self, future: impl Future<Output = T> + Send + 'a) {
+    pub(crate) fn push(&mut self, future: impl Future<Output = T> + Send + 'a) {
         self.slots.push_back(Slot { future: Some(Box::pin(future)), output: None });
     }
 
     /// The oldest future's output, once it is ready; `None` when empty.
-    async fn next(&mut self) -> Option<T> {
+    pub(crate) async fn next(&mut self) -> Option<T> {
         poll_fn(|cx| {
             for slot in &mut self.slots {
                 if let Some(future) = slot.future.as_mut()

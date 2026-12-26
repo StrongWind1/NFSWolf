@@ -68,7 +68,7 @@ These are global flags; they can be given before or after the `analyze` subcomma
 | `--proxy <HOST:PORT>` | Route all connections through a SOCKS5 proxy. |
 | `-t`, `--timeout <MS>` | Probe timeout (default 5000 ms for analyze). |
 | `--delay <MS>` / `--jitter <MS>` | Stealth pacing between RPC calls. |
-| `--privileged-port` | Bind from a source port below 1024, for MOUNT and NFS calls. |
+| `--privileged-port` | Require a privileged source port (auto-tried by default). |
 | `-q`, `--quiet` | Suppress status lines; only emit findings. |
 
 ## What it checks
@@ -251,11 +251,13 @@ nfswolf convert -i results.json --format html -o report.html --title "Q3 NFS Aud
 nfswolf --proxy 127.0.0.1:1080 --delay 500 --jitter 200 analyze 10.0.0.1
 ```
 
-### Audit a server with the secure export option
+### Audit a server with strict privileged port
 
 ```bash
 sudo nfswolf --privileged-port -u 0 -g 0 analyze 10.0.0.1
 ```
+
+Privileged source ports are tried automatically; `--privileged-port` makes the analyzer fail rather than fall back to an ephemeral port.
 
 ### Full pipeline: scan, analyze, report
 

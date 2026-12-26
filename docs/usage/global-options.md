@@ -132,15 +132,15 @@ nfswolf scan 10.0.0.1 --rpc-port 1111
 
 ### `--privileged-port`
 
-Bind the source TCP port to a value below 1024. Required by servers that export with the `secure` option (the default on Linux). Honored by every MOUNT call in every subcommand (including `scan`), as well as by NFS connections. Needs root or `CAP_NET_BIND_SERVICE`.
+Require a privileged source port (<1024) and fail if one cannot be bound. Without this flag, nfswolf already tries a privileged port first on every MOUNT and NFS connection, falling back to an ephemeral port automatically. The flag turns that fallback into a hard error, which is useful for confirming that a server enforces the `secure` export option. Needs root or `CAP_NET_BIND_SERVICE`.
 
 ```bash
-# Connect to a server requiring privileged source ports
+# Strict mode: fail if a privileged port cannot be bound
 sudo nfswolf shell 10.0.0.1:/srv --privileged-port
 ```
 
 !!! info "When is this needed?"
-    The `secure` export option (default on Linux knfsd) rejects connections from unprivileged source ports. If you see `NFS3ERR_ACCES` immediately on MOUNT, try adding `--privileged-port`. Binding below port 1024 needs root or `CAP_NET_BIND_SERVICE` on the binary; a non-root user can grant it once with `sudo setcap cap_net_bind_service+ep "$(command -v nfswolf)"`.
+    Most of the time, you do not need this flag. nfswolf tries privileged ports by default and retries the MOUNT with one when the server rejects the first attempt. Pass `--privileged-port` only when you want to guarantee failure rather than silent fallback, for example to test whether a server enforces `secure`. Binding below port 1024 needs root or `CAP_NET_BIND_SERVICE` on the binary; a non-root user can grant it once with `sudo setcap cap_net_bind_service+ep "$(command -v nfswolf)"`.
 
 ### `--proxy <HOST:PORT>`
 
@@ -280,7 +280,7 @@ NO_COLOR=1 nfswolf scan 10.0.0.0/24
 | `--nfs-port` | | (auto) | Network | Override NFS service port |
 | `--mount-port` | | (auto) | Network | Override MOUNT daemon port |
 | `--rpc-port` | | `111` | Network | Override portmapper port |
-| `--privileged-port` | | off | Network | Bind source port < 1024 |
+| `--privileged-port` | | off | Network | Require privileged source port (auto-tried by default) |
 | `--proxy` | | (none) | Network | SOCKS5 proxy address |
 | `--skip-rpc` | | off | Behavior | Never contact the portmapper |
 | `--skip-mountd` | | off | Behavior | Skip MOUNT queries in scan and analyze |
