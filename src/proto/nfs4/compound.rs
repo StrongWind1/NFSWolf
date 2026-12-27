@@ -8,19 +8,25 @@
 //! PUTROOTFH instead.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context as _;
-use onc_rpc_client::rpc::RpcClient;
+use nfs_v4::{MinorVersion, Nfs4Status, SessionParams};
+use onc_rpc_client::DirectTransport;
 use onc_rpc_client::transport::net::Connector as _;
 use onc_rpc_client::transport::tokio::{TokioConnector, TokioIo};
 use tokio::net::TcpStream;
 
-use crate::proto::nfs4::types::{ArgOp, AttrRequest, CompoundArgs, CompoundBuilder, CompoundRes, NFS4_PROC_COMPOUND, NFS4_PROGRAM, NFS4_VERSION, ResOpData, Stateid4};
+use crate::proto::nfs4::types::{ArgOp, AttrRequest, CompoundBuilder, CompoundRes, ResOpData};
 use crate::util::stealth::StealthConfig;
 
 // =============================================================================
 // Nfs4DirectClient  --  pool-free, single-connection NFSv4 client
 // =============================================================================
+
+/// The library client over one connection with no policy of its own.
+type Direct = nfs_v4::Nfs4Client<DirectTransport<TokioIo<TcpStream>>>;
 
 /// NFSv4 client that connects directly to the NFS port without the MOUNT protocol.
 ///
@@ -31,24 +37,47 @@ use crate::util::stealth::StealthConfig;
 /// 1. **Probes** in the scanner and analyzer, and NFSv4 version detection.
 /// 2. **`escape`**: NFSv4 seed gathering and upward (LOOKUPP) traversal.
 ///
-/// Stateless NFSv4.0: no clientid or lease management.  Each COMPOUND is
-/// sent under the credential chosen at connect time (AUTH_NONE or AUTH_SYS)
-/// with a null verifier.
+/// It speaks NFSv4.0 with no clientid or lease, under the credential chosen
+/// at connect time (AUTH_NONE or AUTH_SYS) -- until a server refuses minor
+/// version 0, as one that speaks nothing older than NFSv4.1 does. Then it
+/// opens an NFSv4.1 session on the same connection and carries on in it, so
+/// the callers' probes work against either kind of server. The session and
+/// its client ID are destroyed when the client is dropped.
 pub(crate) struct Nfs4DirectClient {
-    rpc: RpcClient<TokioIo<TcpStream>>,
+    client: Arc<Direct>,
     addr: SocketAddr,
-    proxy: Option<String>,
     /// Timing profile applied before every COMPOUND (Critical Design Rule 10).
     stealth: StealthConfig,
-    /// Auxiliary GIDs (RFC 5531 S14) carried in the AUTH_SYS credential, kept so
-    /// a mid-session `uid`/`gid`/`hostname` reconnect preserves the operator's
-    /// `--aux-gids` (the shadow-GID trick) instead of dropping them.
-    aux_gids: Vec<u32>,
+    /// An NFSv4.1 session has been tried on this connection, successfully or
+    /// not; it is not tried twice.
+    session_tried: bool,
 }
 
 impl std::fmt::Debug for Nfs4DirectClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Nfs4DirectClient").field("addr", &self.addr).finish_non_exhaustive()
+        f.debug_struct("Nfs4DirectClient").field("addr", &self.addr).field("minor_version", &self.client.minor_version()).finish_non_exhaustive()
+    }
+}
+
+impl Drop for Nfs4DirectClient {
+    /// Leave no session behind: destroy it, and its client ID, in the
+    /// background. A client that never left NFSv4.0 has nothing to destroy.
+    fn drop(&mut self) {
+        let Some(session) = self.client.session() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (client, clientid, minor) = (Arc::clone(&self.client), session.clientid(), self.client.minor_version());
+        drop(runtime.spawn(async move {
+            if let Err(e) = client.close_session().await {
+                tracing::debug!(error = %e, "DESTROY_SESSION after an NFSv4.1 probe failed");
+            }
+            if let Err(e) = client.destroy_clientid(clientid, minor).await {
+                tracing::debug!(error = %e, "DESTROY_CLIENTID after an NFSv4.1 probe failed");
+            }
+        }));
     }
 }
 
@@ -69,8 +98,8 @@ impl Nfs4DirectClient {
         tracing::debug!(%addr, "NFSv4 direct connect (AUTH_NONE)");
         let null_auth = onc_rpc_client::rpc::opaque_auth::default();
         let io = Self::connect_tcp(addr, proxy).await?;
-        let rpc = RpcClient::new_with_auth(io, null_auth.clone(), null_auth);
-        Ok(Self { rpc, addr, proxy: proxy.map(String::from), stealth: StealthConfig::none(), aux_gids: Vec::new() })
+        let client = Arc::new(nfs_v4::Nfs4Client::new(DirectTransport::with_auth(io, null_auth.clone(), null_auth)));
+        Ok(Self { client, addr, stealth: StealthConfig::none(), session_tried: false })
     }
 
     /// Connect with AUTH_SYS via an optional SOCKS5 proxy.
@@ -79,25 +108,8 @@ impl Nfs4DirectClient {
         tracing::debug!(%addr, uid, gid, "NFSv4 direct connect (AUTH_SYS)");
         let opaque = AuthSys::new(uid, gid, hostname).to_opaque_auth(crate::proto::auth::next_stamp());
         let io = Self::connect_tcp(addr, proxy).await?;
-        let rpc = RpcClient::new_with_auth(io, opaque, onc_rpc_client::rpc::opaque_auth::default());
-        Ok(Self { rpc, addr, proxy: proxy.map(String::from), stealth: StealthConfig::none(), aux_gids: Vec::new() })
-    }
-
-    /// Connect with AUTH_SYS carrying auxiliary GIDs, via an optional SOCKS5 proxy.
-    ///
-    /// Like `connect_with_auth_proxy` but sends up to 16 supplementary GIDs
-    /// (RFC 5531 S14), for the shadow-GID trick (e.g. `--aux-gids 42` to read
-    /// /etc/shadow without `no_root_squash`). `aux_gids` are the auxiliary groups
-    /// only; the primary `gid` is prepended automatically and the set is
-    /// retained for reconnects.
-    #[expect(dead_code, reason = "no caller: the NFSv4 shell uses the pooled client")]
-    pub(crate) async fn connect_with_groups_proxy(addr: SocketAddr, uid: u32, gid: u32, aux_gids: &[u32], hostname: &str, proxy: Option<&str>) -> anyhow::Result<Self> {
-        use crate::proto::auth::AuthSys;
-        let gids = aux_gids.to_vec();
-        let opaque = AuthSys::with_groups(uid, gid, &gids, hostname).to_opaque_auth(crate::proto::auth::next_stamp());
-        let io = Self::connect_tcp(addr, proxy).await?;
-        let rpc = RpcClient::new_with_auth(io, opaque, onc_rpc_client::rpc::opaque_auth::default());
-        Ok(Self { rpc, addr, proxy: proxy.map(String::from), stealth: StealthConfig::none(), aux_gids: aux_gids.to_vec() })
+        let client = Arc::new(nfs_v4::Nfs4Client::new(DirectTransport::with_auth(io, opaque, onc_rpc_client::rpc::opaque_auth::default())));
+        Ok(Self { client, addr, stealth: StealthConfig::none(), session_tried: false })
     }
 
     /// Attach a stealth profile so each COMPOUND honors the configured pacing.
@@ -107,47 +119,81 @@ impl Nfs4DirectClient {
     /// no stealth; callers with a configured `StealthConfig` chain this after
     /// connecting.
     #[must_use]
-    pub(crate) const fn with_stealth(mut self, stealth: StealthConfig) -> Self {
+    pub(crate) fn with_stealth(mut self, stealth: StealthConfig) -> Self {
         self.stealth = stealth;
         self
     }
 
-    /// Rebuild the RPC credential and reconnect the underlying TCP socket.
-    ///
-    /// Nothing calls it: the v4 shell's `uid`, `gid` and `hostname` commands
-    /// switch identity through the pooled `Nfs4Client` instead. The retained
-    /// `aux_gids` are re-applied (with the possibly-changed primary `gid`) so
-    /// the shadow-GID trick survives a mid-session identity change.
-    #[expect(dead_code, reason = "no caller: the NFSv4 shell uses the pooled client")]
-    pub(crate) async fn reconnect_with_auth(&mut self, uid: u32, gid: u32, hostname: &str) -> anyhow::Result<()> {
-        use crate::proto::auth::AuthSys;
-        let opaque = AuthSys::with_groups(uid, gid, &self.aux_gids, hostname).to_opaque_auth(crate::proto::auth::next_stamp());
-        let io = Self::connect_tcp(self.addr, self.proxy.as_deref()).await?;
-        self.rpc = RpcClient::new_with_auth(io, opaque, onc_rpc_client::rpc::opaque_auth::default());
-        Ok(())
+    /// The minor version this connection has ended up speaking: NFSv4.0, or
+    /// NFSv4.1 once a server refused that.
+    pub(crate) fn minor_version(&self) -> MinorVersion {
+        self.client.minor_version()
+    }
+
+    /// Open an NFSv4.1 session on this connection, once. Returns whether the
+    /// client is in a session afterwards.
+    async fn enter_session(&mut self) -> bool {
+        static PROBES: AtomicU64 = AtomicU64::new(0);
+        if self.client.session().is_some() {
+            return true;
+        }
+        if std::mem::replace(&mut self.session_tried, true) {
+            return false;
+        }
+        // One client ID per probe connection: a shared owner with a fresh
+        // verifier each time would have every probe discard the last one's
+        // session from under it.
+        let owner = format!("{}-probe-{}-{}", crate::proto::nfs4::PROBE_CLIENT_OWNER, std::process::id(), PROBES.fetch_add(1, Ordering::Relaxed));
+        self.stealth.wait().await;
+        match self.client.open_session(&SessionParams::new(owner, MinorVersion::V41)).await {
+            Ok(_session) => {
+                tracing::debug!(addr = %self.addr, "server has no NFSv4.0; continuing in an NFSv4.1 session");
+                true
+            },
+            Err(e) => {
+                tracing::debug!(addr = %self.addr, error = %e, "no NFSv4.1 session either");
+                false
+            },
+        }
     }
 
     /// Send a COMPOUND containing `ops` and return the full response.
     ///
-    /// Uses an empty tag and minorversion=0 (NFSv4.0).
+    /// NFSv4.0 with an empty tag, unless the server has no NFSv4.0: it says
+    /// so with `NFS4ERR_MINOR_VERS_MISMATCH`, and the same operations are
+    /// then sent in an NFSv4.1 session, as every later COMPOUND is. The
+    /// results line up with `ops` either way.
     pub(crate) async fn compound(&mut self, ops: Vec<ArgOp>) -> anyhow::Result<CompoundRes> {
         tracing::debug!(addr = %self.addr, op_count = ops.len(), "NFSv4 COMPOUND");
         // Pace v4 traffic like the v2/v3 clients (Critical Design Rule 10).
         self.stealth.wait().await;
-        let args = CompoundArgs { tag: String::new(), minorversion: 0, ops };
-        self.rpc.call::<CompoundArgs, CompoundRes>(NFS4_PROGRAM, NFS4_VERSION, NFS4_PROC_COMPOUND, &args).await.context("NFSv4 COMPOUND")
+        if self.client.session().is_some() {
+            return self.client.compound(ops).await.context("NFSv4 COMPOUND");
+        }
+        let res = self.client.compound(ops.clone()).await.context("NFSv4 COMPOUND")?;
+        if res.nfs_status() == Nfs4Status::MinorVersMismatch && self.enter_session().await {
+            self.stealth.wait().await;
+            return self.client.compound(ops).await.context("NFSv4.1 COMPOUND");
+        }
+        Ok(res)
     }
 
-    /// Send a COMPOUND with minorversion=1 (NFSv4.1).
+    /// Send `ops` as NFSv4.1.
     ///
-    /// `EXCHANGE_ID` (op 42, RFC 5661 S18.35) and other v4.1 operations require
-    /// minorversion=1 in the COMPOUND tag; v4.0-only servers reject them with
-    /// `NFS4ERR_MINOR_VERS_MISMATCH` or `NFS4ERR_OP_ILLEGAL`.
+    /// The operations that set a session up or tear it down go as they are,
+    /// alone in their COMPOUND (RFC 8881 sec. 18.35.3). Everything else
+    /// needs a session, so one is opened first; if the server will not
+    /// give one, the operations are sent bare and the server's refusal is
+    /// the answer.
     pub(crate) async fn compound_v41(&mut self, ops: Vec<ArgOp>) -> anyhow::Result<CompoundRes> {
         tracing::debug!(addr = %self.addr, op_count = ops.len(), "NFSv4.1 COMPOUND");
+        let sessionless = matches!(ops.as_slice(), [ArgOp::ExchangeId { .. } | ArgOp::CreateSession { .. } | ArgOp::DestroySession { .. } | ArgOp::BindConnToSession { .. } | ArgOp::DestroyClientid { .. }]);
+        if !sessionless && self.enter_session().await {
+            self.stealth.wait().await;
+            return self.client.compound(ops).await.context("NFSv4.1 COMPOUND");
+        }
         self.stealth.wait().await;
-        let args = CompoundArgs { tag: String::new(), minorversion: 1, ops };
-        self.rpc.call::<CompoundArgs, CompoundRes>(NFS4_PROGRAM, NFS4_VERSION, NFS4_PROC_COMPOUND, &args).await.context("NFSv4.1 COMPOUND")
+        self.client.compound_raw(MinorVersion::V41.as_u32(), ops).await.context("NFSv4.1 COMPOUND")
     }
 
     /// Retrieve the root file handle bytes via PUTROOTFH + GETFH.
@@ -173,27 +219,6 @@ impl Nfs4DirectClient {
             return self.get_root_fh().await;
         }
         let mut b = CompoundBuilder::new().putrootfh();
-        for &c in components {
-            b = b.lookup(c);
-        }
-        let res = self.compound(b.getfh().build()).await?;
-        anyhow::ensure!(res.status == 0, "LOOKUP failed: NFSv4 status={}", res.status);
-        match res.results.last().map(|op| &op.data) {
-            Some(ResOpData::Fh(fh)) => Ok(fh.clone()),
-            _ => anyhow::bail!("GETFH result missing after LOOKUP chain"),
-        }
-    }
-
-    /// Navigate to `components` starting from an arbitrary file handle.
-    ///
-    /// Like `lookup_fh` but uses PUTFH instead of PUTROOTFH, enabling
-    /// relative path resolution from the current working directory.
-    #[expect(dead_code, reason = "no caller: escape takes its NFSv4 seeds through the pooled client")]
-    pub(crate) async fn lookup_from_fh(&mut self, start_fh: &[u8], components: &[&str]) -> anyhow::Result<Vec<u8>> {
-        if components.is_empty() {
-            return Ok(start_fh.to_vec());
-        }
-        let mut b = CompoundBuilder::new().putfh(start_fh.to_vec());
         for &c in components {
             b = b.lookup(c);
         }
@@ -231,7 +256,7 @@ impl Nfs4DirectClient {
         let mut cookie: u64 = 0;
         // RFC 7530 S16.24: first call sends cookieverf=0; subsequent calls echo
         // the server's verifier so it can detect directory mutations between pages.
-        let mut cookieverf: u64 = 0;
+        let mut cookieverf = [0u8; 8];
         loop {
             let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Readdir { cookie, cookieverf, dircount: 4096, maxcount: 65536, attr_request: AttrRequest::empty() }];
             let res = self.compound(ops).await?;
@@ -241,7 +266,7 @@ impl Nfs4DirectClient {
                 _ => anyhow::bail!("READDIR result missing or wrong type"),
             };
             // Echo the server's verifier on the next continuation call.
-            cookieverf = u64::from_be_bytes(server_verf);
+            cookieverf = server_verf;
             // An empty page means no forward progress is possible (no cookie to
             // resume from); stop rather than re-issue the same request forever.
             let Some(last_cookie) = entries.last().map(|e| e.cookie) else { break };
@@ -266,20 +291,5 @@ impl Nfs4DirectClient {
             cookie = last_cookie;
         }
         Ok(names)
-    }
-
-    /// Read a chunk of file data from `file_fh` at `offset`.
-    ///
-    /// Returns `(data, eof)`.  The anonymous stateid (all zeros, RFC 7530 S9.1.4.3)
-    /// allows reading without a prior OPEN call on most servers.
-    #[expect(dead_code, reason = "no caller: the NFSv4 shell uses the pooled client")]
-    pub(crate) async fn read_chunk(&mut self, file_fh: &[u8], offset: u64, count: u32) -> anyhow::Result<(Vec<u8>, bool)> {
-        let ops = vec![ArgOp::Putfh(file_fh.to_vec()), ArgOp::Read { stateid: Stateid4::ANONYMOUS.to_bytes(), offset, count }];
-        let res = self.compound(ops).await?;
-        anyhow::ensure!(res.status == 0, "READ failed: NFSv4 status={}", res.status);
-        match res.results.get(1).map(|op| &op.data) {
-            Some(ResOpData::Read { eof, data }) => Ok((data.clone(), *eof)),
-            _ => anyhow::bail!("READ result missing or wrong type"),
-        }
     }
 }

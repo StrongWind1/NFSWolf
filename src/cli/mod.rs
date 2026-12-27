@@ -112,12 +112,14 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_name = "PORT", help_heading = H_NETWORK)]
     pub nfs_port: Option<u16>,
 
-    /// NFS protocol version to use (2, 3, or 4). Applies to `shell` and
-    /// `mount`; otherwise auto-detected from the server, and -- with --handle
-    /// -- inferred from the handle format first (a non-32-byte handle cannot be
-    /// NFSv2). Ignored by subcommands that open no versioned NFS session.
-    #[arg(long, global = true, value_name = "VER", value_parser = clap::value_parser!(u32).range(2..=4), help_heading = H_NETWORK)]
-    pub nfs_version: Option<u32>,
+    /// NFS protocol version to use: 2, 3, 4 (NFSv4.0), 4.1 or 4.2. Applies to
+    /// `shell` and `mount`; otherwise auto-detected from the server, and --
+    /// with --handle -- inferred from the handle format first (a non-32-byte
+    /// handle cannot be NFSv2). 4.1 and 4.2 run in a session, which the tool
+    /// opens, keeps alive and closes. Ignored by subcommands that open no
+    /// versioned NFS session.
+    #[arg(long, global = true, value_name = "VER", help_heading = H_NETWORK)]
+    pub nfs_version: Option<NfsVersion>,
 
     /// Override the mount-daemon port (skip portmapper GETPORT). Applies to
     /// every MOUNT call in every subcommand.
@@ -267,6 +269,47 @@ pub(crate) struct CompletionsArgs {
     pub shell: clap_complete::Shell,
 }
 
+/// An NFS protocol version the operator can ask for with `--nfs-version`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NfsVersion {
+    /// NFSv2 (RFC 1094).
+    V2,
+    /// NFSv3 (RFC 1813).
+    V3,
+    /// NFSv4, in the given minor version (RFC 7530, 8881, 7862).
+    V4(nfs_v4::MinorVersion),
+}
+
+impl std::str::FromStr for NfsVersion {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        use nfs_v4::MinorVersion;
+        match s {
+            "2" => Ok(Self::V2),
+            "3" => Ok(Self::V3),
+            // A bare 4 is NFSv4.0, as it always was: the minor version is
+            // never negotiated behind the operator's back.
+            "4" | "4.0" => Ok(Self::V4(MinorVersion::V40)),
+            "4.1" => Ok(Self::V4(MinorVersion::V41)),
+            "4.2" => Ok(Self::V4(MinorVersion::V42)),
+            other => Err(format!("{other:?} is not an NFS version; use 2, 3, 4, 4.1 or 4.2")),
+        }
+    }
+}
+
+impl std::fmt::Display for NfsVersion {
+    /// The version as `--nfs-version` takes it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::V2 => f.write_str("2"),
+            Self::V3 => f.write_str("3"),
+            Self::V4(nfs_v4::MinorVersion::V40) => f.write_str("4"),
+            Self::V4(minor) => write!(f, "4.{}", minor.as_u32()),
+        }
+    }
+}
+
 /// Global options extracted from the top-level CLI for passing to subcommands.
 #[derive(Debug, Clone)]
 pub(crate) struct GlobalOpts {
@@ -286,8 +329,8 @@ pub(crate) struct GlobalOpts {
     pub timeout: Option<u64>,
     /// Override NFS port (skip portmapper) when set.
     pub nfs_port: Option<u16>,
-    /// Explicit NFS protocol version (2/3/4); `None` means auto-detect.
-    pub nfs_version: Option<u32>,
+    /// Explicit NFS protocol version; `None` means auto-detect.
+    pub nfs_version: Option<NfsVersion>,
     /// Override mount-daemon port (skip portmapper) when set.
     pub mount_port: Option<u16>,
     /// Override portmapper/rpcbind port when set.
@@ -372,4 +415,26 @@ pub(crate) fn emit_replay(globals: &GlobalOpts) {
         return;
     }
     eprintln!("# rerun: nfswolf {}", argv.join(" "));
+}
+
+#[cfg(test)]
+mod tests {
+    use nfs_v4::MinorVersion;
+
+    use super::NfsVersion;
+
+    /// A bare 4 stays NFSv4.0, as it was before the tool spoke 4.1 and 4.2.
+    #[test]
+    fn nfs_versions_parse_and_print_as_the_flag_takes_them() {
+        let cases = [("2", NfsVersion::V2), ("3", NfsVersion::V3), ("4", NfsVersion::V4(MinorVersion::V40)), ("4.1", NfsVersion::V4(MinorVersion::V41)), ("4.2", NfsVersion::V4(MinorVersion::V42))];
+        for (text, version) in cases {
+            assert_eq!(text.parse::<NfsVersion>(), Ok(version));
+            assert_eq!(version.to_string(), text, "what is printed is what the flag takes");
+        }
+        assert_eq!("4.0".parse::<NfsVersion>(), Ok(NfsVersion::V4(MinorVersion::V40)));
+        for bad in ["", "1", "5", "4.3", "v4", "4.", " 4"] {
+            assert!(bad.parse::<NfsVersion>().is_err(), "{bad:?}");
+        }
+        assert_eq!("9".parse::<NfsVersion>().unwrap_err(), "\"9\" is not an NFS version; use 2, 3, 4, 4.1 or 4.2");
+    }
 }

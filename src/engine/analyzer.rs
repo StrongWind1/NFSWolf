@@ -2096,7 +2096,7 @@ async fn probe_pnfs_topology(addr: SocketAddr, nfs_port: u16, findings: &mut Vec
     client = client.with_stealth(stealth.clone());
 
     // Step 1: EXCHANGE_ID to check v4.1 support and pNFS MDS flag.
-    let eid_ops = CompoundBuilder::new().exchange_id("nfswolf").build();
+    let eid_ops = CompoundBuilder::new().exchange_id(crate::proto::nfs4::PROBE_CLIENT_OWNER, crate::proto::nfs4::PROBE_CLIENT_VERIFIER).build();
     let eid_res = tokio::time::timeout(timeout, client.compound_v41(eid_ops)).await;
     let Ok(Ok(eid_res)) = eid_res else { return };
     if eid_res.status != 0 {
@@ -2114,8 +2114,8 @@ async fn probe_pnfs_topology(addr: SocketAddr, nfs_port: u16, findings: &mut Vec
     }
 
     // Step 2: GETDEVICELIST to enumerate pNFS data-server device IDs.
-    // LAYOUT4_NFSV4_1_FILES = 1 (RFC 5661 S13.1).
-    let gdl_ops = CompoundBuilder::new().putrootfh().getdevicelist(1).build();
+    // LAYOUT4_NFSV4_1_FILES (RFC 5661 S13.1).
+    let gdl_ops = CompoundBuilder::new().putrootfh().getdevicelist(nfs_v4::LayoutType4::NfsV41Files).build();
     let gdl_res = tokio::time::timeout(timeout, client.compound_v41(gdl_ops)).await;
     let (device_count, device_ids_hex): (usize, Vec<String>) = match gdl_res {
         Ok(Ok(ref res)) if res.status == 0 => match res.results.get(1).map(|op| &op.data) {
@@ -2344,7 +2344,7 @@ async fn check_nfs4_xattrs(addr: SocketAddr, nfs_port: u16, export_path: &str, f
     }
     // OPENATTR changes the current FH to the named attribute directory.
     // READDIR on the named attribute directory to list xattr names.
-    let ops = b.openattr(false).readdir(0, 0, 4096, 65536, AttrRequest::empty()).build();
+    let ops = b.openattr(false).readdir(0, [0; 8], 4096, 65536, AttrRequest::empty()).build();
 
     let result = tokio::time::timeout(timeout, client.compound(ops)).await;
     let Ok(Ok(res)) = result else { return };
@@ -2612,7 +2612,7 @@ async fn probe_exchange_id(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>,
     let transport = DirectTransport::with_auth(TokioIo::new(stream), null_auth.clone(), null_auth);
 
     // Build a minorversion=1 COMPOUND with just EXCHANGE_ID.
-    let ops = CompoundBuilder::new().exchange_id("nfswolf").build();
+    let ops = CompoundBuilder::new().exchange_id(crate::proto::nfs4::PROBE_CLIENT_OWNER, crate::proto::nfs4::PROBE_CLIENT_VERIFIER).build();
     let args = CompoundArgs { tag: String::new(), minorversion: 1, ops };
 
     let result = tokio::time::timeout(timeout, transport.call::<CompoundArgs, CompoundRes>(NFS4_PROGRAM, NFS4_VERSION, NFS4_PROC_COMPOUND, &args)).await;
@@ -2646,9 +2646,9 @@ async fn probe_exchange_id(addr: SocketAddr, nfs_port: u16, proxy: Option<&str>,
     let extras_str = if extras.is_empty() { String::new() } else { format!(", {}", extras.join("+")) };
 
     // Extract the implementation identity (0 or 1 element per the RFC).
-    let fingerprint = if let Some(id) = impl_id.first() {
+    let fingerprint = if let Some(id) = impl_id {
         // Format the build date if it looks like a real epoch timestamp.
-        let date_str = if id.date.0 > 0 { format_epoch(id.date.0) } else { String::new() };
+        let date_str = u64::try_from(id.date.seconds).ok().filter(|secs| *secs > 0).map_or_else(String::new, format_epoch);
 
         if date_str.is_empty() { format!("{} [{}] (EXCHANGE_ID{extras_str})", id.name, id.domain) } else { format!("{} [{}] (built {}, EXCHANGE_ID{extras_str})", id.name, id.domain, date_str) }
     } else {
@@ -2671,10 +2671,6 @@ fn format_epoch(secs: u64) -> String {
 /// RFC 1813 S3.3.19 (FSINFO) filesystem properties bitmask constants.
 const FSF3_LINK: u32 = 0x0001;
 const FSF3_SYMLINK: u32 = 0x0002;
-#[expect(dead_code, reason = "referenced in evidence formatting only")]
-const FSF3_HOMOGENEOUS: u32 = 0x0008;
-#[expect(dead_code, reason = "referenced in evidence formatting only")]
-const FSF3_CANSETTIME: u32 = 0x0010;
 
 /// Extract FSINFO `time_delta` and properties bitmask.
 ///
@@ -3175,7 +3171,7 @@ async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &
             break;
         }
 
-        let ops = vec![ArgOp::Putfh(parent_fh.clone()), ArgOp::Readdir { cookie: 0, cookieverf: 0, dircount: 4096, maxcount: 65536, attr_request: AttrRequest::empty() }];
+        let ops = vec![ArgOp::Putfh(parent_fh.clone()), ArgOp::Readdir { cookie: 0, cookieverf: [0; 8], dircount: 4096, maxcount: 65536, attr_request: AttrRequest::empty() }];
         let names: Vec<String> = match client.compound(ops).await {
             Ok(res) if res.status == 0 => match res.results.get(1).map(|op| &op.data) {
                 Some(ResOpData::Readdir { entries, .. }) => entries.iter().map(|e| e.name.clone()).filter(|n| n != "." && n != "..").collect(),

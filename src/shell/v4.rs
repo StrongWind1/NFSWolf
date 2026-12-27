@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use nfs_v4::client::Nfs4Error;
-use nfs_v4::wire::{ArgOp, AttrRequest, CreateMode4, CreateType4, Fattr4, OpenClaim4, OpenFlag4, ResOpData, Stateid4};
-use nfs_v4::{Nfs4FileInfo, Nfs4FileType, Nfs4Session, Nfs4Status};
+use nfs_v4::wire::{ArgOp, AttrRequest, CreateType4, Fattr4, ResOpData, Stateid4};
+use nfs_v4::{Nfs4FileInfo, Nfs4FileType, Nfs4Session, Nfs4Status, OpenRequest, StableHow4};
 use onc_xdr::Pack;
 
 use crate::proto::nfs4::{Nfs4Client, PooledNfs4 as _};
@@ -26,9 +26,12 @@ static V4_INSTANCE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// NFSv4 backend wrapping a pooled `Nfs4Client` with lazy session establishment.
 ///
 /// READ uses the anonymous stateid and WRITE the anonymous or read-bypass
-/// stateid, so neither needs an OPEN. Creating a file lazily creates an
-/// `Nfs4Session` on first use for the OPEN(CREATE) + `OPEN_CONFIRM` + CLOSE it
-/// needs.
+/// stateid, so neither needs an OPEN -- on a server that allows it. Some do
+/// not: a server with mandatory share reservations answers `NFS4ERR_LOCKED`.
+/// In NFSv4.1 and 4.2 a file can be opened by its handle, so there such a
+/// server gets a real open, kept in [`FileOpens`]. Creating a file lazily
+/// creates an `Nfs4Session` on first use for the OPEN(CREATE) +
+/// `OPEN_CONFIRM` + CLOSE it needs.
 pub(crate) struct V4Ops {
     client: Arc<Nfs4Client>,
     /// Lazily initialized session for the stateful `OPEN/OPEN_CONFIRM/CLOSE` of file creation.
@@ -41,11 +44,122 @@ pub(crate) struct V4Ops {
     /// them; see `V3Ops`'s field of the same name for why one value serves the
     /// session.
     io_sizes: std::sync::OnceLock<IoSizes>,
+    /// Opens held for a server that will not do I/O without one.
+    opens: Arc<FileOpens>,
+}
+
+/// Most opens [`FileOpens`] holds at once. The oldest is closed to make
+/// room; all of them go when the session's client ID is destroyed.
+const MAX_FILE_OPENS: usize = 16;
+
+/// The open-owner name the cached opens are made under. In a session it
+/// labels the owner and nothing more (RFC 8881 sec. 8.13).
+const FILE_OPENS_OWNER: &str = "nfswolf-io";
+
+/// One open [`FileOpens`] holds: whose it is, and of what.
+struct HeldOpen {
+    fh: Vec<u8>,
+    uid: u32,
+    gid: u32,
+    open: nfs_v4::OpenState,
+    /// The client it was opened through, to close it as the same identity.
+    client: Nfs4Client,
+}
+
+/// Opens kept for a server that serves READ and WRITE only under one.
+///
+/// The shell's I/O is by file handle and offset, with several calls in
+/// flight for one file, so an open cannot be made and closed around each
+/// call: closing one would take the stateid from under the others (a server
+/// keeps one open per owner and file). The open is made once and kept, per
+/// file and identity, and closed when it is the oldest of too many or when
+/// the shell or mount ends ([`close_all`](Self::close_all)): an open left
+/// behind keeps its share reservation on the server until the lease runs
+/// out, and keeps the client ID from being destroyed.
+#[derive(Default)]
+pub(crate) struct FileOpens {
+    /// The server has refused a special stateid once; do not ask again.
+    needed: std::sync::atomic::AtomicBool,
+    held: tokio::sync::Mutex<std::collections::VecDeque<HeldOpen>>,
+}
+
+impl FileOpens {
+    fn needed(&self) -> bool {
+        self.needed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether `e` is a server saying a special stateid will not do, in a
+    /// minor version where the answer is to open the file by its handle.
+    fn asks_for_open<E>(&self, client: &Nfs4Client, e: &Nfs4Error<E>) -> bool {
+        let asks = client.minor_version() >= nfs_v4::MinorVersion::V41 && matches!(e.nfs_status(), Some(Nfs4Status::Locked | Nfs4Status::Openmode | Nfs4Status::BadStateid));
+        if asks {
+            self.needed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        asks
+    }
+
+    /// An open of `fh` with at least `access`, as `client`'s identity: the
+    /// one held, or a new one (`CLAIM_FH`, RFC 8881 sec. 18.16.3).
+    async fn open_for(&self, client: &Nfs4Client, fh: &[u8], access: u32) -> anyhow::Result<nfs_v4::OpenState> {
+        let (uid, gid) = (client.uid(), client.gid());
+        let mut held = self.held.lock().await;
+        let mine = held.iter().position(|h| h.fh == fh && (h.uid, h.gid) == (uid, gid));
+        if let Some(open) = mine.and_then(|i| held.get(i)).map(|h| &h.open).filter(|open| open.share_access & access == access) {
+            return Ok(open.clone());
+        }
+        // A second OPEN by the same owner widens the first, so ask for what
+        // the held one had as well as what is wanted now.
+        let had = mine.and_then(|i| held.remove(i)).map_or(0, |h| h.open.share_access);
+        let owner = client.state_owner(FILE_OPENS_OWNER).await.map_err(|e| v4_err(&e))?;
+        let (open, _info) = client.open(&owner, fh, OpenRequest::by_filehandle(access | had)).await.map_err(|e| v4_err(&e))?;
+        let opener = client.with_credential(client.transport().credential().clone(), uid, gid);
+        held.push_back(HeldOpen { fh: fh.to_vec(), uid, gid, open: open.clone(), client: opener });
+        if held.len() > MAX_FILE_OPENS
+            && let Some(oldest) = held.pop_front()
+        {
+            Self::close(&oldest).await;
+        }
+        Ok(open)
+    }
+
+    /// CLOSE one held open, as the identity that opened it. Best effort: a
+    /// server that has already let go of it is not an error.
+    async fn close(held: &HeldOpen) {
+        match held.client.state_owner(FILE_OPENS_OWNER).await {
+            Ok(owner) => {
+                if let Err(e) = held.client.close_file(&owner, &held.open).await {
+                    tracing::debug!(error = %e, "CLOSE of a held NFSv4 open failed");
+                }
+            },
+            Err(e) => tracing::debug!(error = %e, "no owner to close a held NFSv4 open under"),
+        }
+    }
+
+    /// CLOSE every held open. Call before the session is destroyed.
+    pub(crate) async fn close_all(&self) {
+        let held: Vec<HeldOpen> = self.held.lock().await.drain(..).collect();
+        for open in &held {
+            Self::close(open).await;
+        }
+    }
+
+    /// Drop the open held for `fh` without closing it: the server has said
+    /// its stateid is no longer good.
+    async fn forget(&self, client: &Nfs4Client, fh: &[u8]) {
+        let (uid, gid) = (client.uid(), client.gid());
+        self.held.lock().await.retain(|h| !(h.fh == fh && (h.uid, h.gid) == (uid, gid)));
+    }
 }
 
 impl V4Ops {
     pub(crate) fn new(client: Arc<Nfs4Client>) -> Self {
-        Self { client, session: tokio::sync::Mutex::new(None), cred_cache: CredCache::new(), instance_id: V4_INSTANCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), io_sizes: std::sync::OnceLock::new() }
+        Self { client, session: tokio::sync::Mutex::new(None), cred_cache: CredCache::new(), instance_id: V4_INSTANCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), io_sizes: std::sync::OnceLock::new(), opens: Arc::new(FileOpens::default()) }
+    }
+
+    /// The opens this backend and every identity derived from it hold, for
+    /// closing them when the shell or mount ends.
+    pub(crate) fn file_opens(&self) -> Arc<FileOpens> {
+        Arc::clone(&self.opens)
     }
 
     /// The pooled client re-keyed to `id` (UID, primary GID, supplementary groups).
@@ -60,8 +174,11 @@ impl V4Ops {
             // Each V4Ops instance uses a unique client name so ephemeral instances
             // from with_credential() get distinct server-side clientids and
             // don't stomp each other's seqid counters (NFS4ERR_BAD_SEQID).
+            // In an NFSv4.1 or 4.2 session the name only labels the
+            // open-owner: the client ID is the session's, there is no seqid
+            // to stomp on, and no round trip is needed.
             let client_name = format!("nfswolf-{}", self.instance_id);
-            let sess = self.client.establish(&client_name, "0.0.0.0.0.0").await.map_err(|e| v4_err(&e))?;
+            let sess = self.client.state_owner(&client_name).await.map_err(|e| v4_err(&e))?;
             *guard = Some(sess);
         }
         Ok(())
@@ -69,9 +186,9 @@ impl V4Ops {
 
     /// OPEN(CREATE) + `OPEN_CONFIRM` + CLOSE on the current session.
     ///
-    /// Each seqid-bearing reply is recorded against the session, so a COMPOUND
-    /// that failed before OPEN ran (a stale directory handle, say) does not
-    /// leave the client's sequence ahead of the server's (RFC 7530
+    /// The library records each seqid-bearing reply against the session, so a
+    /// COMPOUND that failed before OPEN ran (a stale directory handle, say)
+    /// does not leave the client's sequence ahead of the server's (RFC 7530
     /// sec. 9.1.7). If the server says the session's sequence or clientid is
     /// no longer valid, the session is dropped and `SessionLost` returned so
     /// the caller can retry on a fresh one.
@@ -81,54 +198,21 @@ impl V4Ops {
         let Some(session) = guard.as_ref() else {
             anyhow::bail!("session establishment failed unexpectedly");
         };
-        let attrs_bytes = pack_fattr4(&fattr4_new_file(mode));
-        let seqid = session.current_seqid();
-        let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Open { seqid, share_access: 3, share_deny: 0, owner: session.open_owner().clone(), openhow: OpenFlag4::Create { mode: CreateMode4::Unchecked, attrs: attrs_bytes }, claim: OpenClaim4::Null(name.to_owned()) }, ArgOp::Getfh];
-        let res = self.client.compound(ops).await.map_err(rpc_err)?;
-        session.record_outcome(&res, 1);
-        if res.status != 0 {
-            if session_lost(res.status) {
+        // UNCHECKED4 create, opened for writing; the library confirms the
+        // open when the server asks and records each seqid-bearing reply.
+        let state = match self.client.open(session, &dir.0, OpenRequest::create(name, fattr4_new_file(mode))).await {
+            Ok((state, _info)) => state,
+            Err(e) if e.nfs_status().is_some_and(|status| session_lost(status.as_u32())) => {
                 *guard = None;
                 return Ok(OpenCreate::SessionLost);
-            }
-            anyhow::bail!("OPEN(CREATE) failed: {}", Nfs4Status::from_u32(res.status));
-        }
-        let (stateid, rflags) = match res.results.get(1).map(|op| &op.data) {
-            Some(ResOpData::Open { stateid, rflags, .. }) => (*stateid, *rflags),
-            _ => anyhow::bail!("OPEN result missing"),
-        };
-        let fh = match res.results.get(2).map(|op| &op.data) {
-            Some(ResOpData::Fh(fh)) => fh.clone(),
-            _ => anyhow::bail!("GETFH result missing after OPEN"),
-        };
-        // OPEN_CONFIRM if requested (OPEN4_RESULT_CONFIRM, RFC 7530 sec. 16.16.5).
-        let final_stateid = if rflags & 0x0002 != 0 {
-            let confirm_seqid = session.current_seqid();
-            let cres = self.client.compound(vec![ArgOp::Putfh(fh.clone()), ArgOp::OpenConfirm { stateid: stateid.to_bytes(), seqid: confirm_seqid }]).await.map_err(rpc_err)?;
-            session.record_outcome(&cres, 1);
-            if cres.status != 0 {
-                // The file exists now; a retry's UNCHECKED4 OPEN simply opens it.
-                if session_lost(cres.status) {
-                    *guard = None;
-                    return Ok(OpenCreate::SessionLost);
-                }
-                anyhow::bail!("OPEN_CONFIRM failed: {}", Nfs4Status::from_u32(cres.status));
-            }
-            match cres.results.get(1).map(|op| &op.data) {
-                Some(ResOpData::Stateid(sid)) => *sid,
-                _ => stateid,
-            }
-        } else {
-            stateid
+            },
+            Err(e) => return Err(v4_err(&e).context("OPEN(CREATE) failed")),
         };
         // CLOSE the open state -- it was only needed to create the file. A
-        // failure is not fatal (the file exists), but its outcome still moves
-        // the sequence.
-        let close_seqid = session.current_seqid();
-        if let Ok(cres) = self.client.compound(vec![ArgOp::Putfh(fh.clone()), ArgOp::Close { seqid: close_seqid, stateid: final_stateid.to_bytes() }]).await {
-            session.record_outcome(&cres, 1);
-        }
-        Ok(OpenCreate::Created(ShellHandle(fh)))
+        // failure is not fatal (the file exists); its outcome still moves
+        // the sequence, which close_file records.
+        drop(self.client.close_file(session, &state).await);
+        Ok(OpenCreate::Created(ShellHandle(state.fh)))
     }
 }
 
@@ -266,13 +350,6 @@ fn fattr4_with_owner(uid: Option<u32>, gid: Option<u32>) -> Fattr4 {
         xdr_encode_string(&mut attrvals, &g.to_string());
     }
     Fattr4 { bitmap: AttrRequest { words: vec![0, w1] }, attrvals }
-}
-
-/// Pre-encode an `Fattr4` into raw bytes suitable for `OpenFlag4::Create`.
-fn pack_fattr4(fattr: &Fattr4) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(fattr.packed_size());
-    drop(fattr.pack(&mut buf));
-    buf
 }
 
 #[cfg(target_os = "linux")]
@@ -454,7 +531,8 @@ impl ShellOps for V4Ops {
             |id| {
                 let c = self.make_v4(&id);
                 let h = handle_bytes.clone();
-                async move { read_at_v4(&c, &h, offset, count).await }
+                let opens = Arc::clone(&self.opens);
+                async move { read_at_v4(&opens, &c, &h, offset, count).await }
             },
             "NFS4ERR_ACCESS: permission denied reading file chunk",
         )
@@ -462,11 +540,11 @@ impl ShellOps for V4Ops {
     }
 
     async fn write_chunk(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<u32> {
-        Ok(self.write_v4(fh, offset, data, FILE_SYNC4).await?.count)
+        Ok(self.write_v4(fh, offset, data, StableHow4::FileSync).await?.count)
     }
 
     async fn write_unstable(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<WriteReply> {
-        self.write_v4(fh, offset, data, UNSTABLE4).await
+        self.write_v4(fh, offset, data, StableHow4::Unstable).await
     }
 
     async fn io_sizes(&self, fh: &ShellHandle) -> IoSizes {
@@ -657,6 +735,8 @@ impl ShellOps for V4Ops {
     fn with_credential(&self, id: &Identity, hostname: &str) -> Self {
         let mut ops = Self::new(Arc::new(self.client.with_credential(id.credential(hostname), id.uid, id.gid)));
         ops.cred_cache = self.cred_cache.sharing_observations();
+        // One set of held opens, so that one teardown closes them all.
+        ops.opens = Arc::clone(&self.opens);
         ops
     }
 }
@@ -667,29 +747,44 @@ impl V4Ops {
     /// Tries the anonymous stateid first (knfsd allows it for AUTH_SYS with
     /// `no_root_squash`). If that is rejected (`NFS4ERR_OPENMODE` etc.) it falls
     /// back to the read-bypass stateid (seqid=0xFFFFFFFF, other=0xFF), which
-    /// bypasses share reservations on some servers: NFSv4.0 cannot OPEN by
-    /// file handle (`CLAIM_FH` is v4.1 only), so this is the best effort.
-    async fn write_v4(&self, fh: &ShellHandle, offset: u64, data: &[u8], stable: u32) -> anyhow::Result<WriteReply> {
-        let mut last_status = 0;
-        for stateid in [Stateid4::ANONYMOUS, Stateid4::READ_BYPASS] {
-            let ops = vec![ArgOp::Putfh(fh.0.clone()), ArgOp::Write { stateid: stateid.to_bytes(), offset, stable, data: data.to_vec() }];
-            let res = self.client.compound(ops).await.map_err(rpc_err)?;
-            if res.status != 0 {
-                last_status = res.status;
-                continue;
+    /// bypasses share reservations on some servers. NFSv4.0 cannot OPEN by
+    /// file handle, so there that is the best effort; NFSv4.1 and 4.2 can
+    /// (`CLAIM_FH`), and a server that insists on an open gets one.
+    async fn write_v4(&self, fh: &ShellHandle, offset: u64, data: &[u8], stable: StableHow4) -> anyhow::Result<WriteReply> {
+        let reply = |(count, committed, writeverf): (u32, StableHow4, [u8; 8])| WriteReply { count, stable: committed != StableHow4::Unstable, verifier: Some(writeverf) };
+        if !self.opens.needed() {
+            let mut last_status = Nfs4Status::Ok;
+            let mut asks_for_open = false;
+            for stateid in [Stateid4::ANONYMOUS, Stateid4::READ_BYPASS] {
+                match self.client.write_at(&fh.0, stateid, offset, stable, data).await {
+                    Ok(written) => return Ok(reply(written)),
+                    Err(e @ Nfs4Error::Status(status)) => {
+                        last_status = status;
+                        asks_for_open |= self.opens.asks_for_open(&self.client, &e);
+                    },
+                    Err(e) => return Err(v4_err(&e)),
+                }
             }
-            return match res.results.get(1).map(|op| &op.data) {
-                Some(ResOpData::WriteRes { count, committed, writeverf }) => Ok(WriteReply { count: *count, stable: *committed != UNSTABLE4, verifier: Some(*writeverf) }),
-                _ => anyhow::bail!("WRITE result missing"),
-            };
+            if !asks_for_open {
+                anyhow::bail!("WRITE failed: {last_status} (server requires OPEN but file handle parent is unknown)");
+            }
         }
-        anyhow::bail!("WRITE failed: {} (server requires OPEN but file handle parent is unknown)", Nfs4Status::from_u32(last_status))
+        // Under an open, held for the calls that follow. Twice at most: an
+        // open the server has forgotten is made again once.
+        let mut reopened = false;
+        loop {
+            let open = self.opens.open_for(&self.client, &fh.0, nfs_v4::wire::OPEN4_SHARE_ACCESS_WRITE).await?;
+            match self.client.write_via_open(&open, offset, stable, data).await {
+                Ok(written) => return Ok(reply(written)),
+                Err(Nfs4Error::Status(status)) if !reopened && status.is_stateid_error() => {
+                    self.opens.forget(&self.client, &fh.0).await;
+                    reopened = true;
+                },
+                Err(e) => return Err(v4_err(&e)),
+            }
+        }
     }
 }
-
-/// `stable_how4` values (RFC 7530 sec. 16.36.1).
-const UNSTABLE4: u32 = 0;
-const FILE_SYNC4: u32 = 2;
 
 // --- Free helper functions for credential-escalated operations ---------------
 
@@ -733,9 +828,30 @@ async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &She
     Ok(result)
 }
 
-async fn read_at_v4(client: &Nfs4Client, fh: &[u8], offset: u64, count: u32) -> anyhow::Result<ReadReply> {
-    let (data, eof) = client.read_chunk(fh, offset, count).await.map_err(|e| v4_err(&e))?;
-    Ok(ReadReply { data, eof })
+/// READ under the anonymous stateid, or under an open when the server will
+/// have nothing else.
+async fn read_at_v4(opens: &FileOpens, client: &Nfs4Client, fh: &[u8], offset: u64, count: u32) -> anyhow::Result<ReadReply> {
+    if !opens.needed() {
+        match client.read_chunk(fh, offset, count).await {
+            Ok((data, eof)) => return Ok(ReadReply { data, eof }),
+            Err(e) if opens.asks_for_open(client, &e) => {},
+            Err(e) => return Err(v4_err(&e)),
+        }
+    }
+    // Twice at most: a held open the server has forgotten -- the session was
+    // replaced -- is opened again once.
+    let mut reopened = false;
+    loop {
+        let open = opens.open_for(client, fh, nfs_v4::wire::OPEN4_SHARE_ACCESS_READ).await?;
+        match client.read_via_open(&open, offset, count).await {
+            Ok((data, eof)) => return Ok(ReadReply { data, eof }),
+            Err(Nfs4Error::Status(status)) if !reopened && status.is_stateid_error() => {
+                opens.forget(client, fh).await;
+                reopened = true;
+            },
+            Err(e) => return Err(v4_err(&e)),
+        }
+    }
 }
 
 // --- Remote completion for tab-complete in the v4 shell ----------------------
