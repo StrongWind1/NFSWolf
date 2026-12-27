@@ -49,6 +49,12 @@ pub(crate) fn run(args: &DecodeArgs) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Windows NFS (Services for NFS / nfssvr.sys): 32-byte (v3) or 28-byte (v4.1).
+    if os == crate::engine::file_handle::OsGuess::Windows {
+        decode_windows_nfs(&bytes);
+        return Ok(());
+    }
+
     // Header (bytes 0-3)
     let version = bytes.first().copied().unwrap_or(0);
     let auth_type = bytes.get(1).copied().unwrap_or(0);
@@ -474,6 +480,139 @@ fn decode_netapp_ontap(raw: &[u8]) {
     println!("    Handles are bearer tokens: a handle from /vol1 works when connected via /.");
     if is_root {
         println!("    This is a directory root (file == parent). Likely a MOUNT export root.");
+    }
+    println!();
+}
+
+/// Decode a Windows NFS (Services for NFS / nfssvr.sys) file handle.
+///
+/// Two formats exist:
+///
+/// **NFSv3** (32 bytes):
+///   bytes  0- 7:  NTFS file reference number (6-byte MFT record + 2-byte sequence, LE)
+///   bytes  8-15:  export root's NTFS file reference number (same layout)
+///   bytes 16-21:  volume identifier (6 bytes, same across all exports on a volume)
+///   bytes 22-31:  HMAC-SHA256 truncated to 10 bytes (all zeros if signing disabled)
+///
+/// **NFSv4.1** (28 bytes):
+///   bytes  0- 7:  NTFS file reference number
+///   bytes  8-11:  unknown (possibly truncated export ref or flags)
+///   bytes 12-27:  HMAC-SHA256 truncated to 16 bytes
+///
+/// When HMAC signing is enabled (default), each handle's signature is computed
+/// over the identification bytes using a server-side secret.  Modifying any byte
+/// in the identification section invalidates the HMAC and the server returns
+/// `NFS3ERR_BADHANDLE` ("Garbage arguments").  When disabled, all HMAC bytes are
+/// zero and the server performs no integrity check -- arbitrary forgery is possible.
+fn decode_windows_nfs(raw: &[u8]) {
+    let fh = FileHandle::from_bytes(raw);
+    let signing = FileHandleAnalyzer::check_windows_signing(&fh);
+    let version = FileHandleAnalyzer::detect_windows_handle_version(&fh);
+
+    let ver_label = match version {
+        Some(crate::engine::file_handle::WindowsHandleVersion::V3) => "NFSv3 (32-byte)",
+        Some(crate::engine::file_handle::WindowsHandleVersion::V41) => "NFSv4.1 (28-byte)",
+        None => "unknown size",
+    };
+
+    println!("  {}", "Windows NFS (Services for NFS)".bold().underline());
+    println!("    Format: {ver_label}");
+    println!();
+
+    if raw.len() == 32 {
+        // NFSv3 format
+        let file_ref = read_le_u64(raw, 0).unwrap_or(0);
+        let mft_index = file_ref & 0xFFFF_FFFF_FFFF;
+        let seq_num = (file_ref >> 48) & 0xFFFF;
+
+        let export_ref = read_le_u64(raw, 8).unwrap_or(0);
+        let export_mft = export_ref & 0xFFFF_FFFF_FFFF;
+        let export_seq = (export_ref >> 48) & 0xFFFF;
+
+        let vol_id = raw.get(16..22).map_or_default(hex_str);
+        let hmac = raw.get(22..32).map_or_default(hex_str);
+        let is_export_root = file_ref == export_ref;
+
+        println!("  {}", "NTFS File Reference (bytes 0-7)".bold().underline());
+        println!("    mft_record   = {mft_index}");
+        println!("    sequence     = {seq_num}");
+        println!("    raw          = {}", hex_str(raw.get(0..8).unwrap_or(&[])));
+        if is_export_root {
+            println!("    {} this is the export root directory", "(note)".dimmed());
+        }
+        println!();
+
+        println!("  {}", "Export Root Reference (bytes 8-15)".bold().underline());
+        println!("    mft_record   = {export_mft}");
+        println!("    sequence     = {export_seq}");
+        println!("    raw          = {}", hex_str(raw.get(8..16).unwrap_or(&[])));
+        println!();
+
+        println!("  {}", "Volume ID (bytes 16-21)".bold().underline());
+        println!("    volume       = {vol_id}");
+        println!();
+
+        println!("  {}", "HMAC Signature (bytes 22-31)".bold().underline());
+        println!("    hmac         = {hmac}");
+    } else if raw.len() == 28 {
+        // NFSv4.1 format
+        let file_ref = read_le_u64(raw, 0).unwrap_or(0);
+        let mft_index = file_ref & 0xFFFF_FFFF_FFFF;
+        let seq_num = (file_ref >> 48) & 0xFFFF;
+        let mid = raw.get(8..12).map_or_default(hex_str);
+        let hmac = raw.get(12..28).map_or_default(hex_str);
+
+        println!("  {}", "NTFS File Reference (bytes 0-7)".bold().underline());
+        println!("    mft_record   = {mft_index}");
+        println!("    sequence     = {seq_num}");
+        println!("    raw          = {}", hex_str(raw.get(0..8).unwrap_or(&[])));
+        println!();
+
+        println!("  {}", "Middle (bytes 8-11)".bold().underline());
+        println!("    raw          = {mid}");
+        println!();
+
+        println!("  {}", "HMAC Signature (bytes 12-27)".bold().underline());
+        println!("    hmac         = {hmac}");
+    } else {
+        println!("  {}", "Fields".bold().underline());
+        println!("    raw          = {}", hex_str(raw));
+    }
+    println!();
+
+    println!("  {}", "Fingerprint".bold().underline());
+    println!("    OS:         Windows (Services for NFS / nfssvr.sys)");
+    println!("    Filesystem: NTFS");
+    println!();
+
+    println!("  {}", "Signing".bold().underline());
+    match signing {
+        crate::engine::file_handle::SigningStatus::Enabled => {
+            println!("    {} Handle signing is ENABLED.", "[SIGNED]".bold().green());
+            println!("    The server validates an HMAC over the identification bytes.");
+            println!("    Handle forgery is blocked -- modifying any field invalidates the signature.");
+        },
+        crate::engine::file_handle::SigningStatus::Disabled => {
+            println!("    {} Handle signing is DISABLED (F-2.3).", "[UNSIGNED]".bold().red());
+            println!("    HMAC bytes are all zeros -- the server performs no integrity check.");
+            println!("    Arbitrary handle forgery is possible: change the MFT record number");
+            println!("    to access any file on the volume. MFT record 5 = root directory.");
+            println!("    Use: nfswolf brute-handle --mask <vol-bytes>????000000000000000000000000000000000000000000");
+        },
+        crate::engine::file_handle::SigningStatus::NotApplicable => {
+            println!("    Status: unknown (unexpected handle size)");
+        },
+    }
+    println!();
+
+    println!("  {}", "Assessment".bold().underline());
+    if signing == crate::engine::file_handle::SigningStatus::Disabled {
+        println!("    {} Signing disabled -- full volume access via handle forgery.", "[CRITICAL]".bold().red());
+    } else {
+        println!("    {} Handle signing blocks forgery. Export escape not possible.", "[SECURE]".bold().green());
+        println!("    Windows NFS maps all AUTH_SYS UIDs to a single anonymous identity");
+        println!("    (uid/gid 4294967294). UID spoofing has no effect on file access.");
+        println!("    All files within each export are accessible to any authenticated client.");
     }
     println!();
 }
