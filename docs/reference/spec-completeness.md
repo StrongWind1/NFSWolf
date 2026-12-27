@@ -127,7 +127,7 @@ Sessions and what runs on them:
 
 Every encoding is checked in the test suite against the XDR published in the RFCs, and the client runs end to end against an in-process server that reads and writes through that same XDR.
 
-- [x] SSV state protection: subkey derivation, the `SET_SSV` digests in both directions, and the SSV mechanism's integrity tokens (`ssv`)
+- [x] SSV state protection: subkey derivation, the `SET_SSV` digests in both directions, and the SSV mechanism's integrity and sealed (AES-CBC) tokens (`ssv`)
 
 !!! note "Library and tool"
     This is what the `nfs-v4` library does. Of the nfswolf commands, `shell` and `mount` speak NFSv4.0, 4.1 and 4.2 (`--nfs-version 4`, `4.1`, `4.2`); in a session they open files by handle when a server will not do I/O without an open. The NFSv4 probes of `scan`, `analyze` and version detection ask in NFSv4.0 and, when a server has none, carry on in an NFSv4.1 session, so the pseudo-filesystem listing and the NFSv4 findings also cover servers that speak nothing older; the NFSv4.1-only probes (GETDEVICELIST for pNFS data servers, SECINFO_NO_NAME for security flavors) run in a session too. `escape` gathers its NFSv4 seeds the same way but probes candidate handles over NFSv4.0, v3 and v2. No command does I/O through pNFS layouts or uses server-side copy.
@@ -140,5 +140,5 @@ Every encoding is checked in the test suite against the XDR published in the RFC
 | NSM (program 100024) | Removed in v0.2.0 | Paired with NLM removal |
 | NFSv4.1 candidate probing in `escape` | Not wired in | `escape` forges handles for knfsd filesystems and probes them over NFSv4.0, v3 and v2; its seed gathering does fall back to NFSv4.1 |
 | pNFS against a real server | Not live-tested | Layouts of all five types are checked against the RFC XDR and run against the in-process server; the live tests ask every file system for its layout types, and no server they have met hands any out |
-| SSV sealed (encrypted) tokens | Not implemented | Used only for RPCSEC_GSS privacy under the SSV mechanism; the digests and integrity tokens are implemented |
+| SSV and machine-credential state protection against a real server | Not live-tested | A client asks for either over RPCSEC_GSS (RFC 8881 sec. 18.35.3), so over AUTH_SYS servers refuse; the digests and tokens are checked against the RFC XDR, published AES-CBC and HMAC vectors, and the in-process server |
 | RPCSEC_GSS wire format | Not implemented | Kerberos ticket encoding; nfswolf uses AUTH_SYS for offensive operations |
