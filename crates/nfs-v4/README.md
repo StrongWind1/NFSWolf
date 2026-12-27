@@ -1,7 +1,7 @@
 <h1 align="center">nfs-v4</h1>
 
 <p align="center">
-  <strong>NFS version 4 (RFC 7530 / 8881 / 7862): complete v4.0 implementation with all 37 ops, stateful client, domain types, and v4.1/v4.2 recon extensions.</strong>
+  <strong>NFS version 4 (RFC 7530 / 8881 / 7862): a client for NFSv4.0, 4.1 and 4.2 with every operation typed, sessions, callbacks, delegations, pNFS layouts, server-side copy, sparse files and extended attributes.</strong>
 </p>
 
 <p align="center">
@@ -17,6 +17,7 @@
   <a href="#usage">Usage</a> &bull;
   <a href="#api-reference">API reference</a> &bull;
   <a href="#protocol-coverage">Protocol coverage</a> &bull;
+  <a href="#verification">Verification</a> &bull;
   <a href="#safety-and-hardening">Safety</a>
 </p>
 
@@ -24,9 +25,13 @@
 
 Part of the [NFSWolf](https://github.com/StrongWind1/NFSWolf) protocol stack.
 
-NFSv4 is a different shape from v2 and v3. Rather than one RPC per operation, the client batches operations into a single `COMPOUND` call that the server executes in order against a "current file handle" the operations mutate as they go, so `PUTROOTFH; LOOKUP "etc"; GETFH` is one round trip. MOUNT is gone -- the server exports a single pseudo-filesystem tree reached from `PUTROOTFH`. This crate provides a complete NFSv4.0 implementation: all 37 operation codes are typed and serializable, and `Nfs4Client` covers stateless reads, stateful OPEN/CLOSE/LOCK workflows, session management, crash recovery, and delegation return. Domain types (`Nfs4FileInfo`, `Nfs4DirEntry`, `Nfs4FileType`) provide ergonomic access to file attributes and directory listings. Generic over `onc_rpc_client::RpcTransport`, so it carries no connection policy of its own.
+NFSv4 is a different shape from v2 and v3. Rather than one RPC per operation, the client batches operations into a single `COMPOUND` call that the server executes in order against a "current file handle" the operations mutate as they go, so `PUTROOTFH; LOOKUP "etc"; GETFH` is one round trip. MOUNT is gone: the server exports a single pseudo-filesystem tree reached from `PUTROOTFH`.
+
+One `Nfs4Client` speaks all three minor versions. It starts in NFSv4.0; `open_session()` switches it to NFSv4.1 or 4.2, after which the same methods run inside the session and the operations those versions added become available. `with_transport()` gives the same client over another connection or credential, sharing the session and its slots. The client is generic over `onc_rpc_client::RpcTransport` and holds no policy: it does not retry, wait or reconnect.
 
 ## Usage
+
+### NFSv4.0
 
 ```rust,no_run
 use nfs_v4::{ArgOp, Nfs4Client};
@@ -54,12 +59,13 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
     let (data, eof) = nfs.read_chunk(&file_fh, 0, 65536).await?;
     println!("{} bytes, eof={eof}", data.len());
 
-    // Stateful workflow: establish a client identity, then open/read/close.
-    let session = nfs.establish("my-client", "0.0.0.0").await?;
-    let (open, _info) = nfs.open_read(&session, &dir_fh, "passwd").await?;
+    // Stateful workflow: establish a client ID, then open/read/close. The
+    // owner carries the sequence NFSv4.0 keeps for opens and locks.
+    let owner = nfs.establish("my-client", "0.0.0.0.0.0").await?;
+    let (open, _info) = nfs.open_read(&owner, &dir_fh, "passwd").await?;
     let (data, _eof) = nfs.read_via_open(&open, 0, 65536).await?;
     println!("{} bytes", data.len());
-    nfs.close_file(&session, &open).await?;
+    nfs.close_file(&owner, &open).await?;
 
     // Or send a raw COMPOUND.
     let res = nfs.compound(vec![ArgOp::Putrootfh, ArgOp::Lookup("etc".into()), ArgOp::Getfh]).await?;
@@ -68,27 +74,135 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### NFSv4.1 and 4.2: sessions
+
+```rust,no_run
+use nfs_v4::{Fattr4, MinorVersion, Nfs4Client, OpenRequest, SessionParams, SetxattrOption4};
+use onc_rpc_client::DirectTransport;
+use onc_rpc_client::transport::tokio::TokioIo;
+use tokio::net::TcpStream;
+
+async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    let stream = TcpStream::connect("192.0.2.10:2049").await?;
+    let nfs = Nfs4Client::new(DirectTransport::new(TokioIo::new(stream)));
+
+    // EXCHANGE_ID, CREATE_SESSION, RECLAIM_COMPLETE. From here every call runs
+    // in the session, behind a SEQUENCE operation on a slot of its own.
+    let session = nfs.open_session(&SessionParams::new("my-client", MinorVersion::V42)).await?;
+    println!("{} slots", session.slot_count());
+
+    // In a session the owner needs no round trip and keeps no sequence.
+    let owner = nfs.state_owner("my-client").await?;
+    let dir = nfs.lookup_fh(&["srv"]).await?;
+    let (open, _info) = nfs.open(&owner, &dir, OpenRequest::create("report.bin", Fattr4::default())).await?;
+
+    // NFSv4.2: extended attributes, sparse reads, and a map of data and holes.
+    let _cinfo = nfs.setxattr(&open.fh, "origin", b"nightly", SetxattrOption4::Either).await?;
+    let (bytes, eof) = nfs.read_sparse(&open.fh, open.stateid, 0, 1 << 20).await?;
+    println!("{} bytes, eof={eof}", bytes.len());
+    for extent in nfs.data_extents(&open.fh, open.stateid).await? {
+        println!("{:>12} +{:<12} {}", extent.offset, extent.length, if extent.is_data { "data" } else { "hole" });
+    }
+
+    nfs.close_file(&owner, &open).await?;
+    nfs.close_session().await?;
+    Ok(())
+}
+```
+
+### Callbacks
+
+From NFSv4.1 the server calls the client back on the client's own connection. `MuxTransport` carries calls in both directions; `CallbackDispatcher` runs the callbacks and enforces the backchannel's sequencing; `CbState` records what the server asked for. Without a backchannel a server grants no delegations and no layouts, since it could not recall them.
+
+```rust,no_run
+use std::sync::Arc;
+
+use nfs_v4::cb::{CallbackDispatcher, CbState};
+use nfs_v4::{MinorVersion, Nfs4Client, SessionParams};
+use onc_rpc_client::MuxTransport;
+use onc_rpc_client::transport::tokio::TokioIo;
+use tokio::net::TcpStream;
+
+/// The RPC program number the client answers callbacks on.
+const CB_PROGRAM: u32 = 0x4000_0000;
+
+async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    let (reader, writer) = TcpStream::connect("192.0.2.10:2049").await?.into_split();
+    let events = Arc::new(CbState::new());
+    let dispatcher = Arc::new(CallbackDispatcher::new(CB_PROGRAM, Arc::clone(&events)));
+    let (transport, driver) = MuxTransport::with_callbacks(TokioIo::new(reader), TokioIo::new(writer), dispatcher.clone());
+    tokio::spawn(driver.run());
+
+    let nfs = Nfs4Client::new(transport);
+    let session = nfs.open_session(&SessionParams::new("my-client", MinorVersion::V41).with_backchannel(CB_PROGRAM)).await?;
+    // The dispatcher answers only the sessions it has been told of.
+    dispatcher.add_session(*session.session_id(), session.back_chan().maxrequests);
+    // With several calls in flight, a callback can overtake the reply it is
+    // about; given the session, such a callback is made to wait.
+    events.watch_session(session.clone());
+
+    // ... open files; tell `events` which delegations and layouts are held ...
+
+    // A recall is answered by giving back what was recalled.
+    while let Some(event) = events.next_event() {
+        let _answered = nfs.answer_callback(&event).await?;
+    }
+    Ok(())
+}
+```
+
 ## API reference
 
-### Client and session types
+### Client, sessions and state
 
 | Type | Description |
 |------|-------------|
-| `Nfs4Client<T>` | Full NFSv4.0 client covering stateless reads, stateful OPEN/CLOSE/LOCK, session management, crash recovery, and delegation return |
-| `Nfs4Error<E>` | Error type with `is_transient()`, `is_permission_denied()`, `is_stale()`, `is_grace()`, `is_stale_clientid()`, `is_expired()` classification predicates |
-| `Nfs4Session` | Client session state: clientid, confirm verifier, open owner, seqid tracking, lease time, renewal detection |
-| `OpenState` | State from a successful OPEN: stateid + file handle |
-| `LockState` | State from a successful LOCK: lock stateid + lock owner + lock-owner seqid + ranges |
+| `Nfs4Client<T>` | The client, for all three minor versions: namespace and attribute operations, opens and locks, delegations, sessions and their recovery, pNFS layouts and devices, and the NFSv4.2 additions |
+| `Nfs4Error<E>` | Error type with `is_transient()`, `is_permission_denied()`, `is_not_found()`, `is_stale()`, `is_grace()`, `is_stale_clientid()`, `is_expired()` and `is_session_lost()` classification predicates; `Denied` carries the conflicting lock, `WrongMinorVersion` is raised before anything is sent |
+| `MinorVersion` | `V40`, `V41`, `V42` |
+| `SessionParams` | What `open_session()` asks for: owner, verifier, state protection, channel limits, backchannel, whether to send `RECLAIM_COMPLETE` |
+| `Nfs41Session` | A session's slot table: which slots are free, each slot's sequence ID, and bringing a slot back in step with the server after a lost request |
+| `SessionRecovery` | How `recover_session()` got the client going again: a new session, or a new client ID whose state must be reclaimed |
+| `ssv::Ssv` | A client's copy of the secret state verifier of `SP4_SSV` protection: subkeys, the `SET_SSV` digests (`Nfs4Client::update_ssv` computes and checks them), and the SSV mechanism's integrity tokens |
+| `Nfs4Session` | The client ID and open-owner that opens and locks are made under; in NFSv4.0 also the owner's sequence |
+| `OpenRequest` | What to open and how: access and deny modes, create mode, claim, delegation wants |
+| `OpenState` | An open: stateid, file handle, modes, and the delegation that came with it |
+| `LockState` | A lock-owner's locks: stateid, owner, sequence, ranges |
+| `LayoutGetRequest` / `LayoutGetReply` / `LayoutCommitRequest` | pNFS layout requests and replies |
+| `CopyRequest` / `CopyOutcome` | Server-side copy: done, started in the background, or refused with the requirements the server could meet |
+| `Extent` | A run of a file that is all data or all hole |
+
+### Callbacks (`nfs_v4::cb`)
+
+| Type | Description |
+|------|-------------|
+| `CallbackDispatcher<H>` | Runs `CB_COMPOUND`s against a handler: checks the callback program and version, enforces `CB_SEQUENCE` rules and the backchannel reply cache, and implements `onc_rpc_client::CallbackService` |
+| `CbHandler` | The trait a handler implements, one method per callback operation |
+| `CbState` | A ready-made handler that validates recalls against what the client holds and queues `CbEvent`s |
+| `CbEvent` | What the server asked for: a delegation or layout recall, a directory or device notification, an offload result, a slot recall, and the rest |
+| `CbArgOp` / `CbResOp` | Every callback operation's arguments and results |
 
 ### COMPOUND builder and wire types
 
 | Type | Description |
 |------|-------------|
-| `CompoundBuilder` | Chainable builder with a method for every NFSv4.0 operation: `putrootfh()`, `putpubfh()`, `putfh()`, `lookup()`, `lookupp()`, `getfh()`, `getattr()`, `readdir()`, `readlink()`, `read()`, `write()`, `create()`, `remove()`, `rename()`, `link()`, `open()`, `open_confirm()`, `open_downgrade()`, `close()`, `lock()`, `lockt()`, `locku()`, `release_lockowner()`, `delegpurge()`, `delegreturn()`, `setattr()`, `commit()`, `access()`, `nverify()`, `verify()`, `savefh()`, `restorefh()`, `openattr()`, `secinfo()`, `setclientid()`, `setclientid_confirm()`, `renew()`, `illegal()`, plus the v4.1 recon operations `exchange_id()`, `secinfo_no_name()`, `getdeviceinfo()`, `getdevicelist()` |
+| `CompoundBuilder` | Chainable builder for hand-made COMPOUNDs |
 | `CompoundArgs` / `CompoundRes` | Wire-level COMPOUND request and response |
-| `ArgOp` | Enum of all 37 NFSv4.0 operations (ops 3-39) plus ILLEGAL (10044) |
-| `ResOp` / `ResOpData` | Result operation with typed payloads for every operation |
-| `Nfs4Status` | Status codes with `Display` impl |
+| `ArgOp` | Every NFSv4 operation with typed arguments: 74 operations plus ILLEGAL |
+| `ResOp` / `ResOpData` | Result operation with typed payloads, including the bodies some statuses carry (a denied lock's holder, the size a device address needs) |
+| `Nfs4Status` | 157 named status codes with `Display` and classification predicates |
+| `Attr4` / `Fattr4` / `Fattr4Decoded` | Attributes 0 through 86 as typed values; the wire container; and a decoded view |
+| `AttrRequest` | A bitmap of attributes to ask for |
+| `Stateid4` | State ID, with the special stateids as constants |
+
+### pNFS (`nfs_v4::pnfs`)
+
+| Type | Description |
+|------|-------------|
+| `LayoutBody` / `DeviceAddrBody` | A layout segment's or device address's body, decoded by layout type |
+| `files::FileLayout4` | NFSv4.1 file layout, with `locate()` mapping a file offset to a data server, a file handle and an offset there, for sparse and dense layouts |
+| `flexfiles::FfLayout4` | Flexible-files layout: mirrors, data servers, the stateid and credentials to use at each; plus its error, statistics and WCC reports |
+| `block::BlockLayout4` / `scsi::ScsiLayout4` / `objects::OsdLayout4` | Block, SCSI (including NVMe namespaces) and object layouts |
 
 ### Domain types
 
@@ -98,22 +212,6 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | `Nfs4DirEntry` | Directory entry: name, cookie, optional file handle, optional `Nfs4FileInfo` |
 | `Nfs4FileType` | File type enum (Regular, Directory, Symlink, BlockDev, CharDev, Socket, Fifo, NamedAttr, AttrDir) |
 | `ChangeInfo4` | Change info (before/after change IDs, atomicity flag) |
-
-### Attribute, state, and security types
-
-| Type | Description |
-|------|-------------|
-| `AttrRequest` | Bitmask for requesting specific file attributes |
-| `Fattr4` / `Fattr4Decoded` | Wire-level and decoded file attributes |
-| `Stateid4` | State ID for OPEN/LOCK/READ/WRITE operations |
-| `OpenOwner4` / `LockOwner4` | Owner identifiers for open and lock state |
-| `DirEntry4` | Wire-level directory entry (name, cookie, optional attributes) |
-| `NfsImplId4` | Server implementation ID (NFSv4.1+) |
-| `SecInfoEntry` | SECINFO response entry (flavor, plus OID, QOP and service for RPCSEC_GSS) |
-| `SecLabel4` | Security label (LFS + PI + label bytes, [RFC 7862] S12.2.4) |
-| `FATTR4_SEC_LABEL` | Attribute number 80 for requesting security labels |
-| `LockType4` / `StableHow4` / `CreateMode4` | Protocol enums for lock, write stability, and create modes |
-| `OpenDelegation4` / `OpenDelegationType4` | Delegation types for crash recovery |
 
 ### Constants
 
@@ -125,23 +223,34 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Protocol coverage
 
-**All 37 NFSv4.0 operations** (ops 3-39, [RFC 7530] sec. 16) are fully typed in `ArgOp` and `CompoundBuilder`, with typed response decoders in `ResOpData`. The complete list: ACCESS, CLOSE, COMMIT, CREATE, DELEGPURGE, DELEGRETURN, GETATTR, GETFH, LINK, LOCK, LOCKT, LOCKU, LOOKUP, LOOKUPP, NVERIFY, OPEN, OPENATTR, OPEN_CONFIRM, OPEN_DOWNGRADE, PUTFH, PUTPUBFH, PUTROOTFH, READ, READDIR, READLINK, REMOVE, RENAME, RENEW, RESTOREFH, SAVEFH, SECINFO, SETATTR, SETCLIENTID, SETCLIENTID_CONFIRM, VERIFY, WRITE, RELEASE_LOCKOWNER, plus ILLEGAL (10044).
+| | Operations | Client support |
+|---|---|---|
+| **NFSv4.0** ([RFC 7530]) | 3-39 | Namespace, attributes, `OPEN`/`CLOSE`/`OPEN_DOWNGRADE` with every create mode and claim, byte-range locks, delegations, the SETCLIENTID lifecycle, reclaim after a server restart |
+| **NFSv4.1** ([RFC 8881]) | 40-58 | `EXCHANGE_ID` with every state-protection mode, `SET_SSV` with its digests, sessions with slot tables and recovery, one session over several connections and credentials, `RECLAIM_COMPLETE`, stateid testing and freeing, `SECINFO_NO_NAME`, delegations without an open, directory delegations, layouts and devices, backchannel control, connection binding |
+| **NFSv4.2** ([RFC 7862]) | 59-71 | `READ_PLUS`, `SEEK`, `ALLOCATE`/`DEALLOCATE`, `WRITE_SAME`, `COPY` (synchronous, background, and between servers with `COPY_NOTIFY`), `CLONE`, `IO_ADVISE`, `LAYOUTERROR`, `LAYOUTSTATS` |
+| **Extended attributes** ([RFC 8276]) | 72-75 | `GETXATTR`, `SETXATTR`, `LISTXATTRS`, `REMOVEXATTR` |
+| **Layout WCC** ([RFC 9766]) | 77 | `LAYOUT_WCC` |
+| **Callbacks** | 3-15 | Every `CB_COMPOUND` operation of all three minor versions |
 
-**Stateful infrastructure:** `Nfs4Session` tracks clientid, confirm verifier, open owner, and seqid state. `OpenState` and `LockState` track per-file open and lock stateids. The client provides `establish()` / `re_establish()` for session setup and crash recovery, `renew()` for lease maintenance, `open_read()` / `open_write()` / `open_rw()` for stateful file access, `lock()` / `unlock()` / `test_lock()` for byte-range locking, `close_file()` for releasing open state, `delegreturn()` for returning delegations, and `reclaim_open()` for grace-period recovery.
+Also covered: attributes 0-86, including the umask attribute ([RFC 8275]) and delegated timestamps and open-XOR-delegation ([RFC 9754]); all five layout types (files, flexible files [RFC 8435], block [RFC 5663], SCSI [RFC 8154] with NVMe namespaces [RFC 9561], objects [RFC 5664]); and reporting layout errors under the anonymous stateid ([RFC 9737]).
 
-**High-level convenience methods:** `lookup_fh()`, `lookup()`, `getattr()`, `readdir_plus()`, `read_file()`, `write_file()`, `mkdir()`, `remove()`, `rename()`, `link()`, `symlink()`, `readlink()`, `access()`, `secinfo()`, `commit()`, `setattr()`.
+Not in this crate: RPCSEC_GSS ([RFC 7861], [RFC 5403]) belongs to the RPC layer, and with it the sealed (encrypted) tokens of the SSV mechanism, which exist only for RPCSEC_GSS privacy. Connecting to pNFS data servers is the caller's business, as connections always are: the crate decodes the layout, does the stripe arithmetic, and reads and writes at a data server through any `Nfs4Client` the caller opens there.
 
-**NFSv4.1/4.2 extensions:** SECINFO_NO_NAME (op 52, [RFC 5661]), EXCHANGE_ID (op 42, [RFC 5661]), GETDEVICEINFO (op 47, [RFC 5661] S18.40), and GETDEVICELIST (op 48, [RFC 5661] S18.41) are supported for probing server capabilities and pNFS device enumeration. `AttrRequest` supports `FATTR4_SEC_LABEL` (attribute 80, [RFC 7862] S12.2.4) for requesting security labels, with the `SecLabel4` type for decoding the response.
+## Verification
 
-**Not implemented:** the v4.1 session machinery of [RFC 8881] (CREATE_SESSION, SEQUENCE, BIND_CONN_TO_SESSION).
+- **Against the RFCs.** The test suite carries the machine-readable XDR from the RFCs and an interpreter for it. Every operation's arguments and results, in every union arm, every attribute, every layout type and every callback is encoded or decoded by this crate and checked against what the RFC's own definition produces, field by field.
+- **End to end.** The client runs against an in-process NFSv4 server over real RPC framing: sessions with a reply cache, state-owner sequences, share reservations, byte-range locks, delegations and recalls, layouts with data servers, background copies and callbacks on the client's connection. The server reads every request through the RFC XDR and checks its own replies against it, so a malformed message in either direction fails the test.
+- **Faults.** Lost requests, lost replies, retransmissions, a server that forgets its sessions, and a server restart with reclaim are all exercised.
+- **Against a real server.** `tests/integration/live.rs` runs the client against a server named by `NFS_TEST_HOST`, in each minor version it speaks: the namespace, the session handshake and concurrent calls over the slot table, opens with every sequence NFSv4.0 keeps, writes, byte-range locks, `OPEN_DOWNGRADE`, delegations granted and recalled (on the backchannel, and on the connection an NFSv4.0 server opens to the client), a background copy reported by `CB_OFFLOAD`, holes, `READ_PLUS`, extended attributes and server-side copy. They have passed against Linux knfsd in NFSv4.0, 4.1 and 4.2 and against Windows Server in NFSv4.1. Not yet run against a real server: pNFS, for want of one that hands out layouts (the tests ask every file system and say so), `CLONE` on a file system that shares blocks, and `WRITE_SAME`, `IO_ADVISE` and directory delegations, which knfsd declines. The tests are ignored unless asked for, and write nothing unless `NFS_TEST_WRITE_DIR` names a directory they may use.
 
 ## Safety and hardening
 
-- `list_dir()` and `readdir_plus()` cap accumulated entries at 1 million and detect non-advancing cookies to prevent infinite loops against hostile servers.
-- `read_chunk()` uses the anonymous stateid ([RFC 7530] sec. 9.1.4.3), avoiding the OPEN/CLOSE state machine for read-only access.
-- `Nfs4Error` provides classification predicates for automated decision-making: `is_transient()` for circuit breaker integration, `is_permission_denied()` for expected denials during credential probing, `is_stale()` and `is_stale_clientid()` for handle and session recovery, `is_grace()` for grace-period awareness, `is_expired()` for lease expiration detection.
-- `Nfs4Session::needs_renewal()` checks whether the lease is approaching expiry, enabling proactive `RENEW` calls.
-- `re_establish()` handles crash recovery by performing a fresh SETCLIENTID/SETCLIENTID_CONFIRM cycle with the same client name. Every `establish()` sends a new verifier, so the server treats the result as a new incarnation of the client and discards the old open and lock state; the caller re-opens its files.
+- The server is untrusted. Directory listings, device lists and extended-attribute listings stop on an empty page, on a cookie that does not advance, and at a fixed cap, as well as at end-of-list. `read_file()` refuses to assemble more than 256 MiB. A `READ_PLUS` hole cannot make the client allocate more than it asked to read. `data_extents()` stops when the server's answers stop making progress.
+- An operation the minor version does not have is refused locally with `WrongMinorVersion`, before anything is sent. `compound()` and `compound_raw()` send exactly what they are given, for callers that probe.
+- A request that got no reply is assumed to have run. If it had not, the session slot is brought back in step with a `SEQUENCE` sent alone, so that the waiting request can never be answered with another request's cached reply.
+- Operations that must not run twice ask the server to keep their reply (`sa_cachethis`); a transport that retransmits gets that reply and the operation runs once.
+- `Nfs4Error` provides classification predicates for automated decision-making: `is_transient()` for circuit breaker integration, `is_permission_denied()` for expected denials during credential probing, `is_stale()`, `is_stale_clientid()` and `is_session_lost()` for recovery.
+- Every `establish()` and every `SessionParams::new()` uses a new verifier, so the server treats the result as a new incarnation of the client and discards what an earlier one left behind. A client talking to a pNFS data server starts from the metadata server's parameters (`session_params()`), so that it remains one client to both.
 
 ## Crate position
 
@@ -158,13 +267,24 @@ onc-xdr-derive
 
 ## Provenance
 
-Original NFSWolf work (Apache-2.0). Implements NFSv4.0 directly from the RFC with no upstream-derived code. Builds on `onc-xdr` and `onc-rpc-client`, which carry code from [Vaiz/nfs3](https://github.com/Vaiz/nfs3); see their NOTICE files.
+Original NFSWolf work (Apache-2.0), implemented directly from the RFCs with no upstream-derived code. Builds on `onc-xdr` and `onc-rpc-client`, which carry code from [Vaiz/nfs3](https://github.com/Vaiz/nfs3); see their NOTICE files. The test suite includes the XDR definitions published in the RFCs, which are IETF code components under the Simplified BSD License; see [NOTICE](NOTICE).
 
 ## License
 
 [Apache License 2.0](../../LICENSE)
 
 [RFC 7530]: https://www.rfc-editor.org/rfc/rfc7530
-[RFC 5661]: https://www.rfc-editor.org/rfc/rfc5661
-[RFC 7862]: https://www.rfc-editor.org/rfc/rfc7862
 [RFC 8881]: https://www.rfc-editor.org/rfc/rfc8881
+[RFC 7862]: https://www.rfc-editor.org/rfc/rfc7862
+[RFC 8276]: https://www.rfc-editor.org/rfc/rfc8276
+[RFC 8275]: https://www.rfc-editor.org/rfc/rfc8275
+[RFC 9754]: https://www.rfc-editor.org/rfc/rfc9754
+[RFC 9766]: https://www.rfc-editor.org/rfc/rfc9766
+[RFC 9737]: https://www.rfc-editor.org/rfc/rfc9737
+[RFC 9561]: https://www.rfc-editor.org/rfc/rfc9561
+[RFC 8435]: https://www.rfc-editor.org/rfc/rfc8435
+[RFC 8154]: https://www.rfc-editor.org/rfc/rfc8154
+[RFC 5663]: https://www.rfc-editor.org/rfc/rfc5663
+[RFC 5664]: https://www.rfc-editor.org/rfc/rfc5664
+[RFC 7861]: https://www.rfc-editor.org/rfc/rfc7861
+[RFC 5403]: https://www.rfc-editor.org/rfc/rfc5403

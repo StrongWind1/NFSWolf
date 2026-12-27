@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/nfs-v4"
-description = "NFS version 4 (RFC 7530 / 8881 / 7862): v4.0 COMPOUND, v4.1 recon operations, v4.2 security labels."
+description = "NFS version 4 client (RFC 7530 / 8881 / 7862): NFSv4.0, 4.1 and 4.2 with sessions, callbacks, delegations, pNFS layouts, server-side copy and extended attributes."
 readme = "README.md"
 keywords = ["nfs", "nfsv4", "rpc", "filesystem", "network"]
 categories = ["network-programming", "parser-implementations"]
@@ -19,6 +19,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 onc-xdr = { workspace = true }
 onc-rpc-client = { workspace = true }
+sha2 = "0.11"
 tracing = { workspace = true }
 
 [dev-dependencies]

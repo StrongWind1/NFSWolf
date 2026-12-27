@@ -1,9 +1,35 @@
 Provenance of nfs-v4
 ====================
 
-This crate is original NFSWolf work (Apache-2.0). It implements NFS version 4.0 (RFC 7530)
-directly from the RFC and contains no code derived from any upstream project.
+This crate is original NFSWolf work (Apache-2.0). It implements NFS version 4
+-- minor versions 0, 1 and 2 (RFC 7530, RFC 8881, RFC 7862) and their published
+extensions -- directly from the RFCs and contains no code derived from any
+upstream project.
 
 It builds on onc-xdr and onc-rpc-client, which do carry code derived from the
 Vaiz/nfs3 project <https://github.com/Vaiz/nfs3> (Unlicense); see the NOTICE
 file shipped with those crates.
+
+Test fixtures
+-------------
+
+The files under tests/xdr/ are the XDR definitions published in the RFCs,
+copied unchanged so that the test suite can check this crate's encodings
+against the specifications themselves:
+
+  rfc7863-nfsv42.x            RFC 7863  NFSv4.2 XDR description
+  rfc8276-xattr.x             RFC 8276  extended attributes
+  rfc8275-umask.x             RFC 8275  the umask attribute
+  rfc9754-open-delegation.x   RFC 9754  OPEN and delegation extensions
+  rfc9766-layout-wcc.x        RFC 9766  LAYOUT_WCC
+  rfc8435-flexfiles.x         RFC 8435  flexible files layout
+  rfc5663-block.x             RFC 5663  block/volume layout
+  rfc8154-scsi.x              RFC 8154  SCSI layout
+  rfc5664-objects.x           RFC 5664  object-based layout
+
+They are IETF Code Components: Copyright (c) IETF Trust and the persons
+identified as authors of the code, licensed under the Simplified BSD License as
+described in Section 4.e of the Trust Legal Provisions
+<https://trustee.ietf.org/license-info>. The files that carry a copyright
+notice of their own keep it. They are used by the tests only and are not part
+of the published crate.

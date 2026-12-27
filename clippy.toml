@@ -35,6 +35,7 @@ doc-valid-idents = [
   "WebNFS",
   "NFSWolf",
   "NetApp",
+  "NVMe",
   "FSx",
   "OpenZFS",
   "SELinux",
