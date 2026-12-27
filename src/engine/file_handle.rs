@@ -11,9 +11,6 @@ pub(crate) enum OsGuess {
     Linux,
     Windows,
     FreeBsd,
-    /// HP-UX: one-request-per-TCP connection model. Reserved for future TCP behavior fingerprinting.
-    #[expect(dead_code, reason = "reserved for future TCP behavior fingerprinting")]
-    HpUx,
     /// AWS Storage Gateway S3 File Gateway: 16-byte handles starting with 0x43.
     AwsStorageGateway,
     /// NetApp ONTAP (WAFL): 44-byte handles starting with 00000000, with a
@@ -890,7 +887,7 @@ impl FileHandleAnalyzer {
                 // Brute-force is infeasible at any realistic attempt rate.
                 (128.0 * 8.0, vec!["opaque 128-byte handle (unknown internal structure)".into()])
             },
-            OsGuess::HpUx | OsGuess::Unknown => (32.0, vec!["unknown fields".into()]),
+            OsGuess::Unknown => (32.0, vec!["unknown fields".into()]),
         };
 
         let brute_force_seconds = entropy_bits.exp2() / 10000.0;
