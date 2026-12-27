@@ -8,6 +8,19 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 
 **Pipelined shell transfers, NFSv4 correctness fixes, and network flags honored everywhere. The next release is 2.0.0 because of breaking `nfs-v4` and `nfs-v3` library API changes.**
 
+- Add NFSv4.1 and 4.2 to the `nfs-v4` library, with one `Nfs4Client` for all three minor versions: sessions with slot tables and recovery, backchannel callbacks, delegations, pNFS layouts (files, flexible files, block, SCSI, objects), server-side copy and clone, sparse files, space reservation and extended attributes
+- Add `--nfs-version 4.1` and `4.2` to `shell` and `mount`: the session is opened, kept alive and closed by the tool, shared by every identity the credential ladder tries, and detected automatically on a server that has no NFSv4.0 (Windows Server)
+- Fall back to an NFSv4.1 session in the NFSv4 probes of `scan`, `analyze` and version detection when a server has no NFSv4.0, so its pseudo-filesystem exports and NFSv4 findings are no longer missed; the SECINFO_NO_NAME and GETDEVICELIST probes now run in a session, as the protocol requires
+- Open files by handle in an NFSv4.1 or 4.2 session when a server refuses the anonymous stateid (`NFS4ERR_LOCKED`), so `cat`, `get` and the FUSE mount read from servers with mandatory share reservations
+- Add SSV state protection to `nfs-v4`: subkey derivation, `SET_SSV` digests in both directions and the SSV mechanism's integrity tokens
+- Add calls from server to client to `onc-rpc-client`: the `CallbackService` trait, answered by `DirectTransport`, and `MuxTransport` for concurrent calls and callbacks on one connection
+- Check every `nfs-v4` encoding against the XDR published in the RFCs, run the client end to end against an in-process NFSv4 server, and add live tests (`NFS_TEST_HOST`) that pass against Linux knfsd in NFSv4.0, 4.1 and 4.2 and Windows Server in NFSv4.1: state, locks, delegation recall, `CB_OFFLOAD`, sparse files, extended attributes and server-side copy
+- Breaking (`nfs-v4`): operation arguments are typed (`Stateid4`, `StableHow4`, `Verifier4`, `CreateHow4`, `LayoutType4`); `reclaim_open` takes the open being reclaimed; `test_lock` takes the lock-owner to ask as and returns the conflicting lock instead of failing; a denied lock is `Nfs4Error::Denied` with its holder; `CompoundBuilder::exchange_id` takes the verifier
+- Fix a failed NFSv4 SETATTR and a denied LOCK or LOCKT being reported as an RPC decoding error instead of the server's status
+- Fix NFSv4 attribute decoding stopping at `supported_attrs`, and the block count of a write delegation's space limit
+- Fix reclaiming an NFSv4 open after a server restart always claiming read access
+- Fix `onc-rpc-client` failing a call when the server sent a call of its own on the connection
+- Stop sending an NFSv2 GETATTR for every handle variant during handle probing; nothing used the answer
 - Pipeline shell `get`, `put`, `cp` and their `-r` forms: several READs or WRITEs in flight, the server's advertised transfer size, and `UNSTABLE` writes plus one COMMIT checked against the write verifiers
 - Read `cat`, `grep`, `last`, `lastb` and `lastlog` through the same pipelined engine
 - Pipeline NFSv2 transfers at 8 KiB with 16 calls in flight; the NFSv2 shell now shares the session's connection pool and credential
