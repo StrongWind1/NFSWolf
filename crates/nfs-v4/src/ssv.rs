@@ -11,22 +11,24 @@
 //!   ([`Ssv::request_digest`], [`Ssv::reply_digest`], and
 //!   [`Nfs4Client::update_ssv`](crate::Nfs4Client::update_ssv), which does
 //!   both);
-//! - the message integrity tokens of the SSV GSS mechanism ([`Ssv::mic`],
-//!   [`Ssv::verify_mic`]).
+//! - the two tokens of the SSV GSS mechanism: the message integrity token
+//!   ([`Ssv::mic`], [`Ssv::verify_mic`]) and the sealed, encrypted one
+//!   ([`Ssv::seal`], [`Ssv::unseal`]).
 //!
-//! The mechanism's sealed (encrypted) tokens are not built here. They exist
-//! for RPCSEC_GSS privacy under the SSV mechanism, which belongs to the RPC
-//! layer; the cipher is negotiated all the same, because its key length is
-//! what the subkeys are cut to.
+//! The tokens are the mechanism's whole output. Carrying them in RPCSEC_GSS
+//! credentials and message bodies is the RPC layer's business, and is not
+//! done here.
 //!
 //! [RFC 8881]: https://www.rfc-editor.org/rfc/rfc8881
 
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
+use aes::{Aes128, Aes192, Aes256};
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 
 use crate::ops::ArgOp;
 use crate::res::ResOpData;
 use crate::wire_v41::{SsvProtInfo4, SsvSpParms4};
-use crate::xdr::encode_to_vec;
+use crate::xdr::{decode_exact, encode_to_vec};
 
 /// The arc 2.16.840.1.101.3.4 (NIST algorithms) in DER, which the hash and
 /// cipher OIDs below extend (RFC 4055 sec. 2.1, RFC 3565 sec. 4.1).
@@ -143,8 +145,8 @@ impl SsvHash {
 }
 
 /// A cipher the SSV mechanism's sealed tokens can use: AES in CBC mode, by
-/// key size (RFC 8881 sec. 18.35.3). Only the key length matters here: it
-/// is what the subkeys are cut to.
+/// key size (RFC 8881 sec. 18.35.3). Its key length is also what all four
+/// subkeys are cut to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SsvCipher {
     /// `id-aes128-CBC`.
@@ -187,6 +189,90 @@ impl SsvCipher {
             Self::Aes192 => 24,
             Self::Aes256 => 32,
         }
+    }
+
+    /// The block cipher under `key`. `None` when `key` is not this
+    /// cipher's length.
+    fn keyed(self, key: &[u8]) -> Option<Keyed> {
+        Some(match self {
+            Self::Aes128 => Keyed::Aes128(Aes128::new_from_slice(key).ok()?),
+            Self::Aes192 => Keyed::Aes192(Aes192::new_from_slice(key).ok()?),
+            Self::Aes256 => Keyed::Aes256(Aes256::new_from_slice(key).ok()?),
+        })
+    }
+
+    /// `data` encrypted in CBC mode (NIST SP 800-38A sec. 6.2). `None` when
+    /// `key` is not this cipher's length or `data` is not whole blocks.
+    fn cbc_encrypt(self, key: &[u8], iv: [u8; BLOCK_LEN], data: &[u8]) -> Option<Vec<u8>> {
+        let cipher = self.keyed(key)?;
+        let (blocks, rest) = data.as_chunks::<BLOCK_LEN>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(data.len());
+        let mut previous = iv;
+        for block in blocks {
+            // Each block is mixed with the ciphertext before it, the first
+            // with the IV, and then encrypted.
+            let mut mixed = [0u8; BLOCK_LEN];
+            for (m, (plain, before)) in mixed.iter_mut().zip(block.iter().zip(previous)) {
+                *m = plain ^ before;
+            }
+            previous = cipher.encrypt(mixed);
+            out.extend_from_slice(&previous);
+        }
+        Some(out)
+    }
+
+    /// The inverse of [`cbc_encrypt`](Self::cbc_encrypt), under the same
+    /// conditions.
+    fn cbc_decrypt(self, key: &[u8], iv: [u8; BLOCK_LEN], data: &[u8]) -> Option<Vec<u8>> {
+        let cipher = self.keyed(key)?;
+        let (blocks, rest) = data.as_chunks::<BLOCK_LEN>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(data.len());
+        let mut previous = iv;
+        for block in blocks {
+            let mixed = cipher.decrypt(*block);
+            out.extend(mixed.iter().zip(previous).map(|(m, before)| m ^ before));
+            previous = *block;
+        }
+        Some(out)
+    }
+}
+
+/// The block length of AES, whatever its key: the unit sealed tokens are
+/// padded to, and the length of their initialization vector.
+pub const BLOCK_LEN: usize = 16;
+
+/// AES with its key schedule done.
+enum Keyed {
+    Aes128(Aes128),
+    Aes192(Aes192),
+    Aes256(Aes256),
+}
+
+impl Keyed {
+    fn encrypt(&self, block: [u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
+        let mut buf = block.into();
+        match self {
+            Self::Aes128(cipher) => cipher.encrypt_block(&mut buf),
+            Self::Aes192(cipher) => cipher.encrypt_block(&mut buf),
+            Self::Aes256(cipher) => cipher.encrypt_block(&mut buf),
+        }
+        buf.into()
+    }
+
+    fn decrypt(&self, block: [u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
+        let mut buf = block.into();
+        match self {
+            Self::Aes128(cipher) => cipher.decrypt_block(&mut buf),
+            Self::Aes192(cipher) => cipher.decrypt_block(&mut buf),
+            Self::Aes256(cipher) => cipher.decrypt_block(&mut buf),
+        }
+        buf.into()
     }
 }
 
@@ -386,9 +472,14 @@ impl Ssv {
     /// The message integrity token (`ssv_mic_tkn4`, what `GSS_GetMIC`
     /// emits) for a message the client sends.
     ///
-    /// `None` only for a message too long for XDR to count.
+    /// `None` before the first `SET_SSV`, when the mechanism may emit no
+    /// token (RFC 8881 sec. 2.10.9), and for a message too long for XDR to
+    /// count.
     #[must_use]
     pub fn mic(&self, message: &[u8]) -> Option<Vec<u8>> {
+        if self.sequence == 0 {
+            return None;
+        }
         let hmac = self.mic_hmac(SsvSubkey::MicFromClient, message)?;
         encode_to_vec(|e| {
             e.u32(self.sequence);
@@ -416,6 +507,87 @@ impl Ssv {
             return false;
         };
         self.mic_hmac(SsvSubkey::MicFromServer, message).is_some_and(|expected| same(&expected, hmac))
+    }
+
+    /// The sealed token (`ssv_seal_cipher_tkn4`, what `GSS_Wrap` emits)
+    /// for a message the client sends: the message encrypted, with an HMAC
+    /// over what was encrypted.
+    ///
+    /// `confounder` is random bytes, of any length, that go in front of the
+    /// message; `iv` is the initialization vector, which MUST be
+    /// unpredictable for every token sealed under one SSV (RFC 8881
+    /// sec. 2.10.9). Both are the caller's to supply: this crate draws no
+    /// randomness of its own.
+    ///
+    /// `None` before the first `SET_SSV`, when the mechanism may emit no
+    /// token; when the hash's output is shorter than the cipher's key, a
+    /// pairing `EXCHANGE_ID` may not negotiate (RFC 8881 sec. 18.35.3); and
+    /// for a message too long for XDR to count.
+    #[must_use]
+    pub fn seal(&self, message: &[u8], confounder: &[u8], iv: [u8; BLOCK_LEN]) -> Option<Vec<u8>> {
+        self.seal_as(SsvSubkey::SealFromClient, SsvSubkey::MicFromClient, message, confounder, iv)
+    }
+
+    /// The message in `token`, a sealed token the server made with this
+    /// version of the SSV.
+    ///
+    /// `None` when it is not one: made with another version of the SSV,
+    /// not whole blocks, failing its HMAC, or not holding a well-formed
+    /// `ssv_seal_plain_tkn4`. Nothing decrypted is looked at before the
+    /// HMAC over it has been checked.
+    #[must_use]
+    pub fn unseal(&self, token: &[u8]) -> Option<Vec<u8>> {
+        self.unseal_as(SsvSubkey::SealFromServer, SsvSubkey::MicFromServer, token)
+    }
+
+    fn seal_as(&self, seal: SsvSubkey, mic: SsvSubkey, message: &[u8], confounder: &[u8], iv: [u8; BLOCK_LEN]) -> Option<Vec<u8>> {
+        if self.sequence == 0 {
+            return None;
+        }
+        // ssv_seal_plain_tkn4. Its last field, sspt_pad, exists to bring
+        // the encoding to whole blocks: everything before the pad's bytes
+        // is a multiple of four long, so a pad of 0, 4, 8 or 12 zero bytes
+        // does it.
+        let before_pad = encode_to_vec(|e| {
+            e.opaque(confounder);
+            e.u32(self.sequence);
+            e.opaque(message);
+        })
+        .ok()?;
+        let pad = (BLOCK_LEN - (before_pad.len() + 4) % BLOCK_LEN) % BLOCK_LEN;
+        let mut plain = before_pad;
+        plain.extend_from_slice(&u32::try_from(pad).ok()?.to_be_bytes());
+        plain.resize(plain.len() + pad, 0);
+
+        let encrypted = self.cipher.cbc_encrypt(&self.subkey(seal), iv, &plain)?;
+        let hmac = self.hash.hmac(&self.subkey(mic), &plain);
+        encode_to_vec(|e| {
+            e.u32(self.sequence);
+            e.opaque(&iv);
+            e.opaque(&encrypted);
+            e.opaque(&hmac);
+        })
+        .ok()
+    }
+
+    fn unseal_as(&self, seal: SsvSubkey, mic: SsvSubkey, token: &[u8]) -> Option<Vec<u8>> {
+        let (sequence, iv, encrypted, hmac) = decode_exact(token, |d| Ok((d.u32()?, d.opaque()?, d.opaque()?, d.opaque()?))).ok()?;
+        if self.sequence == 0 || sequence != self.sequence {
+            return None;
+        }
+        let plain = self.cipher.cbc_decrypt(&self.subkey(seal), iv.try_into().ok()?, &encrypted)?;
+        if !same(&self.hash.hmac(&self.subkey(mic), &plain), &hmac) {
+            return None;
+        }
+        let (inner_sequence, message) = decode_exact(&plain, |d| {
+            let _confounder = d.opaque()?;
+            let inner_sequence = d.u32()?;
+            let message = d.opaque()?;
+            let _pad = d.opaque()?;
+            Ok((inner_sequence, message))
+        })
+        .ok()?;
+        (inner_sequence == sequence).then_some(message)
     }
 }
 
@@ -574,5 +746,106 @@ mod tests {
         old[3] = 0;
         assert!(!ssv.verify_mic(b"hello", &old), "another version of the SSV");
         assert!(!ssv.verify_mic(b"hello", &[]));
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        s.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()).collect()
+    }
+
+    /// AES-CBC against published vectors: RFC 3602 sec. 4 cases 1 and 2
+    /// for 128-bit keys, NIST SP 800-38A F.2.3 and F.2.5 for 192 and 256.
+    #[test]
+    fn cbc_matches_the_published_vectors() {
+        let check = |cipher: SsvCipher, key: &str, iv: &str, plain: &[u8], encrypted: &str| {
+            let (key, iv, encrypted) = (unhex(key), <[u8; BLOCK_LEN]>::try_from(unhex(iv)).unwrap(), unhex(encrypted));
+            assert_eq!(cipher.cbc_encrypt(&key, iv, plain).unwrap(), encrypted, "{cipher:?} encrypts");
+            assert_eq!(cipher.cbc_decrypt(&key, iv, &encrypted).unwrap(), plain, "{cipher:?} decrypts");
+        };
+        check(SsvCipher::Aes128, "06a9214036b8a15b512e03d534120006", "3dafba429d9eb430b422da802c9fac41", b"Single block msg", "e353779c1079aeb82708942dbe77181a");
+        let counting: Vec<u8> = (0..32).collect();
+        check(SsvCipher::Aes128, "c286696d887c9aa0611bbb3e2025a45a", "562e17996d093d28ddb3ba695a2e6f58", &counting, "d296cd94c2cccf8a3a863028b5e1dc0a7586602d253cfff91b8266bea6d61ab1");
+
+        let nist_iv = "000102030405060708090a0b0c0d0e0f";
+        let nist_plain = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
+        check(SsvCipher::Aes192, "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", nist_iv, &nist_plain, "4f021db243bc633d7178183a9fa071e8b4d9ada9ad7dedf4e5e738763f69145a");
+        check(SsvCipher::Aes256, "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", nist_iv, &nist_plain, "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d");
+
+        // A key of another cipher's length, and data that is not whole blocks.
+        assert_eq!(SsvCipher::Aes256.cbc_encrypt(&[0; 16], [0; BLOCK_LEN], &[0; 16]), None);
+        assert_eq!(SsvCipher::Aes128.cbc_encrypt(&[0; 16], [0; BLOCK_LEN], &[0; 17]), None);
+        assert_eq!(SsvCipher::Aes128.cbc_decrypt(&[0; 16], [0; BLOCK_LEN], &[0; 15]), None);
+    }
+
+    /// The sealed token of RFC 8881 sec. 2.10.9's worked example: a
+    /// three-byte confounder and fifteen bytes of message make 48 bytes to
+    /// encrypt, twelve of them padding.
+    #[test]
+    fn a_sealed_token_is_laid_out_as_the_rfc_works_it_out() {
+        let mut ssv = Ssv::new(SsvHash::Sha256, SsvCipher::Aes256, 32);
+        assert_eq!(ssv.seal(b"fifteen bytes..", b"abc", [7; BLOCK_LEN]), None, "no token before the first SET_SSV");
+        assert_eq!(ssv.mic(b"hello"), None, "nor an integrity token");
+        assert!(ssv.update(&[0x5c; 32]));
+        let token = ssv.seal(b"fifteen bytes..", b"abc", [7; BLOCK_LEN]).unwrap();
+
+        // ssv_seal_cipher_tkn4: the version, the IV, the ciphertext, the HMAC.
+        let (sequence, iv, encrypted, hmac) = decode_exact(&token, |d| Ok((d.u32()?, d.opaque()?, d.opaque()?, d.opaque()?))).unwrap();
+        assert_eq!((sequence, iv.as_slice(), encrypted.len(), hmac.len()), (1, [7; BLOCK_LEN].as_slice(), 48, 32));
+
+        // What was encrypted, under the client-to-server sealing subkey.
+        let plain = SsvCipher::Aes256.cbc_decrypt(&ssv.subkey(SsvSubkey::SealFromClient), [7; BLOCK_LEN], &encrypted).unwrap();
+        let mut expected = vec![0, 0, 0, 3, b'a', b'b', b'c', 0, 0, 0, 0, 1, 0, 0, 0, 15];
+        expected.extend_from_slice(b"fifteen bytes..\0");
+        expected.extend_from_slice(&[0, 0, 0, 12]);
+        expected.extend_from_slice(&[0; 12]);
+        assert_eq!(plain, expected);
+        // The HMAC is over the same bytes, under the integrity subkey.
+        assert_eq!(hmac, SsvHash::Sha256.hmac(&ssv.subkey(SsvSubkey::MicFromClient), &plain));
+    }
+
+    /// Every message length pads to whole blocks and comes back unchanged.
+    #[test]
+    fn sealed_tokens_open_again_at_every_length() {
+        for (hash, cipher) in [(SsvHash::Sha256, SsvCipher::Aes128), (SsvHash::Sha256, SsvCipher::Aes192), (SsvHash::Sha256, SsvCipher::Aes256), (SsvHash::Sha512, SsvCipher::Aes256)] {
+            let mut ssv = Ssv::new(hash, cipher, 32);
+            assert!(ssv.update(&[3; 32]));
+            for len in 0..70 {
+                let message: Vec<u8> = (0..len).collect();
+                let confounder = vec![0xc0; usize::from(len % 9)];
+                // What the server would send, the client opens.
+                let token = ssv.seal_as(SsvSubkey::SealFromServer, SsvSubkey::MicFromServer, &message, &confounder, [len; BLOCK_LEN]).unwrap();
+                assert_eq!(ssv.unseal(&token), Some(message.clone()), "{cipher:?}, {len} bytes");
+                // What the client sends, the server would open.
+                let sent = ssv.seal(&message, &confounder, [len; BLOCK_LEN]).unwrap();
+                assert_eq!(ssv.unseal_as(SsvSubkey::SealFromClient, SsvSubkey::MicFromClient, &sent), Some(message));
+                assert_eq!(ssv.unseal(&sent), None, "the client's own token is not the server's");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sealed_token_that_was_altered_does_not_open() {
+        let mut ssv = Ssv::new(SsvHash::Sha256, SsvCipher::Aes256, 32);
+        assert!(ssv.update(&[3; 32]));
+        let token = ssv.seal_as(SsvSubkey::SealFromServer, SsvSubkey::MicFromServer, b"a secret", b"salt", [9; BLOCK_LEN]).unwrap();
+        assert_eq!(ssv.unseal(&token).as_deref(), Some(b"a secret".as_slice()));
+
+        // Any one byte changed -- version, IV, ciphertext, HMAC or a
+        // length -- and the token is refused.
+        for at in 0..token.len() {
+            let mut altered = token.clone();
+            altered[at] ^= 0x01;
+            assert_eq!(ssv.unseal(&altered), None, "byte {at} altered");
+        }
+        assert_eq!(ssv.unseal(&token[..token.len() - 4]), None, "cut short");
+        assert_eq!(ssv.unseal(&[]), None);
+
+        // After the next SET_SSV the token is of an old version.
+        assert!(ssv.update(&[1; 32]));
+        assert_eq!(ssv.unseal(&token), None);
+
+        // A hash shorter than the cipher's key cannot key it.
+        let mut short = Ssv::new(SsvHash::Sha224, SsvCipher::Aes256, 28);
+        assert!(short.update(&[1; 28]));
+        assert_eq!(short.seal(b"x", b"", [0; BLOCK_LEN]), None);
     }
 }

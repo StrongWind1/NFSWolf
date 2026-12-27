@@ -19,6 +19,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 onc-xdr = { workspace = true }
 onc-rpc-client = { workspace = true }
+aes = "0.9"
 sha2 = "0.11"
 tracing = { workspace = true }
 

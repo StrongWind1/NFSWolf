@@ -15,7 +15,7 @@
 //!   sequenced state-owners, the SETCLIENTID lifecycle, crash recovery.
 //! - **v4.1** (RFC 8881): operations 40-58. Sessions with exactly-once
 //!   semantics ([`session41`]), `EXCHANGE_ID` with every state-protection
-//!   mode and the SSV's digests and integrity tokens ([`ssv`]), delegations
+//!   mode and the SSV's digests and tokens ([`ssv`]), delegations
 //!   without an open, directory delegations, and parallel NFS: layouts and
 //!   devices of all five layout types ([`pnfs`]).
 //! - **v4.2** (RFC 7862): operations 59-71. Sparse files (`READ_PLUS`,

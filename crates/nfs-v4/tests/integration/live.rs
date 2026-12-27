@@ -35,9 +35,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nfs_v4::attr::{Attr4, FATTR4_FS_LAYOUT_TYPES, FATTR4_FSID};
 use nfs_v4::cb::{CallbackDispatcher, CbEvent, CbState, OffloadInfo4};
+use nfs_v4::client::DirDelegationRequest;
 use nfs_v4::pnfs::LayoutBody;
+use nfs_v4::ssv::{Ssv, SsvCipher, SsvHash};
 use nfs_v4::wire::{AttrRequest, OPEN4_SHARE_ACCESS_READ, OpenFlag4, Stateid4};
-use nfs_v4::wire_v41::{LayoutIoMode4, LayoutReturnFile4, LayoutType4, OPEN4_SHARE_ACCESS_WANT_READ_DELEG, SECINFO_STYLE4_CURRENT_FH};
+use nfs_v4::wire_v41::{GetDirDelegation4, LayoutIoMode4, LayoutReturnFile4, LayoutType4, OPEN4_SHARE_ACCESS_WANT_READ_DELEG, SECINFO_STYLE4_CURRENT_FH, SsvSpParms4, StateProtect4A, StateProtect4R, StateProtectOps4};
 use nfs_v4::wire_v42::{AppDataBlock4, IO_ADVISE4_SEQUENTIAL};
 use nfs_v4::{CopyOutcome, CopyRequest, DataContent4, Fattr4, LayoutGetRequest, LockType4, MinorVersion, Nfs4Client, Nfs4Error, Nfs4FileType, Nfs4Session, Nfs4Status, OpenRequest, OpenState, SessionParams, SetxattrOption4, StableHow4};
 use onc_rpc_client::rpc::opaque_auth;
@@ -381,7 +383,55 @@ async fn live_opens_and_locks_in_a_session() {
     assert_ne!(after, [Nfs4Status::Ok], "a closed open's stateid is no longer good");
     println!("{minor}: after CLOSE the server says of the stateid: {}", after[0]);
     println!("{minor}: callbacks the server sent meanwhile: {}", events.pending());
-    let _ = dir;
+
+    // A delegation on the directory the file is in: OPTIONAL to a server.
+    match client.get_dir_delegation(&dir, DirDelegationRequest::default()).await {
+        Ok(GetDirDelegation4::Granted(delegation)) => {
+            println!("{minor}: GET_DIR_DELEGATION: granted, notifying of {:?}", delegation.notification);
+            client.delegreturn(&dir, delegation.stateid).await.expect("DELEGRETURN of the directory delegation");
+        },
+        Ok(GetDirDelegation4::Unavailable { will_signal_deleg_avail }) => println!("{minor}: GET_DIR_DELEGATION: none to be had (the server will say when there is: {will_signal_deleg_avail})"),
+        Err(Nfs4Error::Status(status)) => println!("{minor}: GET_DIR_DELEGATION: the server answered {status}"),
+        Err(e) => panic!("GET_DIR_DELEGATION: {e}"),
+    }
+    close(&client, minor).await;
+}
+
+/// `SP4_SSV` state protection, where a server grants it: the SSV is set and
+/// changed with `SET_SSV`, each side checking the other's digest.
+///
+/// A client is to ask for it over RPCSEC_GSS (RFC 8881 sec. 18.35.3), which
+/// these tests do not speak, so a server that follows the RFC refuses and
+/// the test says how.
+#[tokio::test]
+#[ignore = "needs NFS_TEST_HOST"]
+async fn live_ssv_state_protection() {
+    let target = target();
+    let minor = MinorVersion::V41;
+    let client = direct(&target).await;
+    let asked = SsvSpParms4 { ops: StateProtectOps4::default(), hash_algs: vec![SsvHash::Sha256.oid().to_vec()], encr_algs: vec![SsvCipher::Aes256.oid().to_vec()], window: 4, num_gss_handles: 0 };
+    let mut params = SessionParams::new(owner("ssv"), minor);
+    params.state_protect = StateProtect4A::Ssv(asked.clone());
+    let granted = match client.exchange_id(&params).await {
+        Ok(reply) => reply.state_protect,
+        Err(Nfs4Error::Status(status)) => {
+            println!("{minor}: EXCHANGE_ID asking for SP4_SSV over AUTH_SYS: the server answered {status}");
+            return;
+        },
+        Err(e) => panic!("EXCHANGE_ID asking for SP4_SSV: {e}"),
+    };
+    let StateProtect4R::Ssv(granted) = granted else {
+        println!("{minor}: asked for SP4_SSV, and the server granted {granted:?}");
+        return;
+    };
+    let mut ssv = Ssv::negotiated(&asked, &granted).expect("the algorithms that were offered");
+    let _session = client.open_session(&params).await.expect("a session under SSV protection");
+    let len = ssv.len();
+    for change in [0x5a, 0xa5] {
+        client.update_ssv(&mut ssv, &vec![change; len]).await.expect("SET_SSV, with a digest each way");
+    }
+    assert_eq!(ssv.sequence(), 2);
+    println!("{minor}: SP4_SSV granted; the SSV was set twice with digests checked both ways");
     close(&client, minor).await;
 }
 

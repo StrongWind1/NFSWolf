@@ -41,6 +41,7 @@ mod conformance_attr;
 mod conformance_cb;
 mod conformance_pnfs;
 mod conformance_res;
+mod conformance_ssv;
 mod e2e;
 mod live;
 mod mock;
