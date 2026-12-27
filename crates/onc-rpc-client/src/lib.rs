@@ -29,7 +29,7 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`rpc`] | RPC v2 message types and the generic [`RpcClient`] |
-//! | [`transport`] | The [`RpcTransport`] seam, a direct implementation, and the tokio backend |
+//! | [`transport`] | The [`RpcTransport`] seam, a direct and a multiplexed implementation, and the tokio backend |
 //! | [`auth`] | AUTH_SYS credentials (RFC 5531 Appendix A) |
 //!
 //! [RFC 5531]: https://www.rfc-editor.org/rfc/rfc5531
@@ -44,8 +44,8 @@ mod error;
 
 pub use auth::{AuthDesCred, AuthDesVerf, AuthFlavor, AuthSys};
 pub use error::RpcError;
-pub use rpc::RpcClient;
-pub use transport::{DirectTransport, RpcTransport};
+pub use rpc::{CallbackReply, CallbackService, IncomingCall, RpcClient};
+pub use transport::{DirectTransport, MuxDriver, MuxTransport, RpcTransport};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

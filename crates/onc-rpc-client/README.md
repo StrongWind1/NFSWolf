@@ -58,7 +58,9 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | Type / Trait | Description |
 | ------ | ------------- |
 | `RpcTransport` | Trait for issuing RPC calls -- the seam between protocol and policy |
-| `DirectTransport<IO>` | Policy-free `RpcTransport` over a single connection |
+| `DirectTransport<IO>` | Policy-free `RpcTransport` over a single connection, one call at a time |
+| `MuxTransport` / `MuxDriver` | `RpcTransport` that multiplexes concurrent calls on one connection, matching replies by XID, and answers the calls the peer sends |
+| `CallbackService` | Trait for answering calls that arrive on a client's own connection (`IncomingCall` in, `CallbackReply` out) |
 | `RpcClient<IO>` | Low-level ONC RPC v2 client with public credential field |
 | `AuthSys` | AUTH_SYS credential: UID, GID, group list, hostname |
 | `AuthFlavor` | Enum classifying flavor numbers (None, Sys, Short, Dh, Gss, Tls, Unknown) |
@@ -91,6 +93,8 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 ## Protocol coverage
 
 Implements the ONC RPC v2 call/reply message format ([RFC 5531]). Supports `AUTH_NONE`, `AUTH_SYS`, `AUTH_DH` (RFC 2695, behind the `auth-dh` Cargo feature), and `AUTH_SHORT` credential replay. The `auth_flavor` wire enum also includes `RPCSEC_GSS` (6) for Kerberos detection and `AUTH_TLS` (7, [RFC 9289]) for STARTTLS probing -- useful for security reconnaissance even though this crate does not implement the GSS or TLS handshakes. The `RpcTransport` trait enables `call_as()` for identity switching on a live connection without re-handshaking. `PROG_MISMATCH` errors preserve the server's supported version range (`low`/`high`) rather than discarding it -- this is a version-enumeration oracle.
+
+RPC is bidirectional where a protocol needs it: a server may send calls down a connection the client opened, as NFSv4.1 does for its backchannel. A `CallbackService` answers them. `DirectTransport` answers while one of its own calls waits for a reply (and on demand, with `serve_one()`); `MuxTransport` answers at any time and carries any number of calls in flight in both directions. With no service set, a call from the peer is answered `PROG_UNAVAIL`.
 
 The transport layer provides async I/O traits (`AsyncRead`/`AsyncWrite`), a tokio backend, TCP connection helpers, and UDP single-shot RPC calls.
 

@@ -6,7 +6,7 @@ use onc_xdr::{Pack, Unpack};
 use super::call::RpcTransport;
 use super::io::{AsyncRead, AsyncWrite};
 use crate::error::RpcError;
-use crate::rpc::{RpcClient, opaque_auth};
+use crate::rpc::{CallbackService, RpcClient, opaque_auth};
 
 /// An [`RpcTransport`] backed by one connection, with no retry, pooling, or
 /// pacing of any kind.
@@ -15,9 +15,9 @@ use crate::rpc::{RpcClient, opaque_auth};
 /// it is told, once, and reports what happened. A tool that needs connection
 /// reuse or failure handling supplies its own implementation instead.
 ///
-/// Calls are serialised by an async mutex, because ONC RPC over a stream
-/// interleaves nothing -- a reply is matched to its call by XID, and this
-/// client reads the next reply off the socket rather than demultiplexing.
+/// Calls are serialised by an async mutex: this client sends a call and reads
+/// the next reply off the socket rather than demultiplexing by XID. For many
+/// calls in flight at once, see [`MuxTransport`](super::mux::MuxTransport).
 ///
 /// Dropping a call's future before it completes (a `select!`, an outer
 /// timeout) can leave a request half-written or a reply unread. The borrowed
@@ -45,6 +45,31 @@ where
     /// Replace the credential used for subsequent calls.
     pub async fn set_credential(&self, credential: opaque_auth<'static>) {
         self.rpc.lock().await.credential = credential;
+    }
+
+    /// Answer calls the server sends on this connection with `service`.
+    ///
+    /// They are answered while one of this transport's calls waits for its
+    /// reply, and by [`serve_one`](Self::serve_one). A transport with no
+    /// service answers them `PROG_UNAVAIL`.
+    ///
+    /// For a connection that should carry calls in both directions at any
+    /// time, use [`MuxTransport`](super::mux::MuxTransport) instead.
+    pub async fn set_callback_service(&self, service: Option<std::sync::Arc<dyn CallbackService>>) {
+        self.rpc.lock().await.set_callback_service(service);
+    }
+
+    /// Wait for the server to send one call, and answer it.
+    ///
+    /// Holds the connection for as long as it waits, so calls made from
+    /// other tasks wait behind it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the connection fails, and
+    /// [`RpcError::UnexpectedXid`] when what arrives is a reply.
+    pub async fn serve_one(&self) -> Result<(), RpcError> {
+        self.rpc.lock().await.serve_one().await
     }
 
     /// Consume the transport and return the underlying client.
