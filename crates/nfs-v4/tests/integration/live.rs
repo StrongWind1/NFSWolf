@@ -42,6 +42,7 @@ use nfs_v4::client::DirDelegationRequest;
 use nfs_v4::client::LayoutCommitRequest;
 use nfs_v4::pnfs::block::{BlockExtentState4, BlockLayoutUpdate4};
 use nfs_v4::pnfs::flexfiles::FfDataServer4;
+use nfs_v4::pnfs::scsi::{ScsiExtentState4, ScsiLayoutUpdate4, ScsiRange4, ScsiVolume4};
 use nfs_v4::pnfs::{DeviceAddrBody, LayoutBody};
 use nfs_v4::ssv::{Ssv, SsvCipher, SsvHash};
 use nfs_v4::wire::{AttrRequest, OPEN4_SHARE_ACCESS_READ, OpenFlag4, Stateid4};
@@ -1266,6 +1267,78 @@ async fn live_pnfs_block_layouts_in_a_scratch_directory() {
         assert_eq!(read_all(&client, &file).await, [0x77; 65_536], "the file is as it was written");
     } else {
         println!("{minor}: the scratch directory's file system offers {offered:?}, not block layouts");
+    }
+
+    client.close_file(&state_owner, &file).await.expect("CLOSE");
+    let _cinfo = client.remove(&dir, &name).await.expect("REMOVE of the test file");
+    close(&client, minor).await;
+}
+
+/// pNFS SCSI layouts (RFC 8154), where the scratch directory's file system
+/// offers them: the extents of a file and the logical unit they are on are
+/// fetched and decoded, for reading and for writing, and a LAYOUTCOMMIT
+/// carries a SCSI layout update.
+///
+/// As with block layouts, the blocks themselves are neither read nor
+/// written: that takes the logical unit, and a reservation key registered
+/// on it.
+#[tokio::test]
+#[ignore = "needs NFS_TEST_HOST and NFS_TEST_WRITE_DIR on a file system with SCSI layouts"]
+async fn live_pnfs_scsi_layouts_in_a_scratch_directory() {
+    const LAYOUT: LayoutType4 = LayoutType4::Scsi;
+    let target = target();
+    let Some(path) = &target.write_dir else {
+        println!("NFS_TEST_WRITE_DIR is not set; nothing is written");
+        return;
+    };
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    let minor = MinorVersion::V41;
+    let client = direct(&target).await;
+    if open(&client, minor, "pnfs-scsi").await.is_none() {
+        return;
+    }
+    let dir = client.lookup_fh(&path).await.expect("the scratch directory");
+    let state_owner = client.state_owner("pnfs").await.expect("a session owner");
+    let name = format!("nfs-v4-live-scsi-{}", std::process::id());
+    // Whole blocks, written and committed, so that they are on the unit.
+    let mut file = create_with(&client, &state_owner, &dir, &name, &[0x53; 65_536]).await;
+    give_back(&client, &file).await;
+    file.delegation = nfs_v4::OpenDelegation4::None;
+
+    let offered = match client.getattr_request(&file.fh, AttrRequest::of(&[FATTR4_FS_LAYOUT_TYPES])).await.expect("GETATTR").other_attr(FATTR4_FS_LAYOUT_TYPES) {
+        Some(Attr4::FsLayoutTypes(types)) => types.clone(),
+        _ => Vec::new(),
+    };
+    if offered.contains(&LAYOUT) {
+        for (iomode, state) in [(LayoutIoMode4::Read, ScsiExtentState4::ReadData), (LayoutIoMode4::Rw, ScsiExtentState4::ReadWriteData)] {
+            // By range, as for a block layout.
+            let request = LayoutGetRequest { length: 65_536, minlength: 4096, ..LayoutGetRequest::whole_file(LAYOUT, iomode, file.stateid) };
+            let reply = client.layoutget(&file.fh, request).await.expect("LAYOUTGET");
+            let segment = reply.layouts.first().expect("a layout segment");
+            let LayoutBody::Scsi(layout) = segment.decode_body().unwrap_or_else(|e| panic!("the SCSI layout body does not decode ({e}): {}", crate::oracle::hex(&segment.body))) else { panic!("not a SCSI layout") };
+            let extent = layout.extents.first().expect("an extent").clone();
+            assert_eq!((extent.file_offset, &extent.state), (0, &state), "written data, from the start of the file: {extent:?}");
+            assert!(extent.length >= 4096 && extent.length.is_multiple_of(512) && extent.storage_offset.is_multiple_of(512), "whole blocks of the unit: {extent:?}");
+            println!("{minor}: {iomode:?} SCSI layout: {} extent(s); the first is {} bytes of the file at byte {} of the unit, {:?}", layout.extents.len(), extent.length, extent.storage_offset, extent.state);
+
+            let DeviceAddrBody::Scsi(device) = client.device(extent.vol_id, LAYOUT).await.expect("GETDEVICEINFO") else { panic!("not a SCSI device address") };
+            let Some(ScsiVolume4::Base { code_set, designator_type, designator, pr_key }) = device.volumes.first() else { panic!("a logical unit to find the blocks on: {device:?}") };
+            assert!(!designator.is_empty() && *pr_key != 0, "a designator to find the unit by and a key to register on it");
+            println!("{minor}: its logical unit: code set {code_set}, designator type {designator_type}, a designator of {} bytes, and a reservation key for this client", designator.len());
+
+            if iomode == LayoutIoMode4::Rw {
+                // The ranges written, as after writing to the unit: none
+                // were, and committing what is already written changes nothing.
+                let update = ScsiLayoutUpdate4 { commit_list: vec![ScsiRange4 { file_offset: 0, length: extent.length }] }.encode_body().expect("a layout update");
+                let request = LayoutCommitRequest { offset: 0, length: extent.length, reclaim: false, stateid: reply.stateid, last_write_offset: None, time_modify: None, layoutupdate: nfs_v4::LayoutUpdate4 { layout_type: LAYOUT, body: update } };
+                let new_size = client.layoutcommit(&file.fh, request).await.expect("LAYOUTCOMMIT with a SCSI layout update");
+                println!("{minor}: LAYOUTCOMMIT of that range accepted (new size: {new_size:?})");
+            }
+            return_layout(&client, &file.fh, LAYOUT, reply.stateid).await;
+        }
+        assert_eq!(read_all(&client, &file).await, [0x53; 65_536], "the file is as it was written");
+    } else {
+        println!("{minor}: the scratch directory's file system offers {offered:?}, not SCSI layouts");
     }
 
     client.close_file(&state_owner, &file).await.expect("CLOSE");
