@@ -21,11 +21,14 @@ pub const NFL4_UFLG_DENSE: u32 = 0x0000_0001;
 /// (`NFL4_UFLG_COMMIT_THRU_MDS`).
 pub const NFL4_UFLG_COMMIT_THRU_MDS: u32 = 0x0000_0002;
 /// `IO_ADVISE` goes to the metadata server
-/// (`NFL42_UFLG_IO_ADVISE_THRU_MDS`, RFC 7862 sec. 15.5.3).
+/// (`NFL42_UFLG_IO_ADVISE_THRU_MDS`, RFC 7862 sec. 15.5.6).
 pub const NFL42_UFLG_IO_ADVISE_THRU_MDS: u32 = 0x0000_0004;
 /// Bits of `nfl_util4` that hold the stripe unit size
 /// (`NFL4_UFLG_STRIPE_UNIT_SIZE_MASK`).
 pub const NFL4_UFLG_STRIPE_UNIT_SIZE_MASK: u32 = 0xFFFF_FFC0;
+/// Minimum non-zero stripe unit size in bytes (RFC 8881 sec. 13.3: low 6 bits
+/// are flags, so stripe unit size is a non-zero multiple of 64).
+pub const NFL4_MIN_STRIPE_UNIT_SIZE: u32 = 64;
 
 /// The hint cares about dense packing (`NFLH4_CARE_DENSE`).
 pub const NFLH4_CARE_DENSE: u32 = NFL4_UFLG_DENSE;
@@ -152,6 +155,38 @@ pub struct StripeLocation<'a> {
     pub remaining_in_stripe_unit: u64,
 }
 
+impl FileLayoutHint4 {
+    /// The wanted stripe unit size in bytes.
+    #[must_use]
+    pub const fn stripe_unit(&self) -> u32 {
+        self.util & NFL4_UFLG_STRIPE_UNIT_SIZE_MASK
+    }
+
+    /// Whether the hint requests dense packing (`NFL4_UFLG_DENSE`).
+    #[must_use]
+    pub const fn is_dense(&self) -> bool {
+        self.util & NFL4_UFLG_DENSE != 0
+    }
+
+    /// Whether the hint requests committing through the metadata server.
+    #[must_use]
+    pub const fn commit_through_mds(&self) -> bool {
+        self.util & NFL4_UFLG_COMMIT_THRU_MDS != 0
+    }
+
+    /// Whether the hint requests `IO_ADVISE` through the metadata server.
+    #[must_use]
+    pub const fn io_advise_through_mds(&self) -> bool {
+        self.util & NFL42_UFLG_IO_ADVISE_THRU_MDS != 0
+    }
+
+    /// Whether the hint specifies `care_bit` (`NFLH4_CARE_*` / `NFL42_CARE_*`).
+    #[must_use]
+    pub const fn cares(&self, care_bit: u32) -> bool {
+        self.care & care_bit != 0
+    }
+}
+
 /// Why a layout and a device address cannot be used together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -164,9 +199,14 @@ pub enum FileLayoutError {
     BeforePattern,
     /// A stripe index names a data server the device does not list.
     BadStripeIndex,
+    /// A data server has an empty multipath address list.
+    EmptyMultipathList,
     /// The number of filehandles fits neither rule of RFC 8881
     /// sec. 13.4.2 or 13.4.3.
     BadFhCount,
+    /// In a dense layout, two stripe positions on the same data server share
+    /// the same filehandle (forbidden by RFC 8881 sec. 13.3).
+    DuplicateDenseFh,
 }
 
 impl std::fmt::Display for FileLayoutError {
@@ -176,7 +216,9 @@ impl std::fmt::Display for FileLayoutError {
             Self::NoStripes => "the file layout's device lists no stripes",
             Self::BeforePattern => "the offset is before the file layout's pattern offset",
             Self::BadStripeIndex => "a stripe index names a data server the device does not list",
+            Self::EmptyMultipathList => "a data server's multipath address list is empty",
             Self::BadFhCount => "the file layout's filehandle count matches neither packing rule",
+            Self::DuplicateDenseFh => "dense file layout reuses the same filehandle on one data server",
         })
     }
 }
@@ -201,6 +243,52 @@ impl FileLayout4 {
     #[must_use]
     pub const fn commit_through_mds(&self) -> bool {
         self.util & NFL4_UFLG_COMMIT_THRU_MDS != 0
+    }
+
+    /// Whether `IO_ADVISE` must go to the metadata server
+    /// (`NFL42_UFLG_IO_ADVISE_THRU_MDS`, RFC 7862 sec. 15.5.6).
+    #[must_use]
+    pub const fn io_advise_through_mds(&self) -> bool {
+        self.util & NFL42_UFLG_IO_ADVISE_THRU_MDS != 0
+    }
+
+    /// Validate that this layout and `device` satisfy all structural
+    /// invariants of RFC 8881 sec. 13.3–13.4.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`FileLayoutError`] violated.
+    pub fn validate(&self, device: &FileLayoutDsAddr4) -> Result<(), FileLayoutError> {
+        if self.stripe_unit() == 0 {
+            return Err(FileLayoutError::ZeroStripeUnit);
+        }
+        if device.stripe_indices.is_empty() {
+            return Err(FileLayoutError::NoStripes);
+        }
+        for &ds_index in &device.stripe_indices {
+            let addrs = device.multipath_ds_list.get(ds_index as usize).ok_or(FileLayoutError::BadStripeIndex)?;
+            if addrs.is_empty() {
+                return Err(FileLayoutError::EmptyMultipathList);
+            }
+        }
+        let fh_count = self.fh_list.len();
+        if self.is_dense() {
+            if fh_count != device.stripe_indices.len() {
+                return Err(FileLayoutError::BadFhCount);
+            }
+            // RFC 8881 sec. 13.3: dense layouts MUST NOT assign the same
+            // filehandle to two stripe positions targeting the same DS.
+            for (i, (&ds_i, fh_i)) in device.stripe_indices.iter().zip(&self.fh_list).enumerate() {
+                for (&ds_k, fh_k) in device.stripe_indices.iter().zip(&self.fh_list).skip(i + 1) {
+                    if ds_i == ds_k && fh_i == fh_k {
+                        return Err(FileLayoutError::DuplicateDenseFh);
+                    }
+                }
+            }
+        } else if fh_count != 0 && fh_count != 1 && fh_count != device.multipath_ds_list.len() {
+            return Err(FileLayoutError::BadFhCount);
+        }
+        Ok(())
     }
 
     /// Where the byte at `file_offset` lives, given the address of this
@@ -236,17 +324,20 @@ impl FileLayout4 {
         let j = usize::try_from(j).map_err(|_| FileLayoutError::BadStripeIndex)?;
         let ds_index = *device.stripe_indices.get(j).ok_or(FileLayoutError::BadStripeIndex)?;
         let addresses = device.multipath_ds_list.get(ds_index as usize).ok_or(FileLayoutError::BadStripeIndex)?;
+        if addresses.is_empty() {
+            return Err(FileLayoutError::EmptyMultipathList);
+        }
 
         let fh_count = self.fh_list.len();
         let (fh, ds_offset) = if self.is_dense() {
             // Dense: one filehandle per stripe-order entry, and the data
-            // file has no holes (sec. 13.4.4).
+            // file has no holes (sec. 13.4.4). Divide by stripe_count first
+            // so stripe_unit * stripe_count cannot overflow u64.
             if fh_count != device.stripe_indices.len() {
                 return Err(FileLayoutError::BadFhCount);
             }
             let fh = self.fh_list.get(j).ok_or(FileLayoutError::BadFhCount)?;
-            let stripe_width = stripe_unit.checked_mul(stripe_count).ok_or(FileLayoutError::BadStripeIndex)?;
-            (StripeFh::Listed(fh), (relative / stripe_width) * stripe_unit + within_unit)
+            (StripeFh::Listed(fh), (stripe_unit_number / stripe_count) * stripe_unit + within_unit)
         } else {
             // Sparse: the data server uses the file's own offsets.
             let fh = if fh_count == device.multipath_ds_list.len() {
@@ -383,5 +474,27 @@ mod tests {
         let mut extra = hint.encode_body().unwrap();
         extra.extend_from_slice(&[0; 4]);
         assert!(FileLayoutHint4::decode_body(&extra).is_err());
+    }
+
+    #[test]
+    fn validate_catches_empty_multipath_and_duplicate_dense_fh() {
+        let layout_ok = FileLayout4 { deviceid: [0; 16], util: 4096 | NFL4_UFLG_DENSE | NFL42_UFLG_IO_ADVISE_THRU_MDS, first_stripe_index: 0, pattern_offset: 0, fh_list: vec![vec![1], vec![2], vec![3], vec![4]] };
+        assert!(layout_ok.io_advise_through_mds());
+        assert_eq!(layout_ok.validate(&rfc_device()), Ok(()));
+
+        // Duplicate FH on DS 0 (stripe indices 1 and 3 both target DS 0) violates RFC 8881 sec. 13.3.
+        let dup_fh = FileLayout4 { fh_list: vec![vec![1], vec![0xAA], vec![3], vec![0xAA]], ..layout_ok.clone() };
+        assert_eq!(dup_fh.validate(&rfc_device()), Err(FileLayoutError::DuplicateDenseFh));
+
+        // Empty multipath list is rejected by both validate() and locate().
+        let empty_mp = FileLayoutDsAddr4 { stripe_indices: vec![0], multipath_ds_list: vec![vec![]] };
+        let simple = FileLayout4 { deviceid: [0; 16], util: 4096, first_stripe_index: 0, pattern_offset: 0, fh_list: vec![] };
+        assert_eq!(simple.validate(&empty_mp), Err(FileLayoutError::EmptyMultipathList));
+        assert_eq!(simple.locate(&empty_mp, 0), Err(FileLayoutError::EmptyMultipathList));
+
+        // Hint helpers.
+        let hint = FileLayoutHint4 { care: NFLH4_CARE_DENSE | NFL42_CARE_IO_ADVISE_THRU_MDS, util: NFL4_MIN_STRIPE_UNIT_SIZE | NFL4_UFLG_DENSE | NFL42_UFLG_IO_ADVISE_THRU_MDS, stripe_count: 2 };
+        assert_eq!(hint.stripe_unit(), 64);
+        assert!(hint.is_dense() && hint.io_advise_through_mds() && hint.cares(NFLH4_CARE_DENSE) && !hint.cares(NFLH4_CARE_STRIPE_COUNT));
     }
 }

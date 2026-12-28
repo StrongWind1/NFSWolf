@@ -63,7 +63,8 @@ pub use session::Nfs4Session;
 pub use session41::{Nfs41Session, SlotOutcome, SlotReservation};
 pub use state::{LockRange, LockState, OpenState};
 pub use wire::{
-    ArgOp, AttrRequest, CompoundArgs, CompoundBuilder, CompoundRes, DirEntry4, Fattr4Decoded, NFS4_PROC_COMPOUND, NFS4_PROGRAM as PROGRAM, NFS4_VERSION as VERSION, NFS41_MINORVERSION, NFS42_MINORVERSION, Nfs4DirEntry, Nfs4FileInfo, Nfs4FileType, Nfs4Status, ResOp, ResOpData, SecInfoEntry,
+    ACCESS4_DELETE, ACCESS4_EXECUTE, ACCESS4_EXTEND, ACCESS4_LOOKUP, ACCESS4_MODIFY, ACCESS4_READ, ACCESS4_XALIST, ACCESS4_XAREAD, ACCESS4_XAWRITE, ArgOp, AttrRequest, CompoundArgs, CompoundBuilder, CompoundRes, DirEntry4, Fattr4Decoded, NFS4_PROC_COMPOUND, NFS4_PROC_NULL, NFS4_PROGRAM as PROGRAM,
+    NFS4_VERSION as VERSION, NFS40_MINORVERSION, NFS41_MINORVERSION, NFS42_MINORVERSION, Nfs4DirEntry, Nfs4FileInfo, Nfs4FileType, Nfs4Status, ResOp, ResOpData, SecInfoEntry,
 };
 pub use wire::{FATTR4_SEC_LABEL, SecLabel4};
 // v4.0 enums and constants.
@@ -75,9 +76,9 @@ pub use wire::{CreateHow4, CreateType4, Fattr4, Locker4, OpenClaim4, OpenFlag4};
 // v4.0 response-only types.
 pub use wire::{OpenDelegation4, SpaceLimit4};
 // v4.1 types.
-pub use wire_v41::{ChannelAttrs4, DeviceAddr4, DeviceId4, Layout4, LayoutIoMode4, LayoutReturn4, LayoutType4, LayoutUpdate4, NfsImplId4, SessionId4};
+pub use wire_v41::{ChannelAttrs4, DeviceAddr4, DeviceId4, Layout4, LayoutHint4, LayoutIoMode4, LayoutReturn4, LayoutReturnFile4, LayoutType4, LayoutUpdate4, NFS4_SESSIONID_SIZE, NfsImplId4, SecinfoStyle4, SeqStatusFlags, SessionId4};
 // v4.2 types.
-pub use wire_v42::{CopyRequirements4, DataContent4, Netloc4, ReadPlusContent, SetxattrOption4, WriteResponse4};
+pub use wire_v42::{AppDataBlock4, CopyConfirmAuthPriv, CopyFromAuthPriv, CopyRequirements4, CopyToAuthPriv, DataContent4, DeviceError4, IoInfo4, Netloc4, ReadPlusContent, SetxattrOption4, WriteResponse4};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

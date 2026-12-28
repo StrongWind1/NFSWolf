@@ -158,7 +158,7 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | Type | Description |
 |------|-------------|
 | `Nfs4Client<T>` | The client, for all three minor versions: namespace and attribute operations, opens and locks, delegations, sessions and their recovery, pNFS layouts and devices, and the NFSv4.2 additions |
-| `Nfs4Error<E>` | Error type with `is_transient()`, `is_permission_denied()`, `is_not_found()`, `is_stale()`, `is_grace()`, `is_stale_clientid()`, `is_expired()` and `is_session_lost()` classification predicates; `Denied` carries the conflicting lock, `WrongMinorVersion` is raised before anything is sent |
+| `Nfs4Error<E>` | Error type with `is_transient()`, `is_permission_denied()`, `is_not_found()`, `is_stale()`, `is_grace()`, `is_stale_clientid()`, `is_expired()` and `is_session_lost()` classification predicates; carries typed payloads (`Denied`, `SetattrPartial`, `ClientIdInUse`, `LayoutTryLater`), and `WrongMinorVersion` is raised before anything is sent |
 | `MinorVersion` | `V40`, `V41`, `V42` |
 | `SessionParams` | What `open_session()` asks for: owner, verifier, state protection, channel limits, backchannel, whether to send `RECLAIM_COMPLETE` |
 | `Nfs41Session` | A session's slot table: which slots are free, each slot's sequence ID, and bringing a slot back in step with the server after a lost request |
@@ -190,7 +190,7 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | `CompoundArgs` / `CompoundRes` | Wire-level COMPOUND request and response |
 | `ArgOp` | Every NFSv4 operation with typed arguments: 74 operations plus ILLEGAL |
 | `ResOp` / `ResOpData` | Result operation with typed payloads, including the bodies some statuses carry (a denied lock's holder, the size a device address needs) |
-| `Nfs4Status` | 157 named status codes with `Display` and classification predicates |
+| `Nfs4Status` | 113 named status codes (every `nfsstat4` across RFC 7530, 8881, 7862 and 8276) with `Display`, `Pack`/`Unpack`, and classification predicates |
 | `Attr4` / `Fattr4` / `Fattr4Decoded` | Attributes 0 through 86 as typed values; the wire container; and a decoded view |
 | `AttrRequest` | A bitmap of attributes to ask for |
 | `Stateid4` | State ID, with the special stateids as constants |
@@ -199,10 +199,10 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 
 | Type | Description |
 |------|-------------|
-| `LayoutBody` / `DeviceAddrBody` | A layout segment's or device address's body, decoded by layout type |
-| `files::FileLayout4` | NFSv4.1 file layout, with `locate()` mapping a file offset to a data server, a file handle and an offset there, for sparse and dense layouts |
-| `flexfiles::FfLayout4` | Flexible-files layout: mirrors, data servers, the stateid and credentials to use at each; plus its error, statistics and WCC reports |
-| `block::BlockLayout4` / `scsi::ScsiLayout4` / `objects::OsdLayout4` | Block, SCSI (including NVMe namespaces) and object layouts |
+| `LayoutBody` / `DeviceAddrBody` / `LayoutCommitUpdateBody` / `LayoutReturnBody` / `LayoutHintBody` / `LayoutWccBody` | Layout segments, device addresses, commit/stats updates, layout returns, creation hints and `LAYOUT_WCC` bodies, encoded and decoded by layout type |
+| `files::FileLayout4` | NFSv4.1 file layout, with `validate()` and `locate()` mapping a file offset to a data server, a file handle and an offset there, for sparse and dense layouts |
+| `flexfiles::FfLayout4` | Flexible-files layout: mirrors, data servers, the stateid and credentials to use at each; plus its error, statistics and RFC 9766 WCC reports |
+| `block::BlockLayout4` / `scsi::ScsiLayout4` / `objects::OsdLayout4` | Block (including RFC 6688 GPT GUID, CoW extents and volume topology resolution), SCSI (including RFC 9561 NVMe namespaces, CoW extents and topology resolution) and object layouts (with RFC 5664 striping/mirroring/RAID 0/4/5/PQ placement) |
 
 ### Domain types
 

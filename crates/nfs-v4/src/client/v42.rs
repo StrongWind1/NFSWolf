@@ -5,11 +5,14 @@
 //! Every helper here needs an NFSv4.2 session; without one it fails with
 //! [`Nfs4Error::WrongMinorVersion`] and sends nothing.
 
+use std::collections::HashSet;
+
 use onc_rpc_client::RpcTransport;
 
 use super::{MinorVersion, Nfs4Client, Nfs4Error, check_status, take};
 use crate::attr::{bitmap_bits, bitmap_of};
 use crate::ops::ArgOp;
+use crate::pnfs::LayoutWccBody;
 use crate::res::ResOpData;
 use crate::wire::{AttrRequest, ChangeInfo4, Nfs4Status, NfsTime4, StableHow4, Stateid4, Verifier4};
 use crate::wire_v41::{DeviceId4, LayoutType4, LayoutUpdate4};
@@ -20,6 +23,10 @@ const MAX_EXTENTS: usize = 65_536;
 
 /// Most extended-attribute names [`Nfs4Client::listxattrs`] will collect.
 const MAX_XATTR_NAMES: usize = 65_536;
+
+/// Largest `maxcount` [`Nfs4Client::listxattrs`] will ask for after
+/// `NFS4ERR_TOOSMALL`.
+const MAX_XATTR_PAGE_BYTES: u32 = 1024 * 1024;
 
 /// A run of a file that is all data or all hole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +79,7 @@ impl CopyRequest {
     }
 }
 
-/// How a COPY came out.
+/// How a COPY came out (`COPY4res`, RFC 7862 sec. 15.2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyOutcome {
     /// The copy finished before the reply.
@@ -83,6 +90,8 @@ pub enum CopyOutcome {
         committed: StableHow4,
         /// The destination's write verifier, as for WRITE.
         writeverf: Verifier4,
+        /// Requirements the server actually satisfied (`cr_requirements`).
+        requirements: CopyRequirements4,
     },
     /// The server is copying in the background.
     ///
@@ -93,6 +102,14 @@ pub enum CopyOutcome {
         /// Names the copy in `CB_OFFLOAD`, `OFFLOAD_STATUS` and
         /// `OFFLOAD_CANCEL`.
         copy_stateid: Stateid4,
+        /// Bytes already copied synchronously before returning (usually 0).
+        count: u64,
+        /// Durability of any synchronously copied bytes.
+        committed: StableHow4,
+        /// Destination write verifier.
+        writeverf: Verifier4,
+        /// Requirements the server committed to (`cr_requirements`).
+        requirements: CopyRequirements4,
     },
     /// The server cannot copy the way the request insisted
     /// (`NFS4ERR_OFFLOAD_NO_REQS`), and says which requirements it could
@@ -225,10 +242,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
             if data_start >= size {
                 break;
             }
-            // Where that data ends. The end of the file is always a hole.
+            // Where that data ends. When sr_eof is true (RFC 7862 sec. 15.11.3),
+            // sr_offset is undefined and data runs to EOF.
             let data_end = match self.seek(fh, stateid, data_start, DataContent4::Hole).await {
-                Ok((_, at)) => at.min(size),
-                Err(Nfs4Error::Status(Nfs4Status::Nxio)) => size,
+                Ok((true, _)) | Err(Nfs4Error::Status(Nfs4Status::Nxio)) => size,
+                Ok((false, at)) => at.min(size),
                 Err(e) => return Err(e),
             };
             if data_end <= data_start {
@@ -304,9 +322,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
         let ops = vec![ArgOp::Putfh(src_fh), ArgOp::Savefh, ArgOp::Putfh(dst_fh), ArgOp::Copy { src_stateid, dst_stateid, src_offset, dst_offset, count, consecutive, synchronous, source_server }];
         let mut res = self.compound(ops).await?;
         match take(&mut res, 3) {
-            ResOpData::CopyRes { response, .. } if res.status == 0 => Ok(match response.callback_id {
-                Some(copy_stateid) => CopyOutcome::Started { copy_stateid },
-                None => CopyOutcome::Done { count: response.count, committed: response.committed, writeverf: response.writeverf },
+            ResOpData::CopyRes { response, requirements } if res.status == 0 => Ok(match response.callback_id {
+                Some(copy_stateid) => CopyOutcome::Started { copy_stateid, count: response.count, committed: response.committed, writeverf: response.writeverf, requirements },
+                None => CopyOutcome::Done { count: response.count, committed: response.committed, writeverf: response.writeverf, requirements },
             }),
             ResOpData::CopyRequirements(could) if res.nfs_status() == Nfs4Status::OffloadNoReqs => Ok(CopyOutcome::Unmet(could)),
             _ => {
@@ -355,7 +373,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
         }
     }
 
-    /// `OFFLOAD_CANCEL` -- stop a background copy (RFC 7862 sec. 15.8).
+    /// `OFFLOAD_CANCEL` -- cancel an asynchronous offload operation (`COPY`,
+    /// `WRITE_SAME`, or `COPY_NOTIFY`, RFC 7862 sec. 15.8).
     ///
     /// # Errors
     ///
@@ -434,7 +453,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// itself (RFC 9766 sec. 3).
     ///
     /// `body` is the layout type's own encoding; for flexible files,
-    /// [`FfLayoutWcc4::encode_body`](crate::pnfs::flexfiles::FfLayoutWcc4::encode_body).
+    /// [`FfLayoutWcc4::encode_body`](crate::pnfs::flexfiles::FfLayoutWcc4::encode_body),
+    /// or use [`layout_wcc_body`](Self::layout_wcc_body).
     ///
     /// # Errors
     ///
@@ -442,6 +462,18 @@ impl<T: RpcTransport> Nfs4Client<T> {
     pub async fn layout_wcc(&self, fh: &[u8], stateid: Stateid4, layout_type: LayoutType4, body: Vec<u8>) -> Result<(), Nfs4Error<T::Error>> {
         self.require(MinorVersion::V42)?;
         self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::LayoutWcc { stateid, layout_type, body }]).await.map(drop)
+    }
+
+    /// Typed wrapper over [`layout_wcc`](Self::layout_wcc) encoding a
+    /// [`LayoutWccBody`].
+    ///
+    /// # Errors
+    ///
+    /// As [`layout_wcc`](Self::layout_wcc), plus `Nfs4Error::Xdr` on encoding
+    /// failure.
+    pub async fn layout_wcc_body(&self, fh: &[u8], stateid: Stateid4, body: &LayoutWccBody) -> Result<(), Nfs4Error<T::Error>> {
+        let encoded = body.encode().map_err(Nfs4Error::Xdr)?;
+        self.layout_wcc(fh, stateid, body.layout_type(), encoded).await
     }
 
     // -----------------------------------------------------------------------
@@ -526,21 +558,31 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Every extended attribute name of a file:
     /// [`listxattrs_page`](Self::listxattrs_page) to the end.
     ///
-    /// The server is untrusted, so the end-of-list flag is not the only
-    /// exit: the listing also stops on an empty page, on a cookie that does
-    /// not advance, and after 65,536 names.
+    /// If the server answers `NFS4ERR_TOOSMALL`, `maxcount` is doubled up to
+    /// 1 MiB. The server is untrusted, so the end-of-list flag is not the
+    /// only exit: the listing also stops on an empty page, on a zero or
+    /// repeated cookie (RFC 8276 sec. 8.4.3.3), and after 65,536 names.
     ///
     /// # Errors
     ///
     /// As [`listxattrs_page`](Self::listxattrs_page).
     pub async fn listxattrs(&self, fh: &[u8]) -> Result<Vec<String>, Nfs4Error<T::Error>> {
         let mut all = Vec::new();
-        let mut cookie = 0;
+        let mut cookie = 0u64;
+        let mut maxcount = 8192u32;
+        let mut seen_cookies: HashSet<u64> = HashSet::new();
         loop {
-            let (page, next, eof) = self.listxattrs_page(fh, cookie, 8192).await?;
+            let (page, next, eof) = match self.listxattrs_page(fh, cookie, maxcount).await {
+                Ok(ok) => ok,
+                Err(Nfs4Error::Status(Nfs4Status::TooSmall)) if maxcount < MAX_XATTR_PAGE_BYTES => {
+                    maxcount = maxcount.saturating_mul(2).min(MAX_XATTR_PAGE_BYTES);
+                    continue;
+                },
+                Err(e) => return Err(e),
+            };
             let empty = page.is_empty();
             all.extend(page);
-            if eof || empty || next == cookie || all.len() >= MAX_XATTR_NAMES {
+            if eof || empty || next == 0 || !seen_cookies.insert(next) || all.len() >= MAX_XATTR_NAMES {
                 all.truncate(MAX_XATTR_NAMES);
                 return Ok(all);
             }
@@ -552,9 +594,11 @@ impl<T: RpcTransport> Nfs4Client<T> {
 /// Lay `READ_PLUS` segments end to end from `offset`, holes as zeros, up to
 /// `limit` bytes.
 ///
-/// Returns the bytes and whether every segment was taken whole. A segment
-/// that does not start where the last one ended, or one of a kind this
-/// client does not know, ends the data: what follows it cannot be placed.
+/// Returns the bytes and whether every segment was taken whole. Per RFC 7862
+/// sec. 6.2.1 & 15.10.3, a leading hole may begin before `offset` as long as
+/// it covers `offset`; any subsequent segment that does not start where the
+/// previous one ended, or one of a kind this client does not know, ends the
+/// data: what follows it cannot be placed.
 fn flatten_segments(segments: &[ReadPlusContent], offset: u64, limit: usize) -> (Vec<u8>, bool) {
     let mut out: Vec<u8> = Vec::new();
     for segment in segments {
@@ -573,6 +617,16 @@ fn flatten_segments(segments: &[ReadPlusContent], offset: u64, limit: usize) -> 
                 let fill = usize::try_from(*length).map_or(room, |len| len.min(room));
                 out.resize(out.len() + fill, 0);
                 if fill as u64 != *length {
+                    return (out, false);
+                }
+            },
+            // RFC 7862 sec. 15.10.3: a leading hole may start before `offset`
+            // if the hole encloses `offset` (e.g. a block-aligned hole).
+            ReadPlusContent::Hole { offset: at, length } if out.is_empty() && *at < cursor && at.saturating_add(*length) > cursor => {
+                let remaining = at.saturating_add(*length) - cursor;
+                let fill = usize::try_from(remaining).map_or(room, |len| len.min(room));
+                out.resize(out.len() + fill, 0);
+                if fill as u64 != remaining {
                     return (out, false);
                 }
             },
@@ -630,6 +684,22 @@ mod tests {
             assert!(!complete, "{bad:?}");
         }
         let (out, complete) = flatten_segments(&[data(7, b"late")], 0, 64);
+        assert!(out.is_empty() && !complete);
+    }
+
+    /// RFC 7862 sec. 6.2.1 & 15.10.3: a leading hole may start before `offset`
+    /// when the hole encloses `offset` (e.g. a block-aligned hole).
+    #[test]
+    fn leading_hole_starting_before_offset_is_trimmed_to_offset() {
+        let (out, complete) = flatten_segments(&[hole(0, 105), data(105, b"xy")], 100, 64);
+        assert_eq!(out, b"\0\0\0\0\0xy");
+        assert!(complete);
+        // Leading hole extending past offset + limit is capped at limit.
+        let (out, complete) = flatten_segments(&[hole(0, 4096)], 100, 8);
+        assert_eq!(out, vec![0; 8]);
+        assert!(!complete);
+        // A hole ending before offset does not cover offset and stops.
+        let (out, complete) = flatten_segments(&[hole(0, 50)], 100, 8);
         assert!(out.is_empty() && !complete);
     }
 }

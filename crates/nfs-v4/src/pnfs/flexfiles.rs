@@ -18,18 +18,19 @@ use std::io::{Read, Write};
 use crate::pnfs::{MultipathList4, body_codec, from_body_prefix, to_body};
 use crate::wire::{Fattr4, Netaddr4, NfsTime4, Stateid4};
 use crate::wire_v41::DeviceId4;
+pub use crate::wire_v41::{RCA4_TYPE_MASK_FF_LAYOUT_MAX, RCA4_TYPE_MASK_FF_LAYOUT_MIN};
 use crate::wire_v42::{DeviceError4, IoInfo4};
 use crate::xdr::{Dec, Enc, XdrDecode, XdrEncode, bytes_left_over, decode_prefix};
 
-/// The client need not send LAYOUTCOMMIT (`FF_FLAGS_NO_LAYOUTCOMMIT`).
+/// The client need not send LAYOUTCOMMIT (`FF_FLAGS_NO_LAYOUTCOMMIT`, RFC 8435 sec. 5.1).
 pub const FF_FLAGS_NO_LAYOUTCOMMIT: u32 = 0x0000_0001;
-/// The client must not fall back to I/O through the metadata server
-/// (`FF_FLAGS_NO_IO_THRU_MDS`).
+/// Hint that the client should not fall back to I/O through the metadata server
+/// (`FF_FLAGS_NO_IO_THRU_MDS`, RFC 8435 sec. 5.1).
 pub const FF_FLAGS_NO_IO_THRU_MDS: u32 = 0x0000_0002;
-/// A read-write layout does not permit reads (`FF_FLAGS_NO_READ_IO`).
+/// A read-write layout does not permit reads (`FF_FLAGS_NO_READ_IO`, RFC 8435 sec. 5.1).
 pub const FF_FLAGS_NO_READ_IO: u32 = 0x0000_0004;
 /// The client may write to one mirror and let the server copy
-/// (`FF_FLAGS_WRITE_ONE_MIRROR`).
+/// (`FF_FLAGS_WRITE_ONE_MIRROR`, RFC 8435 sec. 5.1).
 pub const FF_FLAGS_WRITE_ONE_MIRROR: u32 = 0x0000_0008;
 
 /// One way to talk to a storage device (`ff_device_versions4`).
@@ -150,7 +151,8 @@ pub struct FfLayoutUpdate4 {
     pub write: FfIoLatency4,
     /// The period the statistics cover.
     pub duration: NfsTime4,
-    /// The device is on the same host as the client.
+    /// True when the reported I/O was serviced locally (for example, from the
+    /// client's own cache rather than over the network, RFC 8435 sec. 9.2.2).
     pub local: bool,
 }
 
@@ -190,7 +192,7 @@ pub struct FfLayoutReturn4 {
 }
 
 /// A preference for how many mirrors a new file gets (`ff_layouthint4`,
-/// RFC 8435 sec. 5.1.1), the `loh_body` of a flexible-file hint.
+/// RFC 8435 sec. 12.1), the `loh_body` of a flexible-file hint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FfLayoutHint4 {
     /// The wanted number of mirrors, if the client has a preference
@@ -292,6 +294,12 @@ impl XdrEncode for FfLayout4 {
         e.enc_list(&self.mirrors);
         e.u32(self.flags);
         e.u32(self.stats_collect_hint);
+    }
+}
+
+impl XdrDecode for FfLayout4 {
+    fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
+        Ok(Self { stripe_unit: d.u64()?, mirrors: d.dec_list()?, flags: d.u32()?, stats_collect_hint: d.u32()? })
     }
 }
 
@@ -441,19 +449,19 @@ body_codec!(FfLayoutUpdate4, FfLayoutReturn4, FfLayoutHint4, FfLayoutWcc4);
 // reads past both; the two decoders below do too, and are strict about
 // everything else.
 
-/// The most bytes that may follow an `ff_layout4` in its body: two strings
-/// overcounted by at most four each, less the four left out.
-const FF_LAYOUT_SLACK: usize = 4;
-/// The most bytes that may follow an `ff_device_addr4` in its body: two
-/// strings overcounted by at most four each.
-const FF_DEVICE_ADDR_SLACK: usize = 8;
+/// Slack per data server in an `ff_layout4` body from Linux knfsd: two strings
+/// overcounted by at most 4 bytes each, less the 4-byte hint left out.
+const FF_LAYOUT_SLACK_PER_DS: usize = 4;
+/// Slack per netaddr in an `ff_device_addr4` body from Linux knfsd: two
+/// strings (`na_r_netid`, `na_r_addr`) overcounted by at most 4 bytes each.
+const FF_DEVICE_ADDR_SLACK_PER_NETADDR: usize = 8;
 
 impl FfLayout4 {
     /// Decode from the opaque body the protocol carries it in.
     ///
     /// Accepts what the Linux server sends where it departs from
-    /// `ff_layout4`: a body that stops up to two bytes short, inside its
-    /// last field, or runs up to four bytes past it. A
+    /// `ff_layout4`: a body that stops up to four bytes short, inside its
+    /// last field, or runs up to `4 * data_server_count` bytes past it. A
     /// `ffl_stats_collect_hint` that is not all there reads as 0, no
     /// preference.
     ///
@@ -462,13 +470,15 @@ impl FfLayout4 {
     /// Returns an error when the body is not otherwise a well-formed value
     /// of this type.
     pub fn decode_body(body: &[u8]) -> onc_xdr::Result<Self> {
-        let ((stripe_unit, mirrors, flags), rest) = decode_prefix(body, |d| Ok((d.u64()?, d.dec_list()?, d.u32()?)))?;
+        let ((stripe_unit, mirrors, flags), rest) = decode_prefix(body, |d| Ok((d.u64()?, d.dec_list::<FfMirror4>()?, d.u32()?)))?;
         let (stats_collect_hint, after) = match rest.split_first_chunk::<4>() {
             Some((hint, after)) => (u32::from_be_bytes(*hint), after),
             // Cut short: there is no hint, and nothing after it.
             None => (0, [].as_slice()),
         };
-        if after.len() > FF_LAYOUT_SLACK {
+        let ds_count: usize = mirrors.iter().map(|m| m.data_servers.len()).sum();
+        let max_slack = ds_count.max(1).saturating_mul(FF_LAYOUT_SLACK_PER_DS);
+        if after.len() > max_slack {
             return Err(bytes_left_over());
         }
         Ok(Self { stripe_unit, mirrors, flags, stats_collect_hint })
@@ -488,8 +498,8 @@ impl FfLayout4 {
 impl FfDeviceAddr4 {
     /// Decode from the opaque body the protocol carries it in.
     ///
-    /// Accepts up to eight bytes after the value, which the Linux server
-    /// leaves there.
+    /// Accepts up to `8 * netaddrs.len().max(1)` trailing bytes, which the
+    /// Linux server leaves there.
     ///
     /// # Errors
     ///
@@ -497,7 +507,8 @@ impl FfDeviceAddr4 {
     /// of this type.
     pub fn decode_body(body: &[u8]) -> onc_xdr::Result<Self> {
         let (addr, after) = from_body_prefix::<Self>(body)?;
-        if after.len() > FF_DEVICE_ADDR_SLACK {
+        let max_slack = addr.netaddrs.len().max(1).saturating_mul(FF_DEVICE_ADDR_SLACK_PER_NETADDR);
+        if after.len() > max_slack {
             return Err(bytes_left_over());
         }
         Ok(addr)
@@ -511,6 +522,17 @@ impl FfDeviceAddr4 {
     /// 32-bit count.
     pub fn encode_body(&self) -> onc_xdr::Result<Vec<u8>> {
         to_body(self)
+    }
+}
+
+impl FfDeviceVersions4 {
+    /// True when the version/minorversion pair and transfer sizes are valid
+    /// per RFC 8435 sec. 4.1 (NFSv3 with minorversion 0, or NFSv4.0/4.1/4.2,
+    /// with positive `rsize` and `wsize`).
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        let ver_ok = matches!((self.version, self.minorversion), (3, 0) | (4, 0..=2));
+        ver_ok && self.rsize > 0 && self.wsize > 0
     }
 }
 
@@ -556,12 +578,61 @@ impl FfMirror4 {
 }
 
 impl FfLayout4 {
-    /// The mirror a reader should prefer: the one whose first data server
-    /// the metadata server rates most efficient (RFC 8435 sec. 8.1). The
-    /// client is free to choose otherwise; it knows its own network.
+    /// Whether `FF_FLAGS_NO_LAYOUTCOMMIT` is set.
+    #[must_use]
+    pub const fn no_layoutcommit(&self) -> bool {
+        self.flags & FF_FLAGS_NO_LAYOUTCOMMIT != 0
+    }
+
+    /// Whether `FF_FLAGS_NO_IO_THRU_MDS` is set.
+    #[must_use]
+    pub const fn no_io_thru_mds(&self) -> bool {
+        self.flags & FF_FLAGS_NO_IO_THRU_MDS != 0
+    }
+
+    /// Whether `FF_FLAGS_NO_READ_IO` is set.
+    #[must_use]
+    pub const fn no_read_io(&self) -> bool {
+        self.flags & FF_FLAGS_NO_READ_IO != 0
+    }
+
+    /// Whether `FF_FLAGS_WRITE_ONE_MIRROR` is set.
+    #[must_use]
+    pub const fn write_one_mirror(&self) -> bool {
+        self.flags & FF_FLAGS_WRITE_ONE_MIRROR != 0
+    }
+
+    /// Whether this layout has at least one mirror, every mirror has at least
+    /// one data server, and any striped mirror has a non-zero `stripe_unit`.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.mirrors.is_empty() && self.mirrors.iter().all(|m| !m.data_servers.is_empty() && (m.data_servers.len() == 1 || self.stripe_unit > 0))
+    }
+
+    /// Locate `file_offset` across every mirror (e.g. for client-side
+    /// mirrored writes when `FF_FLAGS_WRITE_ONE_MIRROR` is not set, RFC 8435
+    /// sec. 8.2).
+    #[must_use]
+    pub fn locate_all_mirrors(&self, file_offset: u64) -> Vec<(usize, FfStripeLocation<'_>)> {
+        self.mirrors.iter().enumerate().filter_map(|(i, m)| m.locate(self.stripe_unit, file_offset).map(|loc| (i, loc))).collect()
+    }
+
+    /// The mirror a reader should prefer: the non-empty mirror whose minimum
+    /// data-server efficiency is highest (breaking ties in favor of the first
+    /// mirror, RFC 8435 sec. 8.1). The client is free to choose otherwise; it
+    /// knows its own network.
     #[must_use]
     pub fn most_efficient_mirror(&self) -> Option<(usize, &FfMirror4)> {
-        self.mirrors.iter().enumerate().filter(|(_, m)| !m.data_servers.is_empty()).max_by_key(|(_, m)| m.data_servers.first().map_or(0, |ds| ds.efficiency))
+        let mut best: Option<(usize, &FfMirror4, u32)> = None;
+        for (idx, mirror) in self.mirrors.iter().enumerate() {
+            let Some(eff) = mirror.data_servers.iter().map(|ds| ds.efficiency).min() else {
+                continue;
+            };
+            if best.is_none_or(|(_, _, best_eff)| eff > best_eff) {
+                best = Some((idx, mirror, eff));
+            }
+        }
+        best.map(|(idx, mirror, _)| (idx, mirror))
     }
 }
 
@@ -571,6 +642,34 @@ impl FfDataServer4 {
     #[must_use]
     pub fn fh_for_version(&self, version_index: usize) -> Option<&[u8]> {
         self.fh_vers.get(version_index).map(Vec::as_slice)
+    }
+
+    /// Parse `user` as a numeric `AUTH_SYS` UID (RFC 8435 sec. 5.1).
+    #[must_use]
+    pub fn parse_uid(&self) -> Option<u32> {
+        self.user.parse().ok()
+    }
+
+    /// Parse `group` as a numeric `AUTH_SYS` GID (RFC 8435 sec. 5.1).
+    #[must_use]
+    pub fn parse_gid(&self) -> Option<u32> {
+        self.group.parse().ok()
+    }
+}
+
+impl FfDataServerWcc4 {
+    /// Build an `FfDataServerWcc4` encoding the 8 required NFSv3-to-NFSv4.2
+    /// WCC attributes from RFC 9766 sec. 3.4.2 Table 1 (`size`, `space_used`,
+    /// `mode`, `owner`, `owner_group`, `time_access`, `time_modify`,
+    /// `time_metadata`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an XDR encoding error if attribute encoding fails.
+    pub fn from_wcc_attrs(deviceid: DeviceId4, stateid: Stateid4, fh_vers: Vec<Vec<u8>>, size: u64, space_used: u64, mode: u32, uid: u32, gid: u32, atime: NfsTime4, mtime: NfsTime4, ctime: NfsTime4) -> onc_xdr::Result<Self> {
+        use crate::attr::Attr4;
+        let attributes = Fattr4::from_attrs([Attr4::Size(size), Attr4::Mode(mode), Attr4::Owner(uid.to_string()), Attr4::OwnerGroup(gid.to_string()), Attr4::SpaceUsed(space_used), Attr4::TimeAccess(atime), Attr4::TimeMetadata(ctime), Attr4::TimeModify(mtime)])?;
+        Ok(Self { deviceid, stateid, fh_vers, attributes })
     }
 }
 
@@ -683,5 +782,38 @@ mod tests {
         }
         assert!(FfDeviceAddr4::decode_body(&[body.as_slice(), &[0xee; 9]].concat()).is_err());
         assert!(FfDeviceAddr4::decode_body(&body[..body.len() - 4]).is_err(), "cut short");
+    }
+
+    #[test]
+    fn tie_breaking_validation_and_rfc9766_table1_wcc_attrs() {
+        // Tie breaking prefers the FIRST mirror, and striped mirrors use min efficiency.
+        let layout = FfLayout4 {
+            stripe_unit: 4096,
+            mirrors: vec![
+                FfMirror4 { data_servers: vec![ds(1, 50), ds(2, 10)] }, // min = 10
+                FfMirror4 { data_servers: vec![ds(3, 50)] },            // min = 50 (first winner)
+                FfMirror4 { data_servers: vec![ds(4, 50)] },            // min = 50 (tie)
+            ],
+            flags: FF_FLAGS_NO_LAYOUTCOMMIT | FF_FLAGS_NO_IO_THRU_MDS | FF_FLAGS_NO_READ_IO | FF_FLAGS_WRITE_ONE_MIRROR,
+            stats_collect_hint: 0,
+        };
+        assert_eq!(layout.most_efficient_mirror().unwrap().0, 1);
+        assert!(layout.is_valid() && layout.no_layoutcommit() && layout.no_io_thru_mds() && layout.no_read_io() && layout.write_one_mirror());
+        assert_eq!(layout.locate_all_mirrors(4096).len(), 3);
+        assert_eq!((ds(1, 0).parse_uid(), ds(1, 0).parse_gid()), (Some(1000), Some(100)));
+
+        // FfDeviceVersions4 validation.
+        assert!(FfDeviceVersions4 { version: 3, minorversion: 0, rsize: 4096, wsize: 4096, tightly_coupled: false }.is_valid());
+        assert!(!FfDeviceVersions4 { version: 3, minorversion: 1, rsize: 4096, wsize: 4096, tightly_coupled: false }.is_valid());
+        assert!(!FfDeviceVersions4 { version: 4, minorversion: 2, rsize: 0, wsize: 4096, tightly_coupled: true }.is_valid());
+
+        // RFC 9766 Table 1 WCC attribute builder encodes all 8 required attributes.
+        let t = NfsTime4 { seconds: 1_700_000_000, nseconds: 123 };
+        let wcc = FfDataServerWcc4::from_wcc_attrs([9; 16], Stateid4::ANONYMOUS, vec![vec![1, 2]], 8192, 8192, 0o644, 1000, 100, t, t, t).unwrap();
+        let attrs = wcc.attributes.attrs().unwrap();
+        assert_eq!(attrs.len(), 8);
+        assert!(attrs.contains(&Attr4::Owner("1000".to_owned())));
+        assert!(attrs.contains(&Attr4::OwnerGroup("100".to_owned())));
+        assert!(attrs.contains(&Attr4::SpaceUsed(8192)));
     }
 }

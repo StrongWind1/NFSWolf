@@ -15,12 +15,16 @@ pub use crate::attr::{FATTR4_SEC_LABEL, Fattr4Decoded};
 pub use crate::ops::{ArgOp, CompoundArgs, CompoundBuilder};
 pub use crate::res::{CompoundRes, DirEntry4, ResOp, ResOpData};
 pub use crate::wire_v41::NfsImplId4;
+pub use crate::wire_v42::{ACCESS4_XALIST, ACCESS4_XAREAD, ACCESS4_XAWRITE};
 
-/// NFSv4 RPC program number (shared with NFSv2/v3  --  version distinguishes).
+/// NFSv4 RPC program number (shared with NFSv2/v3 -- version distinguishes; RFC 7530 S15).
 pub const NFS4_PROGRAM: u32 = 100_003;
 
-/// NFSv4.0 version number for the COMPOUND procedure.
+/// NFSv4 version number (RFC 7530 S15).
 pub const NFS4_VERSION: u32 = 4;
+
+/// NFSv4.0 minor version for COMPOUND (RFC 7530 S15.2).
+pub const NFS40_MINORVERSION: u32 = 0;
 
 /// NFSv4.1 minor version for COMPOUND (RFC 8881 S2.10.6.4).
 pub const NFS41_MINORVERSION: u32 = 1;
@@ -28,11 +32,14 @@ pub const NFS41_MINORVERSION: u32 = 1;
 /// NFSv4.2 minor version for COMPOUND (RFC 7862 S1.1).
 pub const NFS42_MINORVERSION: u32 = 2;
 
+/// NULL procedure (procedure 0, RFC 7530 S15.1): takes void, returns void.
+pub const NFS4_PROC_NULL: u32 = 0;
+
 /// COMPOUND is the sole non-NULL procedure in NFSv4 (RFC 7530 S15.2).
 /// All operations are batched inside a single COMPOUND call.
 pub const NFS4_PROC_COMPOUND: u32 = 1;
 
-// --- NFSv4 wire-format size constants ---
+// --- NFSv4 wire-format size and numeric limit constants (RFC 7531 p. 5, RFC 5662) ---
 
 /// Maximum NFSv4 file handle size in bytes (RFC 7530 S4).
 pub const NFS4_FHSIZE: usize = 128;
@@ -42,8 +49,20 @@ pub const NFS4_VERIFIER_SIZE: usize = 8;
 pub const NFS4_OTHER_SIZE: usize = 12;
 /// Maximum opaque data size in bytes (RFC 7530 S2.2).
 pub const NFS4_OPAQUE_LIMIT: usize = 1024;
+/// Maximum signed 64-bit integer (`NFS4_INT64_MAX`, RFC 7531 p. 5).
+pub const NFS4_INT64_MAX: i64 = 0x7fff_ffff_ffff_ffff;
+/// Maximum unsigned 64-bit integer (`NFS4_UINT64_MAX`, RFC 7531 p. 5).
+pub const NFS4_UINT64_MAX: u64 = 0xffff_ffff_ffff_ffff;
+/// Maximum signed 32-bit integer (`NFS4_INT32_MAX`, RFC 7531 p. 5).
+pub const NFS4_INT32_MAX: i32 = 0x7fff_ffff;
+/// Maximum unsigned 32-bit integer (`NFS4_UINT32_MAX`, RFC 7531 p. 5).
+pub const NFS4_UINT32_MAX: u32 = 0xffff_ffff;
+/// Maximum file length (`NFS4_MAXFILELEN`, RFC 5662 / RFC 7863).
+pub const NFS4_MAXFILELEN: u64 = 0xffff_ffff_ffff_ffff;
+/// Maximum file offset (`NFS4_MAXFILEOFF`, RFC 5662 / RFC 7863).
+pub const NFS4_MAXFILEOFF: u64 = 0xffff_ffff_ffff_fffe;
 
-// --- OPEN share reservations and result flags (RFC 7530 sec. 16.16.1) ---
+// --- OPEN share reservations and result flags (RFC 7530 sec. 16.16.1, RFC 8881 sec. 18.16.1, RFC 9754 sec. 4) ---
 
 /// `OPEN4_SHARE_ACCESS_READ`: open for reading.
 pub const OPEN4_SHARE_ACCESS_READ: u32 = 0x0000_0001;
@@ -68,6 +87,11 @@ pub const OPEN4_RESULT_LOCKTYPE_POSIX: u32 = 0x0000_0004;
 /// `OPEN4_RESULT_PRESERVE_UNLINKED`: the server keeps the file while it is
 /// open even after its last name is removed (RFC 8881 sec. 18.16.1).
 pub const OPEN4_RESULT_PRESERVE_UNLINKED: u32 = 0x0000_0008;
+/// `OPEN4_RESULT_NO_OPEN_STATEID`: the server returned a delegation in lieu
+/// of an open stateid (`OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION`,
+/// RFC 9754 sec. 4). The returned `stateid` is all zeros and no `CLOSE` is
+/// sent for it.
+pub const OPEN4_RESULT_NO_OPEN_STATEID: u32 = 0x0000_0010;
 /// `OPEN4_RESULT_MAY_NOTIFY_LOCK`: the server may send `CB_NOTIFY_LOCK` when
 /// a lock the client was denied becomes available (RFC 8881 sec. 18.16.1).
 pub const OPEN4_RESULT_MAY_NOTIFY_LOCK: u32 = 0x0000_0020;
@@ -86,6 +110,178 @@ pub const ACCESS4_EXTEND: u32 = 0x0000_0008;
 pub const ACCESS4_DELETE: u32 = 0x0000_0010;
 /// `ACCESS4_EXECUTE`: execute a file.
 pub const ACCESS4_EXECUTE: u32 = 0x0000_0020;
+
+// --- Filehandle expiration flags (RFC 7530 sec. 4.2.3, RFC 7531 p. 12) ---
+
+/// `FH4_PERSISTENT`: filehandle never expires until the object is removed.
+pub const FH4_PERSISTENT: u32 = 0x0000_0000;
+/// `FH4_NOEXPIRE_WITH_OPEN`: volatile handle does not expire while open.
+pub const FH4_NOEXPIRE_WITH_OPEN: u32 = 0x0000_0001;
+/// `FH4_VOLATILE_ANY`: filehandle may expire at any time.
+pub const FH4_VOLATILE_ANY: u32 = 0x0000_0002;
+/// `FH4_VOL_MIGRATION`: filehandle may expire upon filesystem migration.
+pub const FH4_VOL_MIGRATION: u32 = 0x0000_0004;
+/// `FH4_VOL_RENAME`: filehandle may expire upon rename.
+pub const FH4_VOL_RENAME: u32 = 0x0000_0008;
+
+// --- ACL & ACE constants (RFC 7530 sec. 6.2.1, RFC 8881 sec. 6.2.1 & 6.4.3) ---
+
+/// `ACL4_SUPPORT_ALLOW_ACL`: server supports ALLOW ACEs (RFC 7530 sec. 6.2.1.2).
+pub const ACL4_SUPPORT_ALLOW_ACL: u32 = 0x0000_0001;
+/// `ACL4_SUPPORT_DENY_ACL`: server supports DENY ACEs (RFC 7530 sec. 6.2.1.2).
+pub const ACL4_SUPPORT_DENY_ACL: u32 = 0x0000_0002;
+/// `ACL4_SUPPORT_AUDIT_ACL`: server supports AUDIT ACEs (RFC 7530 sec. 6.2.1.2).
+pub const ACL4_SUPPORT_AUDIT_ACL: u32 = 0x0000_0004;
+/// `ACL4_SUPPORT_ALARM_ACL`: server supports ALARM ACEs (RFC 7530 sec. 6.2.1.2).
+pub const ACL4_SUPPORT_ALARM_ACL: u32 = 0x0000_0008;
+
+/// `ACL4_AUTO_INHERIT`: ACL participates in automatic inheritance (RFC 8881 sec. 6.4.3.2).
+pub const ACL4_AUTO_INHERIT: u32 = 0x0000_0001;
+/// `ACL4_PROTECTED`: ACL is protected from automatic inheritance (RFC 8881 sec. 6.4.3.2).
+pub const ACL4_PROTECTED: u32 = 0x0000_0002;
+/// `ACL4_DEFAULTED`: ACL was defaulted by the server (RFC 8881 sec. 6.4.3.2).
+pub const ACL4_DEFAULTED: u32 = 0x0000_0004;
+
+/// `ACE4_ACCESS_ALLOWED_ACE_TYPE`: allow access (RFC 7530 sec. 6.2.1.1).
+pub const ACE4_ACCESS_ALLOWED_ACE_TYPE: u32 = 0x0000_0000;
+/// `ACE4_ACCESS_DENIED_ACE_TYPE`: deny access (RFC 7530 sec. 6.2.1.1).
+pub const ACE4_ACCESS_DENIED_ACE_TYPE: u32 = 0x0000_0001;
+/// `ACE4_SYSTEM_AUDIT_ACE_TYPE`: log access attempts (RFC 7530 sec. 6.2.1.1).
+pub const ACE4_SYSTEM_AUDIT_ACE_TYPE: u32 = 0x0000_0002;
+/// `ACE4_SYSTEM_ALARM_ACE_TYPE`: raise an alarm on access (RFC 7530 sec. 6.2.1.1).
+pub const ACE4_SYSTEM_ALARM_ACE_TYPE: u32 = 0x0000_0003;
+
+/// `ACE4_FILE_INHERIT_ACE`: inherited by newly created files (RFC 7530 sec. 6.2.1.4).
+pub const ACE4_FILE_INHERIT_ACE: u32 = 0x0000_0001;
+/// `ACE4_DIRECTORY_INHERIT_ACE`: inherited by newly created subdirectories (RFC 7530 sec. 6.2.1.4).
+pub const ACE4_DIRECTORY_INHERIT_ACE: u32 = 0x0000_0002;
+/// `ACE4_NO_PROPAGATE_INHERIT_ACE`: do not propagate inheritance further (RFC 7530 sec. 6.2.1.4).
+pub const ACE4_NO_PROPAGATE_INHERIT_ACE: u32 = 0x0000_0004;
+/// `ACE4_INHERIT_ONLY_ACE`: applies only to children, not this directory (RFC 7530 sec. 6.2.1.4).
+pub const ACE4_INHERIT_ONLY_ACE: u32 = 0x0000_0008;
+/// `ACE4_SUCCESSFUL_ACCESS_ACE_FLAG`: audit/alarm on successful access (RFC 7530 sec. 6.2.1.4).
+pub const ACE4_SUCCESSFUL_ACCESS_ACE_FLAG: u32 = 0x0000_0010;
+/// `ACE4_FAILED_ACCESS_ACE_FLAG`: audit/alarm on failed access (RFC 7530 sec. 6.2.1.4).
+pub const ACE4_FAILED_ACCESS_ACE_FLAG: u32 = 0x0000_0020;
+/// `ACE4_IDENTIFIER_GROUP`: `who` names a group (RFC 7530 sec. 6.2.1.4).
+pub const ACE4_IDENTIFIER_GROUP: u32 = 0x0000_0040;
+/// `ACE4_INHERITED_ACE`: ACE was inherited from a parent directory (RFC 8881 sec. 6.2.1.4).
+pub const ACE4_INHERITED_ACE: u32 = 0x0000_0080;
+
+/// `ACE4_READ_DATA`: read file data (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_READ_DATA: u32 = 0x0000_0001;
+/// `ACE4_LIST_DIRECTORY`: list directory entries (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_LIST_DIRECTORY: u32 = 0x0000_0001;
+/// `ACE4_WRITE_DATA`: modify file data (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_WRITE_DATA: u32 = 0x0000_0002;
+/// `ACE4_ADD_FILE`: add a file to a directory (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_ADD_FILE: u32 = 0x0000_0002;
+/// `ACE4_APPEND_DATA`: append to a file (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_APPEND_DATA: u32 = 0x0000_0004;
+/// `ACE4_ADD_SUBDIRECTORY`: create a subdirectory (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_ADD_SUBDIRECTORY: u32 = 0x0000_0004;
+/// `ACE4_READ_NAMED_ATTRS`: read named attributes (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_READ_NAMED_ATTRS: u32 = 0x0000_0008;
+/// `ACE4_WRITE_NAMED_ATTRS`: write named attributes (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_WRITE_NAMED_ATTRS: u32 = 0x0000_0010;
+/// `ACE4_EXECUTE`: execute file or traverse directory (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_EXECUTE: u32 = 0x0000_0020;
+/// `ACE4_DELETE_CHILD`: delete a child of a directory (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_DELETE_CHILD: u32 = 0x0000_0040;
+/// `ACE4_READ_ATTRIBUTES`: read basic attributes (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_READ_ATTRIBUTES: u32 = 0x0000_0080;
+/// `ACE4_WRITE_ATTRIBUTES`: change basic attributes (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+/// `ACE4_WRITE_RETENTION`: change retention attributes (RFC 8881 sec. 6.2.1.3).
+pub const ACE4_WRITE_RETENTION: u32 = 0x0000_0200;
+/// `ACE4_WRITE_RETENTION_HOLD`: change retention hold attributes (RFC 8881 sec. 6.2.1.3).
+pub const ACE4_WRITE_RETENTION_HOLD: u32 = 0x0000_0400;
+/// `ACE4_DELETE`: delete the object itself (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_DELETE: u32 = 0x0001_0000;
+/// `ACE4_READ_ACL`: read the ACL (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_READ_ACL: u32 = 0x0002_0000;
+/// `ACE4_WRITE_ACL`: write the ACL (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_WRITE_ACL: u32 = 0x0004_0000;
+/// `ACE4_WRITE_OWNER`: change owner and owning group (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_WRITE_OWNER: u32 = 0x0008_0000;
+/// `ACE4_SYNCHRONIZE`: synchronize access (RFC 7530 sec. 6.2.1.3).
+pub const ACE4_SYNCHRONIZE: u32 = 0x0010_0000;
+/// `ACE4_GENERIC_READ`: generic read mask (RFC 7530 sec. 6.2.1.3.1).
+pub const ACE4_GENERIC_READ: u32 = 0x0012_0081;
+/// `ACE4_GENERIC_WRITE`: generic write mask (RFC 7530 sec. 6.2.1.3.1).
+pub const ACE4_GENERIC_WRITE: u32 = 0x0016_0106;
+/// `ACE4_GENERIC_EXECUTE`: generic execute mask (RFC 7530 sec. 6.2.1.3.1).
+pub const ACE4_GENERIC_EXECUTE: u32 = 0x0012_00A0;
+
+// --- Special ACE `who` identifiers (RFC 7530 sec. 6.2.1.5 Table 5) ---
+
+/// Special `who` identifier for the object's owner.
+pub const ACE4_WHO_OWNER: &str = "OWNER@";
+/// Special `who` identifier for the object's owning group.
+pub const ACE4_WHO_GROUP: &str = "GROUP@";
+/// Special `who` identifier for everyone (world).
+pub const ACE4_WHO_EVERYONE: &str = "EVERYONE@";
+/// Special `who` identifier for interactive users.
+pub const ACE4_WHO_INTERACTIVE: &str = "INTERACTIVE@";
+/// Special `who` identifier for network-logged-in users.
+pub const ACE4_WHO_NETWORK: &str = "NETWORK@";
+/// Special `who` identifier for dialup users.
+pub const ACE4_WHO_DIALUP: &str = "DIALUP@";
+/// Special `who` identifier for batch jobs.
+pub const ACE4_WHO_BATCH: &str = "BATCH@";
+/// Special `who` identifier for unauthenticated access.
+pub const ACE4_WHO_ANONYMOUS: &str = "ANONYMOUS@";
+/// Special `who` identifier for any authenticated user.
+pub const ACE4_WHO_AUTHENTICATED: &str = "AUTHENTICATED@";
+/// Special `who` identifier for system services.
+pub const ACE4_WHO_SERVICE: &str = "SERVICE@";
+
+// --- Mode bits (RFC 7530 sec. 6.2.2, RFC 7531 p. 12) ---
+
+/// `MODE4_SUID`: set-user-ID on execution.
+pub const MODE4_SUID: u32 = 0x800;
+/// `MODE4_SGID`: set-group-ID on execution.
+pub const MODE4_SGID: u32 = 0x400;
+/// `MODE4_SVTX`: save text / sticky bit.
+pub const MODE4_SVTX: u32 = 0x200;
+/// `MODE4_RUSR`: read permission for owner.
+pub const MODE4_RUSR: u32 = 0x100;
+/// `MODE4_WUSR`: write permission for owner.
+pub const MODE4_WUSR: u32 = 0x080;
+/// `MODE4_XUSR`: execute/search permission for owner.
+pub const MODE4_XUSR: u32 = 0x040;
+/// `MODE4_RGRP`: read permission for group.
+pub const MODE4_RGRP: u32 = 0x020;
+/// `MODE4_WGRP`: write permission for group.
+pub const MODE4_WGRP: u32 = 0x010;
+/// `MODE4_XGRP`: execute/search permission for group.
+pub const MODE4_XGRP: u32 = 0x008;
+/// `MODE4_ROTH`: read permission for others.
+pub const MODE4_ROTH: u32 = 0x004;
+/// `MODE4_WOTH`: write permission for others.
+pub const MODE4_WOTH: u32 = 0x002;
+/// `MODE4_XOTH`: execute/search permission for others.
+pub const MODE4_XOTH: u32 = 0x001;
+
+// --- RPCSEC_GSS security flavor and service constants (RFC 7530 sec. 3.2.1.1, RFC 2203 sec. 5.2.2) ---
+
+/// `RPCSEC_GSS`: ONC RPC authentication flavor 6 (RFC 2203 sec. 5.1).
+pub const RPCSEC_GSS: u32 = 6;
+/// `rpc_gss_svc_none` (1): authentication only, no per-message protection.
+pub const RPC_GSS_SVC_NONE: u32 = 1;
+/// `rpc_gss_svc_integrity` (2): per-message MIC integrity protection.
+pub const RPC_GSS_SVC_INTEGRITY: u32 = 2;
+/// `rpc_gss_svc_privacy` (3): per-message encryption.
+pub const RPC_GSS_SVC_PRIVACY: u32 = 3;
+/// Kerberos V5 GSS-API mechanism OID (`1.2.840.113554.1.2.2`, RFC 1964 / RFC 7530 sec. 3.2.1.1)
+/// as DER value octets.
+pub const KRB5_MECH_OID: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02];
+/// Pseudo-flavor for Kerberos V5 authentication (`krb5`, RFC 7530 sec. 3.2.1.1).
+pub const RPCSEC_GSS_KRB5: u32 = 390_003;
+/// Pseudo-flavor for Kerberos V5 integrity (`krb5i`, RFC 7530 sec. 3.2.1.1).
+pub const RPCSEC_GSS_KRB5I: u32 = 390_004;
+/// Pseudo-flavor for Kerberos V5 privacy (`krb5p`, RFC 7530 sec. 3.2.1.1).
+pub const RPCSEC_GSS_KRB5P: u32 = 390_005;
 
 // --- XDR helpers ---
 
@@ -756,28 +952,46 @@ pub struct Netaddr4 {
 }
 
 impl Netaddr4 {
-    /// The universal address of a socket address: its `netid` and the
-    /// dotted host with the port as two more decimal bytes
+    /// The universal address of a socket address: its `netid` (`tcp` / `tcp6`)
+    /// and the dotted host with the port as two more decimal bytes
     /// (RFC 5665 sec. 5.2.3.3 and 5.2.3.4).
     #[must_use]
     pub fn from_socket_addr(addr: std::net::SocketAddr) -> Self {
+        let netid = match addr {
+            std::net::SocketAddr::V4(_) => "tcp",
+            std::net::SocketAddr::V6(_) => "tcp6",
+        };
+        Self::from_socket_addr_with_netid(addr, netid)
+    }
+
+    /// The universal address of a socket address under an explicit `netid`
+    /// (for example `"tcp"`, `"tcp6"`, `"udp"`, `"udp6"`, `"rdma"`, `"rdma6"`
+    /// per RFC 5665 sec. 5 and RFC 8587 sec. 5.2.3).
+    #[must_use]
+    pub fn from_socket_addr_with_netid(addr: std::net::SocketAddr, netid: &str) -> Self {
         let (hi, lo) = (addr.port() >> 8, addr.port() & 0xff);
-        match addr {
-            std::net::SocketAddr::V4(a) => Self { netid: "tcp".to_owned(), addr: format!("{}.{hi}.{lo}", a.ip()) },
-            std::net::SocketAddr::V6(a) => Self { netid: "tcp6".to_owned(), addr: format!("{}.{hi}.{lo}", a.ip()) },
-        }
+        Self { netid: netid.to_owned(), addr: format!("{}.{hi}.{lo}", addr.ip()) }
     }
 
     /// The socket address this universal address names, when its `netid`
-    /// is an IP transport and the address is well formed.
+    /// is an IP transport matching the address family and the universal
+    /// address is well formed (RFC 5665 sec. 5.2.3.3-5.2.3.4).
     #[must_use]
     pub fn to_socket_addr(&self) -> Option<std::net::SocketAddr> {
+        let expect_v6 = match self.netid.as_str() {
+            "tcp" | "udp" | "rdma" => false,
+            "tcp6" | "udp6" | "rdma6" => true,
+            _ => return None,
+        };
         // The last two dot-separated fields are the port; what precedes
         // them is the host, which for IPv6 has colons, not dots.
         let (rest, lo) = self.addr.rsplit_once('.')?;
         let (host, hi) = rest.rsplit_once('.')?;
         let (hi, lo) = (hi.parse::<u8>().ok()?, lo.parse::<u8>().ok()?);
         let ip = host.parse::<std::net::IpAddr>().ok()?;
+        if ip.is_ipv6() != expect_v6 {
+            return None;
+        }
         Some(std::net::SocketAddr::new(ip, (u16::from(hi) << 8) | u16::from(lo)))
     }
 }
@@ -837,7 +1051,8 @@ impl Stateid4 {
     /// Anonymous stateid: seqid=0, other=all-zeros (RFC 7530 S9.1.4.3).
     ///
     /// Used for READ/WRITE without a prior OPEN when the server permits it
-    /// (e.g., AUTH_SYS with no mandatory locking).
+    /// (e.g., AUTH_SYS with no mandatory locking), and for reporting layout
+    /// errors after an MDS restart (RFC 9737 sec. 2).
     pub const ANONYMOUS: Self = Self { seqid: 0, other: [0; NFS4_OTHER_SIZE] };
 
     /// Read-bypass stateid: seqid=0xFFFFFFFF, other=all-0xFF (RFC 7530 S9.1.4.3).
@@ -845,6 +1060,83 @@ impl Stateid4 {
     /// Bypasses any share reservations or locks for READ operations. Useful
     /// for security probes that need to read data regardless of open state.
     pub const READ_BYPASS: Self = Self { seqid: 0xFFFF_FFFF, other: [0xFF; NFS4_OTHER_SIZE] };
+
+    /// Current stateid: seqid=1, other=all-zeros (RFC 8881 S8.2.3, S16.2.3.1.2).
+    ///
+    /// Refers to the stateid produced by an earlier operation in the same
+    /// NFSv4.1+ COMPOUND (e.g., `OPEN` followed by `READ` or `LAYOUTGET`).
+    pub const CURRENT: Self = Self { seqid: 1, other: [0; NFS4_OTHER_SIZE] };
+
+    /// Invalid stateid: seqid=0xFFFFFFFF, other=all-zeros (RFC 8881 S8.2.3).
+    ///
+    /// Reserved by the protocol as a stateid that is never valid.
+    pub const INVALID: Self = Self { seqid: 0xFFFF_FFFF, other: [0; NFS4_OTHER_SIZE] };
+
+    /// True when this is the anonymous special stateid.
+    #[must_use]
+    pub const fn is_anonymous(self) -> bool {
+        self.seqid == 0 && self.other_is_zero()
+    }
+
+    /// True when this is the read-bypass special stateid.
+    #[must_use]
+    pub const fn is_read_bypass(self) -> bool {
+        self.seqid == 0xFFFF_FFFF && self.other_is_ones()
+    }
+
+    /// True when this is the NFSv4.1+ current stateid.
+    #[must_use]
+    pub const fn is_current(self) -> bool {
+        self.seqid == 1 && self.other_is_zero()
+    }
+
+    /// True when `other` is all zeros or all `0xFF`, which RFC 7530 S9.1.4.3
+    /// and RFC 8881 S8.2.3 reserve exclusively for special stateids.
+    #[must_use]
+    pub const fn is_special(self) -> bool {
+        self.other_is_zero() || self.other_is_ones()
+    }
+
+    const fn other_is_zero(self) -> bool {
+        matches!(self.other, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    const fn other_is_ones(self) -> bool {
+        matches!(self.other, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+    }
+
+    /// Copy of this stateid with `seqid = 0` (RFC 8881 S8.2.2, S13.9.1).
+    ///
+    /// In NFSv4.1+, sending `seqid = 0` on a non-layout stateid tells the
+    /// server to accept the most recent sequence for `other`, and is required
+    /// when presenting an open/delegation/lock stateid to a pNFS data server.
+    #[must_use]
+    pub const fn with_zero_seqid(self) -> Self {
+        Self { seqid: 0, other: self.other }
+    }
+
+    /// Compare two non-zero stateid sequence numbers modulo 2^32 with wraparound
+    /// from `u32::MAX` to `1` (RFC 7530 S9.1.3 & S9.1.4.2; RFC 8881 S12.5.5.2.1.4).
+    ///
+    /// Returns `Ordering::Less` when `a` precedes `b` within half the sequence
+    /// space (`(b - a) < 2^31`).
+    #[must_use]
+    pub const fn cmp_seqid(a: u32, b: u32) -> std::cmp::Ordering {
+        if a == b {
+            std::cmp::Ordering::Equal
+        } else if b.wrapping_sub(a) < 0x8000_0000 {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Greater
+        }
+    }
+
+    /// The next non-zero stateid seqid after `seqid`, wrapping `u32::MAX` to `1`
+    /// (RFC 7530 S9.1.3, RFC 8881 S12.5.5.2.1.4).
+    #[must_use]
+    pub const fn next_seqid(seqid: u32) -> u32 {
+        if seqid == u32::MAX { 1 } else { seqid + 1 }
+    }
 
     /// Convert to raw 16-byte representation (4-byte seqid BE + 12-byte other).
     #[must_use]
@@ -902,7 +1194,7 @@ impl From<Stateid4> for [u8; 16] {
 /// Contains the change attribute before and after the operation, plus a flag
 /// indicating whether the before/after values were obtained atomically.
 /// Response-only type -- never sent by the client.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChangeInfo4 {
     /// True if `before` and `after` were captured atomically (RFC 7530 S2.2.9).
     pub atomic: bool,
@@ -1161,18 +1453,25 @@ pub enum CreateType4 {
     },
     /// Symbolic link with target path (ftype4 = NF4LNK = 5).
     Lnk(String),
+    /// Symbolic link with arbitrary opaque target bytes (`linktext4` is
+    /// `opaque<>`, RFC 7531 p. 7). Use when the target is not valid UTF-8.
+    LnkRaw(Vec<u8>),
     /// Socket (ftype4 = NF4SOCK = 6).
     Sock,
     /// FIFO / named pipe (ftype4 = NF4FIFO = 7).
     Fifo,
+    /// Any other `nfs_ftype4` discriminant (default void arm in `createtype4`,
+    /// RFC 7531 p. 18; conforming servers answer `NFS4ERR_BADTYPE`).
+    Other(u32),
 }
 
 impl Pack for CreateType4 {
     fn packed_size(&self) -> usize {
         4 + match self {
-            Self::Dir | Self::Sock | Self::Fifo => 0,
+            Self::Dir | Self::Sock | Self::Fifo | Self::Other(_) => 0,
             Self::Blk { .. } | Self::Chr { .. } => 8,
             Self::Lnk(target) => onc_xdr::string_packed_size(target),
+            Self::LnkRaw(target) => opaque_packed_size(target),
         }
     }
 
@@ -1196,8 +1495,14 @@ impl Pack for CreateType4 {
                 let n2 = onc_xdr::pack_string(target, out)?;
                 return Ok(n + n2);
             },
+            Self::LnkRaw(target) => {
+                let n = 5u32.pack(out)?;
+                let n2 = pack_opaque(target, out)?;
+                return Ok(n + n2);
+            },
             Self::Sock => (6, 0),
             Self::Fifo => (7, 0),
+            Self::Other(v) => (*v, 0),
         };
         let n = disc.pack(out)?;
         Ok(n + extra)
@@ -1597,13 +1902,43 @@ pub struct Fs4Location {
     pub rootpath: Fs4Pathname,
 }
 
-/// The `fs_locations` attribute (`fs_locations4`, RFC 7530 sec. 5.8.2.11).
+/// The `fs_locations` attribute (`fs_locations4`, RFC 7530 sec. 5.8.2.10,
+/// sec. 8.8).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fs4Locations {
     /// Root of the file system on the current server.
     pub fs_root: Fs4Pathname,
     /// Alternative server locations for this file system.
     pub locations: Vec<Fs4Location>,
+}
+
+impl Fs4Locations {
+    /// Translate a path on the current server (`path`) to the corresponding
+    /// path on `location` by replacing the `fs_root` prefix with
+    /// `location.rootpath` (RFC 7530 sec. 8.8).
+    ///
+    /// Returns `None` if `path` does not start with `self.fs_root`.
+    #[must_use]
+    pub fn translate_path(&self, path: &[&str], location: &Fs4Location) -> Option<Vec<String>> {
+        if path.len() < self.fs_root.0.len() {
+            return None;
+        }
+        for (a, b) in path.iter().zip(&self.fs_root.0) {
+            if *a != b.as_str() {
+                return None;
+            }
+        }
+        let mut out = location.rootpath.0.clone();
+        out.extend(path.get(self.fs_root.0.len()..).unwrap_or_default().iter().map(|s| (*s).to_owned()));
+        Some(out)
+    }
+
+    /// Resolve `location.servers`, replacing any empty server string `""`
+    /// with `current_server` per RFC 7530 sec. 8.8.
+    #[must_use]
+    pub fn resolved_servers<'a>(location: &'a Fs4Location, current_server: &'a str) -> Vec<&'a str> {
+        location.servers.iter().map(|s| if s.is_empty() { current_server } else { s.as_str() }).collect()
+    }
 }
 
 /// A mandatory access control label (`sec_label4`, RFC 7862 sec. 12.2.4):
@@ -1620,6 +1955,33 @@ pub struct SecLabel4 {
     /// The label.
     pub label: Vec<u8>,
 }
+
+impl SecLabel4 {
+    /// View the label bytes as UTF-8, trimming any trailing NUL byte (as Linux
+    /// SELinux contexts commonly carry on the wire).
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        let trimmed = self.label.strip_suffix(&[0]).unwrap_or(&self.label);
+        std::str::from_utf8(trimmed).ok()
+    }
+}
+
+impl XdrEncode for SecLabel4 {
+    fn encode<W: Write>(&self, e: &mut Enc<'_, W>) {
+        e.u32(self.lfs);
+        e.u32(self.pi);
+        e.opaque(&self.label);
+    }
+}
+
+impl XdrDecode for SecLabel4 {
+    fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
+        Ok(Self { lfs: d.u32()?, pi: d.u32()?, label: d.opaque()? })
+    }
+}
+
+impl_pack!(SecLabel4);
+impl_unpack!(SecLabel4);
 
 /// One entry from a SECINFO / `SECINFO_NO_NAME` response (RFC 7530 S16.31).
 ///
@@ -1646,6 +2008,48 @@ impl SecInfoEntry {
     #[must_use]
     pub const fn flavor(&self) -> u32 {
         self.flavor
+    }
+
+    /// True when this entry uses `RPCSEC_GSS` with the Kerberos V5 mechanism
+    /// OID (`1.2.840.113554.1.2.2`, RFC 7530 sec. 3.2.1.1).
+    #[must_use]
+    pub fn is_krb5_mech(&self) -> bool {
+        self.flavor == RPCSEC_GSS
+            && self.gss_oid.as_deref().is_some_and(|oid| {
+                let value = match oid {
+                    [0x06, len, rest @ ..] if usize::from(*len) == rest.len() => rest,
+                    other => other,
+                };
+                value == KRB5_MECH_OID
+            })
+    }
+
+    /// True when this entry is Kerberos V5 authentication-only (`krb5`,
+    /// `RPC_GSS_SVC_NONE`).
+    #[must_use]
+    pub fn is_krb5(&self) -> bool {
+        self.is_krb5_mech() && self.gss_service == Some(RPC_GSS_SVC_NONE)
+    }
+
+    /// True when this entry is Kerberos V5 with integrity (`krb5i`,
+    /// `RPC_GSS_SVC_INTEGRITY`).
+    #[must_use]
+    pub fn is_krb5i(&self) -> bool {
+        self.is_krb5_mech() && self.gss_service == Some(RPC_GSS_SVC_INTEGRITY)
+    }
+
+    /// True when this entry is Kerberos V5 with privacy (`krb5p`,
+    /// `RPC_GSS_SVC_PRIVACY`).
+    #[must_use]
+    pub fn is_krb5p(&self) -> bool {
+        self.is_krb5_mech() && self.gss_service == Some(RPC_GSS_SVC_PRIVACY)
+    }
+
+    /// True when this entry is an `RPCSEC_GSS` entry advertising the
+    /// NFSv4.1 SSV mechanism (`1.3.6.1.4.1.28882.1.1`, RFC 8881 sec. 2.10.9).
+    #[must_use]
+    pub fn is_ssv_mech(&self) -> bool {
+        self.flavor == RPCSEC_GSS && self.gss_oid.as_deref() == Some(crate::ssv::SSV_MECH_OID.as_slice())
     }
 }
 
@@ -1886,9 +2290,9 @@ pub enum Nfs4Status {
     BadLabel,
     /// Offload has no requirements match (`NFS4ERR_OFFLOAD_NO_REQS` = 10094, RFC 7862 S11.1.2.2).
     OffloadNoReqs,
-    /// The extended attribute does not exist (`NFS4ERR_NOXATTR` = 10095, RFC 8276 S8.6.1).
+    /// Extended attribute does not exist (`NFS4ERR_NOXATTR` = 10095, RFC 8276 S8.3.1).
     NoXattr,
-    /// The extended attribute value is too big (`NFS4ERR_XATTR2BIG` = 10096, RFC 8276 S8.6.2).
+    /// Extended attribute value is too big (`NFS4ERR_XATTR2BIG` = 10096, RFC 8276 S8.3.2).
     Xattr2Big,
 
     /// Any status code not explicitly listed above.
@@ -2181,24 +2585,49 @@ impl Nfs4Status {
         matches!(self, Self::Io | Self::Delay | Self::Resource | Self::ServerFault)
     }
 
-    /// True for stateid-related errors that indicate stale or revoked state.
+    /// True for stateid-related errors that indicate stale or revoked state
+    /// (RFC 7530 S13.1.5, RFC 8881 S15.1.5).
     ///
     /// Callers should discard the affected stateid and re-open / re-lock.
     #[must_use]
     pub const fn is_stateid_error(self) -> bool {
-        matches!(self, Self::StaleStateid | Self::OldStateid | Self::BadStateid | Self::Expired | Self::AdminRevoked)
+        matches!(self, Self::StaleStateid | Self::OldStateid | Self::BadStateid | Self::Expired | Self::AdminRevoked | Self::DelegRevoked)
     }
 
-    /// True for lease-level errors requiring client ID re-establishment.
+    /// True for lease-level errors affecting the client ID or its leases
+    /// (RFC 7530 S13.1.5 & S13.1.10, RFC 7931 S5.2.2 & S6.1.3).
+    ///
+    /// `StaleClientid` and `Expired` require client ID re-establishment;
+    /// `LeaseMoved` requires acknowledging migrated filesystems with
+    /// `GETATTR(fs_locations) + RENEW` while the lease remains valid.
     #[must_use]
     pub const fn is_lease_error(self) -> bool {
         matches!(self, Self::StaleClientid | Self::Expired | Self::LeaseMoved)
     }
 
+    /// True for filesystem migration or referral errors (`NFS4ERR_MOVED`,
+    /// `NFS4ERR_LEASE_MOVED`; RFC 7530 S8, RFC 7931 S6, RFC 8587 S6).
+    #[must_use]
+    pub const fn is_migration_error(self) -> bool {
+        matches!(self, Self::Moved | Self::LeaseMoved)
+    }
+
     /// True for grace-period errors during server recovery.
     #[must_use]
     pub const fn is_grace_error(self) -> bool {
-        matches!(self, Self::Grace | Self::NoGrace | Self::ReclaimBad | Self::ReclaimConflict)
+        matches!(self, Self::Grace | Self::NoGrace | Self::ReclaimBad | Self::ReclaimConflict | Self::CompleteAlready)
+    }
+
+    /// True for labeled NFS security-label errors (RFC 7862 S11.1.3).
+    #[must_use]
+    pub const fn is_label_error(self) -> bool {
+        matches!(self, Self::BadLabel | Self::WrongLfs)
+    }
+
+    /// True for extended-attribute errors (RFC 8276 S8.3).
+    #[must_use]
+    pub const fn is_xattr_error(self) -> bool {
+        matches!(self, Self::NoXattr | Self::Xattr2Big)
     }
 
     /// True for locking and share-reservation errors.
@@ -2390,6 +2819,23 @@ impl core::fmt::Display for Nfs4Status {
 
 impl std::error::Error for Nfs4Status {}
 
+impl Pack for Nfs4Status {
+    fn packed_size(&self) -> usize {
+        4
+    }
+
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        self.as_u32().pack(out)
+    }
+}
+
+impl Unpack for Nfs4Status {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (v, n) = u32::unpack(input)?;
+        Ok((Self::from_u32(v), n))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Domain types -- stable public API consumed by the shell and analyzer
 // ---------------------------------------------------------------------------
@@ -2512,6 +2958,11 @@ pub struct Nfs4DirEntry {
     /// Decoded attributes, present when the server returned inline
     /// attributes for the entry.
     pub info: Option<Nfs4FileInfo>,
+    /// Per-entry attribute error (`FATTR4_RDATTR_ERROR`, attr 11; RFC 7530
+    /// sec. 16.24.4), present when `rdattr_error` was requested and the
+    /// server reported an error (such as `NFS4ERR_MOVED` for a referral) on
+    /// this entry instead of failing the whole READDIR.
+    pub rdattr_error: Option<Nfs4Status>,
 }
 
 #[cfg(test)]

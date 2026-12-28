@@ -720,7 +720,7 @@ async fn live_callbacks_in_a_scratch_directory() {
             let copy_name = format!("{name}-copy");
             let copy = create_with(&holder, &holding, &dir, &copy_name, b"").await;
             match holder.copy(CopyRequest::whole_file(&reading.fh, reading.stateid, &copy.fh, copy.stateid)).await {
-                Ok(CopyOutcome::Started { copy_stateid }) => {
+                Ok(CopyOutcome::Started { copy_stateid, .. }) => {
                     let mut waited = 0;
                     let info = loop {
                         match events.next_event() {
@@ -1162,7 +1162,7 @@ async fn live_layout_recall_in_a_scratch_directory() {
         let granted = loop {
             match contender.layoutget(&theirs.fh, LayoutGetRequest::whole_file(layout_type, LayoutIoMode4::Read, theirs.stateid)).await {
                 Ok(reply) => break reply,
-                Err(Nfs4Error::Status(Nfs4Status::RecallConflict | Nfs4Status::Delay | Nfs4Status::LayoutTryLater)) => refused += 1,
+                Err(Nfs4Error::Status(Nfs4Status::RecallConflict | Nfs4Status::Delay | Nfs4Status::LayoutTryLater) | Nfs4Error::LayoutTryLater { .. }) => refused += 1,
                 Err(e) => panic!("the contending LAYOUTGET: {e}"),
             }
             assert!(refused < 150, "the contending LAYOUTGET was still refused after 15 seconds");

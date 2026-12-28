@@ -29,6 +29,7 @@ mod state;
 mod v41;
 mod v42;
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,8 +41,11 @@ use crate::ops::{ArgOp, CompoundArgs};
 use crate::res::{CompoundRes, DirEntry4, ResOpData};
 use crate::session::Nfs4Session;
 use crate::session41::{Nfs41Session, SlotOutcome, SlotReservation};
-use crate::wire::{AttrRequest, ChangeInfo4, CreateType4, Fattr4, LockDenied4, NFS4_PROC_COMPOUND, NFS4_PROGRAM, NFS4_VERSION, Nfs4DirEntry, Nfs4FileInfo, Nfs4Status, SecInfoEntry, StableHow4, Stateid4, Verifier4};
-use crate::wire_v41::{CREATE_SESSION4_FLAG_CONN_BACK_CHAN, CallbackSecParms4, ChannelAttrs4, ChannelDirFromClient4, ChannelDirFromServer4, EXCHGID4_FLAG_CONFIRMED_R, EXCHGID4_FLAG_USE_PNFS_DS, NfsImplId4, ServerOwner4, SessionId4, StateProtect4A, StateProtect4R};
+use crate::wire::{AttrRequest, ChangeInfo4, CreateType4, Fattr4, LockDenied4, NFS4_PROC_COMPOUND, NFS4_PROC_NULL, NFS4_PROGRAM, NFS4_VERSION, Netaddr4, Nfs4DirEntry, Nfs4FileInfo, Nfs4Status, SecInfoEntry, StableHow4, Stateid4, Verifier4};
+use crate::wire_v41::{
+    CREATE_SESSION4_FLAG_CONN_BACK_CHAN, CallbackSecParms4, ChannelAttrs4, ChannelDirFromClient4, ChannelDirFromServer4, EXCHGID4_FLAG_CONFIRMED_R, EXCHGID4_FLAG_MASK_PNFS, EXCHGID4_FLAG_UPD_CONFIRMED_REC_A, EXCHGID4_FLAG_USE_NON_PNFS, EXCHGID4_FLAG_USE_PNFS_DS, EXCHGID4_FLAG_USE_PNFS_MDS,
+    NfsImplId4, ServerOwner4, SessionId4, StateProtect4A, StateProtect4R,
+};
 
 pub use state::OpenRequest;
 pub use v41::{DirDelegationRequest, LayoutCommitRequest, LayoutGetReply, LayoutGetRequest};
@@ -154,6 +158,25 @@ pub enum Nfs4Error<E> {
     /// A byte-range lock was refused (`NFS4ERR_DENIED`) because of the lock
     /// this describes.
     Denied(Box<LockDenied4>),
+    /// `SETATTR` failed after setting a subset of the requested attributes
+    /// (RFC 7530 sec. 16.32.2). `attrsset` is the bitmap of attributes that
+    /// were applied before the failure.
+    SetattrPartial {
+        /// The NFSv4 error status returned by `SETATTR`.
+        status: Nfs4Status,
+        /// Bitmap of attributes applied before the error.
+        attrsset: Vec<u32>,
+    },
+    /// `SETCLIENTID` returned `NFS4ERR_CLID_INUSE` along with the address of
+    /// the client currently holding the ID (RFC 7530 sec. 16.33.2).
+    ClientIdInUse(Box<Netaddr4>),
+    /// `LAYOUTGET` returned `NFS4ERR_LAYOUTTRYLATER` along with whether the
+    /// server will send `CB_RECALLABLE_OBJ_AVAIL` when the layout becomes
+    /// available (RFC 8881 sec. 18.43.2).
+    LayoutTryLater {
+        /// `logr_will_signal_layout_avail`.
+        will_signal_layout_avail: bool,
+    },
     /// `SET_SSV` succeeded, but the digest in the reply is not the one a
     /// server holding the new SSV would have sent. Whoever answered does
     /// not share the secret.
@@ -171,6 +194,9 @@ impl<E: std::fmt::Display> std::fmt::Display for Nfs4Error<E> {
             Self::WrongMinorVersion { needs, speaking } => write!(f, "NFSv4: the operation belongs to {needs} and the client is speaking {speaking}"),
             Self::Xdr(e) => write!(f, "NFSv4: {e}"),
             Self::Denied(held) => write!(f, "NFSv4 error: {}: a conflicting lock covers {} bytes from offset {}", Nfs4Status::Denied, held.length, held.offset),
+            Self::SetattrPartial { status, .. } => write!(f, "NFSv4 SETATTR error: {status}"),
+            Self::ClientIdInUse(addr) => write!(f, "NFSv4 error: {}: in use by {}/{}", Nfs4Status::ClidInuse, addr.netid, addr.addr),
+            Self::LayoutTryLater { will_signal_layout_avail } => write!(f, "NFSv4 error: {} (will_signal_layout_avail={will_signal_layout_avail})", Nfs4Status::LayoutTryLater),
             Self::SsvDigestMismatch => f.write_str("NFSv4: the SET_SSV reply's digest does not match the new SSV"),
         }
     }
@@ -180,9 +206,9 @@ impl<E: std::error::Error + 'static> std::error::Error for Nfs4Error<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Rpc(e) => Some(e),
-            Self::Status(s) => Some(s),
+            Self::Status(s) | Self::SetattrPartial { status: s, .. } => Some(s),
             Self::Xdr(e) => Some(e),
-            Self::MissingResult | Self::TooLarge { .. } | Self::WriteStalled { .. } | Self::WrongMinorVersion { .. } | Self::Denied(_) | Self::SsvDigestMismatch => None,
+            Self::MissingResult | Self::TooLarge { .. } | Self::WriteStalled { .. } | Self::WrongMinorVersion { .. } | Self::Denied(_) | Self::ClientIdInUse(_) | Self::LayoutTryLater { .. } | Self::SsvDigestMismatch => None,
         }
     }
 }
@@ -196,52 +222,54 @@ impl<E> From<E> for Nfs4Error<E> {
 impl<E> Nfs4Error<E> {
     /// True for transient errors that should trip the circuit breaker.
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_transient())
+        self.nfs_status().is_some_and(Nfs4Status::is_transient)
     }
 
     /// True for permission denials (expected during credential probing).
     pub fn is_permission_denied(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_permission_denied())
+        self.nfs_status().is_some_and(Nfs4Status::is_permission_denied)
     }
 
     /// True for "not found" errors.
     pub fn is_not_found(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_not_found())
+        self.nfs_status().is_some_and(Nfs4Status::is_not_found)
     }
 
     /// True for stale file handle errors.
     pub fn is_stale(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_stale())
+        self.nfs_status().is_some_and(Nfs4Status::is_stale)
     }
 
     /// Extract the NFS status code if this is a protocol-level error.
     pub fn nfs_status(&self) -> Option<Nfs4Status> {
         match self {
-            Self::Status(s) => Some(*s),
+            Self::Status(s) | Self::SetattrPartial { status: s, .. } => Some(*s),
             Self::Denied(_) => Some(Nfs4Status::Denied),
+            Self::ClientIdInUse(_) => Some(Nfs4Status::ClidInuse),
+            Self::LayoutTryLater { .. } => Some(Nfs4Status::LayoutTryLater),
             _ => None,
         }
     }
 
     /// True when the server is in grace period.
     pub fn is_grace(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_grace())
+        self.nfs_status().is_some_and(Nfs4Status::is_grace)
     }
 
     /// True when the client ID needs re-establishment.
     pub fn is_stale_clientid(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_stale_clientid())
+        self.nfs_status().is_some_and(Nfs4Status::is_stale_clientid)
     }
 
     /// True when all state has expired and needs full recovery.
     pub fn is_expired(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_expired())
+        self.nfs_status().is_some_and(Nfs4Status::is_expired)
     }
 
     /// True when the session is gone or this connection is not part of it:
     /// [`recover_session`](Nfs4Client::recover_session) is the remedy.
     pub fn is_session_lost(&self) -> bool {
-        matches!(self, Self::Status(s) if s.is_session_error())
+        self.nfs_status().is_some_and(Nfs4Status::is_session_error)
     }
 }
 
@@ -351,6 +379,14 @@ impl SessionParams {
         self
     }
 
+    /// Ask to use the server as a pNFS metadata server
+    /// (`EXCHGID4_FLAG_USE_PNFS_MDS`, RFC 8881 sec. 13.1).
+    #[must_use]
+    pub const fn for_metadata_server(mut self) -> Self {
+        self.exchange_flags = (self.exchange_flags & !EXCHGID4_FLAG_MASK_PNFS) | EXCHGID4_FLAG_USE_PNFS_MDS;
+        self
+    }
+
     /// Ask to use the server as a pNFS data server
     /// (`EXCHGID4_FLAG_USE_PNFS_DS`): for the connections a file layout
     /// sends a client to.
@@ -360,7 +396,7 @@ impl SessionParams {
     /// client owner and verifier.
     #[must_use]
     pub const fn for_data_server(mut self) -> Self {
-        self.exchange_flags |= EXCHGID4_FLAG_USE_PNFS_DS;
+        self.exchange_flags = (self.exchange_flags & !EXCHGID4_FLAG_MASK_PNFS) | EXCHGID4_FLAG_USE_PNFS_DS;
         // A data server holds no state of the client's to reclaim.
         self.reclaim_complete = false;
         self
@@ -393,6 +429,47 @@ impl ExchangeIdReply {
     pub const fn is_confirmed(&self) -> bool {
         self.flags & EXCHGID4_FLAG_CONFIRMED_R != 0
     }
+
+    /// Whether the server acts as a pNFS metadata server (`EXCHGID4_FLAG_USE_PNFS_MDS`).
+    #[must_use]
+    pub const fn is_pnfs_mds(&self) -> bool {
+        self.flags & EXCHGID4_FLAG_USE_PNFS_MDS != 0
+    }
+
+    /// Whether the server acts as a pNFS data server (`EXCHGID4_FLAG_USE_PNFS_DS`).
+    #[must_use]
+    pub const fn is_pnfs_ds(&self) -> bool {
+        self.flags & EXCHGID4_FLAG_USE_PNFS_DS != 0
+    }
+
+    /// Whether the server acts as a regular non-pNFS server (`EXCHGID4_FLAG_USE_NON_PNFS`).
+    #[must_use]
+    pub const fn is_non_pnfs(&self) -> bool {
+        self.flags & EXCHGID4_FLAG_USE_NON_PNFS != 0
+    }
+
+    /// Whether two `EXCHANGE_ID` replies share the same `server_scope`
+    /// (RFC 8881 sec. 2.10.5).
+    #[must_use]
+    pub fn same_server_scope(&self, other: &Self) -> bool {
+        self.server_scope == other.server_scope
+    }
+
+    /// Whether two connections can share a session (session trunking,
+    /// RFC 8881 sec. 2.10.5): equal `clientid`, `server_scope`,
+    /// `server_owner.major_id`, and `server_owner.minor_id`.
+    #[must_use]
+    pub fn can_session_trunk_with(&self, other: &Self) -> bool {
+        self.clientid == other.clientid && self.server_scope == other.server_scope && self.server_owner == other.server_owner
+    }
+
+    /// Whether two connections can share a client ID with distinct sessions
+    /// (client ID trunking, RFC 8881 sec. 2.10.5): equal `clientid`,
+    /// `server_scope`, and `server_owner.major_id`.
+    #[must_use]
+    pub fn can_clientid_trunk_with(&self, other: &Self) -> bool {
+        self.clientid == other.clientid && self.server_scope == other.server_scope && self.server_owner.major_id == other.server_owner.major_id
+    }
 }
 
 /// How [`Nfs4Client::recover_session`] got the client going again.
@@ -417,6 +494,9 @@ pub enum SessionRecovery {
 struct Bound {
     session: Arc<Nfs41Session>,
     params: SessionParams,
+    /// Next `csa_sequence` expected by `CREATE_SESSION` on this client ID
+    /// (RFC 8881 sec. 18.35.3 & 18.36.4).
+    clientid_sequence: AtomicU32,
 }
 
 /// What makes two [`Nfs4Client`]s the same NFSv4 client: the minor version
@@ -532,8 +612,19 @@ impl<T: RpcTransport> Nfs4Client<T> {
     }
 
     // -----------------------------------------------------------------------
-    // COMPOUND
+    // NULL and COMPOUND
     // -----------------------------------------------------------------------
+
+    /// `NFSPROC4_NULL` (procedure 0): ping the NFSv4 server without creating
+    /// or modifying any state (RFC 7530 sec. 15.1, RFC 8881 sec. 16.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error if the RPC call fails.
+    pub async fn null(&self) -> Result<(), T::Error> {
+        let _void: onc_xdr::Void = self.transport.call(NFS4_PROGRAM, NFS4_VERSION, NFS4_PROC_NULL, &onc_xdr::Void).await?;
+        Ok(())
+    }
 
     /// Send a COMPOUND containing `ops` and return the full response.
     ///
@@ -551,9 +642,20 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns the transport's error when the call gets no reply that
     /// decodes.
     pub async fn compound(&self, ops: Vec<ArgOp>) -> Result<CompoundRes, T::Error> {
+        self.compound_with_tag(String::new(), ops).await
+    }
+
+    /// Like [`compound`](Self::compound), attaching a diagnostic `tag`
+    /// echoed back by the server (RFC 7530 sec. 15.2.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`compound`](Self::compound).
+    pub async fn compound_with_tag(&self, tag: impl Into<String>, ops: Vec<ArgOp>) -> Result<CompoundRes, T::Error> {
+        let tag = tag.into();
         match self.bound() {
-            None => self.compound_raw(self.state.minorversion.load(Ordering::Relaxed), ops).await,
-            Some(bound) => self.sequenced(&bound.session, ops).await,
+            None => self.compound_raw_with_tag(tag, self.state.minorversion.load(Ordering::Relaxed), ops).await,
+            Some(bound) => self.sequenced(&bound.session, tag, ops).await,
         }
     }
 
@@ -569,16 +671,25 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns the transport's error when the call gets no reply that
     /// decodes.
     pub async fn compound_raw(&self, minorversion: u32, ops: Vec<ArgOp>) -> Result<CompoundRes, T::Error> {
-        self.call_compound(&CompoundArgs { tag: String::new(), minorversion, ops }).await
+        self.compound_raw_with_tag(String::new(), minorversion, ops).await
+    }
+
+    /// Like [`compound_raw`](Self::compound_raw), with a diagnostic `tag`.
+    ///
+    /// # Errors
+    ///
+    /// As [`compound_raw`](Self::compound_raw).
+    pub async fn compound_raw_with_tag(&self, tag: impl Into<String>, minorversion: u32, ops: Vec<ArgOp>) -> Result<CompoundRes, T::Error> {
+        self.call_compound(&CompoundArgs { tag: tag.into(), minorversion, ops }).await
     }
 
     /// Send `ops` in `session`: SEQUENCE first, on a slot held for the call.
-    async fn sequenced(&self, session: &Nfs41Session, ops: Vec<ArgOp>) -> Result<CompoundRes, T::Error> {
+    async fn sequenced(&self, session: &Nfs41Session, tag: String, ops: Vec<ArgOp>) -> Result<CompoundRes, T::Error> {
         // A reply the server keeps is what makes a lost reply to OPEN or
         // REMOVE recoverable; ask for it when an operation needs it.
         let cachethis = ops.iter().any(ArgOp::is_non_idempotent);
         let minorversion = self.state.minorversion.load(Ordering::Relaxed);
-        let mut args = CompoundArgs { tag: String::new(), minorversion, ops: Vec::with_capacity(ops.len() + 1) };
+        let mut args = CompoundArgs { tag, minorversion, ops: Vec::with_capacity(ops.len() + 1) };
         // Filled in with the slot's SEQUENCE before each send.
         args.ops.push(ArgOp::Illegal);
         args.ops.extend(ops);
@@ -686,6 +797,26 @@ impl<T: RpcTransport> Nfs4Client<T> {
         }
     }
 
+    /// `EXCHANGE_ID` with `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` to update
+    /// confirmed client properties (such as `impl_id` or `SP4_SSV` window)
+    /// without discarding existing state (RFC 8881 sec. 18.35.3 Case 6).
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` without a session; otherwise as
+    /// [`exchange_id`](Self::exchange_id).
+    pub async fn update_exchange_id(&self, params: &SessionParams) -> Result<ExchangeIdReply, Nfs4Error<T::Error>> {
+        self.require(MinorVersion::V41)?;
+        let mut updated = params.clone();
+        updated.exchange_flags |= EXCHGID4_FLAG_UPD_CONFIRMED_REC_A;
+        let ops = vec![ArgOp::ExchangeId { client_verifier: updated.client_verifier, client_ownerid: updated.client_owner.clone(), flags: updated.exchange_flags, state_protect: updated.state_protect.clone(), impl_id: updated.impl_id.clone() }];
+        let mut res = self.run(ops).await?;
+        match take(&mut res, 0) {
+            ResOpData::ExchangeId { clientid, sequenceid, flags, state_protect, server_owner, server_scope, impl_id } => Ok(ExchangeIdReply { clientid, sequenceid, flags, state_protect, server_owner, server_scope, impl_id }),
+            _ => Err(Nfs4Error::MissingResult),
+        }
+    }
+
     /// `CREATE_SESSION`: create a session for a client ID (RFC 8881
     /// sec. 18.36).
     ///
@@ -702,7 +833,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
         let mut res = self.compound_raw(params.minor_version.as_u32(), ops).await?;
         check_status(res.status)?;
         match take(&mut res, 0) {
-            ResOpData::CreateSession { sessionid, flags, fore_chan, back_chan, .. } => Ok(Nfs41Session::new(clientid, sessionid, flags, fore_chan, back_chan)),
+            ResOpData::CreateSession { sessionid, sequence: echoed_seq, flags, fore_chan, back_chan } => {
+                if echoed_seq != sequence {
+                    return Err(Nfs4Error::Status(Nfs4Status::SeqMisordered));
+                }
+                Ok(Nfs41Session::new(clientid, sessionid, flags, fore_chan, back_chan))
+            },
             _ => Err(Nfs4Error::MissingResult),
         }
     }
@@ -726,7 +862,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
         let id = self.exchange_id(params).await?;
         let session = Arc::new(self.create_session(id.clientid, id.sequenceid, params).await?);
         let before = (self.bound(), self.minor_version());
-        self.bind(Some(Bound { session: Arc::clone(&session), params: params.clone() }), params.minor_version);
+        self.bind(Some(Bound { session: Arc::clone(&session), params: params.clone(), clientid_sequence: AtomicU32::new(id.sequenceid.wrapping_add(1)) }), params.minor_version);
 
         if params.reclaim_complete {
             match self.reclaim_complete(false).await {
@@ -746,12 +882,13 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Get a working session again after the server reported the old one
     /// gone ([`Nfs4Error::is_session_lost`]).
     ///
-    /// First a new session under the client ID the client already has
-    /// (RFC 8881 sec. 2.10.13): if the server still knows the client,
-    /// nothing else was lost. If it answers `NFS4ERR_STALE_CLIENTID` it has
-    /// restarted, and the client starts over with `EXCHANGE_ID`; the caller
-    /// then reclaims what it held and sends
-    /// [`reclaim_complete`](Self::reclaim_complete).
+    /// First creates a new session directly under the existing client ID
+    /// using the tracked `csa_sequence` (RFC 8881 sec. 2.10.13 & 18.36.4,
+    /// since `eir_sequenceid` is undefined for confirmed client IDs per
+    /// sec. 18.35.3): if the server still knows the client, nothing else was
+    /// lost. If it answers `NFS4ERR_STALE_CLIENTID` it has restarted, and
+    /// the client starts over with `EXCHANGE_ID`; the caller then reclaims
+    /// what it held and sends [`reclaim_complete`](Self::reclaim_complete).
     ///
     /// # Errors
     ///
@@ -762,19 +899,24 @@ impl<T: RpcTransport> Nfs4Client<T> {
             return Err(Nfs4Error::WrongMinorVersion { needs: MinorVersion::V41, speaking: MinorVersion::V40 });
         };
         let params = &bound.params;
+        let expected_seq = bound.clientid_sequence.load(Ordering::Relaxed);
 
-        // The client ID's sequence number is not kept here, so ask for it:
-        // EXCHANGE_ID on a confirmed client ID returns the ID unchanged and
-        // the sequence its next CREATE_SESSION must carry.
-        let id = self.exchange_id(params).await?;
-        let recovery = if id.clientid == bound.session.clientid() && id.is_confirmed() { SessionRecovery::SessionReplaced } else { SessionRecovery::ClientReplaced };
-        let session = self.create_session(id.clientid, id.sequenceid, params).await?;
+        let (session, next_seq, recovery) = match self.create_session(bound.session.clientid(), expected_seq, params).await {
+            Ok(session) => (session, expected_seq.wrapping_add(1), SessionRecovery::SessionReplaced),
+            Err(Nfs4Error::Status(Nfs4Status::StaleClientid | Nfs4Status::SeqMisordered)) => {
+                let id = self.exchange_id(params).await?;
+                let recovery = if id.clientid == bound.session.clientid() && id.is_confirmed() { SessionRecovery::SessionReplaced } else { SessionRecovery::ClientReplaced };
+                let session = self.create_session(id.clientid, id.sequenceid, params).await?;
+                (session, id.sequenceid.wrapping_add(1), recovery)
+            },
+            Err(e) => return Err(e),
+        };
         {
             // Two tasks that both saw the session fail both get here; the
             // second replaces the first's session, which is wasteful and
             // harmless. Holding a lock across the awaits above would not be.
             let _one_at_a_time = self.state.recovering.lock().unwrap_or_else(PoisonError::into_inner);
-            self.bind(Some(Bound { session: Arc::new(session), params: params.clone() }), params.minor_version);
+            self.bind(Some(Bound { session: Arc::new(session), params: params.clone(), clientid_sequence: AtomicU32::new(next_seq) }), params.minor_version);
         }
         Ok(recovery)
     }
@@ -783,19 +925,65 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// sec. 18.37). The client ID stays, with whatever state it holds, until
     /// its lease runs out or [`destroy_clientid`](Self::destroy_clientid).
     ///
+    /// If the server refuses with a retryable backchannel/transient error
+    /// (`NFS4ERR_BACK_CHAN_BUSY`, `NFS4ERR_CB_PATH_DOWN`, or `NFS4ERR_DELAY`),
+    /// the session remains bound so the caller can retry `close_session`. For
+    /// all other outcomes the client leaves the session.
+    ///
     /// # Errors
     ///
-    /// Returns `Nfs4Error::Rpc` or `Nfs4Error::Status`. The client leaves
-    /// the session either way: a session the server would not destroy is
-    /// not one to keep using.
+    /// Returns `Nfs4Error::Rpc` or `Nfs4Error::Status`.
     pub async fn close_session(&self) -> Result<(), Nfs4Error<T::Error>> {
         let Some(bound) = self.bound() else {
             return Ok(());
         };
         let minor = bound.params.minor_version.as_u32();
-        self.bind(None, MinorVersion::V40);
         // Alone in its COMPOUND, DESTROY_SESSION needs no SEQUENCE.
-        let res = self.compound_raw(minor, vec![ArgOp::DestroySession { sessionid: *bound.session.session_id() }]).await?;
+        let res = match self.compound_raw(minor, vec![ArgOp::DestroySession { sessionid: *bound.session.session_id() }]).await {
+            Ok(res) => res,
+            Err(e) => {
+                self.bind(None, MinorVersion::V40);
+                return Err(Nfs4Error::Rpc(e));
+            },
+        };
+        let status = Nfs4Status::from_u32(res.status);
+        if !matches!(status, Nfs4Status::BackChanBusy | Nfs4Status::CbPathDown | Nfs4Status::Delay) {
+            self.bind(None, MinorVersion::V40);
+        }
+        check_status(res.status)
+    }
+
+    /// `DESTROY_SESSION` sent inside the session itself (`SEQUENCE` +
+    /// `DESTROY_SESSION`, RFC 8881 sec. 18.37.3), then switch back to NFSv4.0.
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` without a session; otherwise `Rpc` or
+    /// `Status`.
+    pub async fn destroy_session_in_session(&self) -> Result<(), Nfs4Error<T::Error>> {
+        let Some(bound) = self.bound() else {
+            return Err(Nfs4Error::WrongMinorVersion { needs: MinorVersion::V41, speaking: MinorVersion::V40 });
+        };
+        let res = self.compound(vec![ArgOp::DestroySession { sessionid: *bound.session.session_id() }]).await?;
+        let status = Nfs4Status::from_u32(res.status);
+        if !matches!(status, Nfs4Status::BackChanBusy | Nfs4Status::CbPathDown | Nfs4Status::Delay) {
+            self.bind(None, MinorVersion::V40);
+        }
+        check_status(res.status)
+    }
+
+    /// Standalone `DESTROY_SESSION` for an arbitrary `sessionid` (RFC 8881
+    /// sec. 18.37), without modifying this client's currently bound session.
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` when `minor_version` is `V40`;
+    /// otherwise `Rpc` or `Status`.
+    pub async fn destroy_session(&self, sessionid: SessionId4, minor_version: MinorVersion) -> Result<(), Nfs4Error<T::Error>> {
+        if minor_version == MinorVersion::V40 {
+            return Err(Nfs4Error::WrongMinorVersion { needs: MinorVersion::V41, speaking: MinorVersion::V40 });
+        }
+        let res = self.compound_raw(minor_version.as_u32(), vec![ArgOp::DestroySession { sessionid }]).await?;
         check_status(res.status)
     }
 
@@ -804,8 +992,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// # Errors
     ///
-    /// Returns `Nfs4Error::Rpc` or `Nfs4Error::Status`.
+    /// `Nfs4Error::WrongMinorVersion` when `minor_version` is `V40`;
+    /// otherwise `Nfs4Error::Rpc` or `Nfs4Error::Status`.
     pub async fn destroy_clientid(&self, clientid: u64, minor_version: MinorVersion) -> Result<(), Nfs4Error<T::Error>> {
+        if minor_version == MinorVersion::V40 {
+            return Err(Nfs4Error::WrongMinorVersion { needs: MinorVersion::V41, speaking: MinorVersion::V40 });
+        }
         let res = self.compound_raw(minor_version.as_u32(), vec![ArgOp::DestroyClientid { clientid }]).await?;
         check_status(res.status)
     }
@@ -822,20 +1014,40 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// `Nfs4Error::WrongMinorVersion` without a session; otherwise as
     /// [`exchange_id`](Self::exchange_id).
     pub async fn bind_conn_to_session(&self, dir: ChannelDirFromClient4) -> Result<ChannelDirFromServer4, Nfs4Error<T::Error>> {
+        self.bind_conn_to_session_rdma(dir, false).await.map(|(dir, _)| dir)
+    }
+
+    /// Like [`bind_conn_to_session`](Self::bind_conn_to_session), also
+    /// specifying `use_rdma` and returning `(dir, server_use_rdma)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`bind_conn_to_session`](Self::bind_conn_to_session).
+    pub async fn bind_conn_to_session_rdma(&self, dir: ChannelDirFromClient4, use_rdma: bool) -> Result<(ChannelDirFromServer4, bool), Nfs4Error<T::Error>> {
         let Some(bound) = self.bound() else {
             return Err(Nfs4Error::WrongMinorVersion { needs: MinorVersion::V41, speaking: MinorVersion::V40 });
         };
+        let expected_sid = *bound.session.session_id();
         // Must be the only operation in its COMPOUND: no SEQUENCE.
-        let mut res = self.compound_raw(bound.params.minor_version.as_u32(), vec![ArgOp::BindConnToSession { sessionid: *bound.session.session_id(), dir, use_rdma: false }]).await?;
+        let mut res = self.compound_raw(bound.params.minor_version.as_u32(), vec![ArgOp::BindConnToSession { sessionid: expected_sid, dir, use_rdma }]).await?;
         check_status(res.status)?;
         match take(&mut res, 0) {
-            ResOpData::BindConnToSession { dir, .. } => Ok(dir),
+            ResOpData::BindConnToSession { sessionid, dir, use_rdma } => {
+                if sessionid != expected_sid {
+                    return Err(Nfs4Error::Status(Nfs4Status::BadSession));
+                }
+                Ok((dir, use_rdma))
+            },
             _ => Err(Nfs4Error::MissingResult),
         }
     }
 
     /// `RECLAIM_COMPLETE`: the client has reclaimed all it is going to
     /// (RFC 8881 sec. 18.51).
+    ///
+    /// For per-filesystem reclaim completion (`one_fs = true`), use
+    /// [`reclaim_complete_fs`](Self::reclaim_complete_fs) so a current
+    /// filehandle is set via `PUTFH` first.
     ///
     /// # Errors
     ///
@@ -844,6 +1056,17 @@ impl<T: RpcTransport> Nfs4Client<T> {
     pub async fn reclaim_complete(&self, one_fs: bool) -> Result<(), Nfs4Error<T::Error>> {
         self.require(MinorVersion::V41)?;
         self.run(vec![ArgOp::ReclaimComplete { one_fs }]).await.map(drop)
+    }
+
+    /// Per-filesystem `RECLAIM_COMPLETE` (`PUTFH(fh)` +
+    /// `RECLAIM_COMPLETE(one_fs = true)`, RFC 8881 sec. 18.51.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`reclaim_complete`](Self::reclaim_complete).
+    pub async fn reclaim_complete_fs(&self, fh: &[u8]) -> Result<(), Nfs4Error<T::Error>> {
+        self.require(MinorVersion::V41)?;
+        self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::ReclaimComplete { one_fs: true }]).await.map(drop)
     }
 
     /// Keep the lease alive, and learn what the server has to say.
@@ -1030,7 +1253,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     }
 
     /// The server's largest READ and WRITE for the filesystem holding `fh`,
-    /// in bytes (`maxread` and `maxwrite`, RFC 7530 sec. 5.8.2.20-21).
+    /// in bytes (`maxread` and `maxwrite`, RFC 7530 sec. 5.8.2.16-17).
     ///
     /// Either is `None` when the server does not report it.
     ///
@@ -1049,11 +1272,22 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// [`Stateid4::ANONYMOUS`]. Returns the bitmap of attributes the server
     /// actually set.
     ///
+    /// On failure, returns [`Nfs4Error::SetattrPartial`] carrying the
+    /// `attrsset` bitmap of any attributes applied before the error (RFC 7530
+    /// sec. 16.32.2).
+    ///
     /// # Errors
     ///
-    /// As [`get_root_fh`](Self::get_root_fh).
+    /// [`Nfs4Error::SetattrPartial`] when `SETATTR` fails with an `attrsset`
+    /// bitmap; otherwise as [`get_root_fh`](Self::get_root_fh).
     pub async fn setattr(&self, fh: &[u8], stateid: Stateid4, attrs: Fattr4) -> Result<Vec<u32>, Nfs4Error<T::Error>> {
-        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Setattr { stateid, obj_attributes: attrs }]).await?;
+        let mut res = self.compound(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Setattr { stateid, obj_attributes: attrs }]).await?;
+        if res.status != 0 {
+            if let ResOpData::Bitmap(attrsset) = take(&mut res, 1) {
+                return Err(Nfs4Error::SetattrPartial { status: Nfs4Status::from_u32(res.status), attrsset });
+            }
+            check_status(res.status)?;
+        }
         match take(&mut res, 1) {
             ResOpData::Bitmap(words) => Ok(words),
             _ => Err(Nfs4Error::MissingResult),
@@ -1140,6 +1374,35 @@ impl<T: RpcTransport> Nfs4Client<T> {
         Ok(names)
     }
 
+    /// Single-page `READDIR` (RFC 7530 sec. 16.24).
+    ///
+    /// Returns `(entries, server_cookieverf, eof)` without filtering `"."` or
+    /// `".."` so callers can paginate manually with custom `dircount`,
+    /// `maxcount`, and `attr_request`.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn readdir(&self, dir_fh: &[u8], cookie: u64, cookieverf: Verifier4, dircount: u32, maxcount: u32, attr_request: AttrRequest) -> Result<(Vec<DirEntry4>, Verifier4, bool), Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Readdir { cookie, cookieverf, dircount, maxcount, attr_request }]).await?;
+        match take(&mut res, 1) {
+            ResOpData::Readdir { cookieverf, entries, eof } => Ok((entries, cookieverf, eof)),
+            _ => Err(Nfs4Error::MissingResult),
+        }
+    }
+
+    /// List every directory entry with caller-chosen attributes, paging to
+    /// `eof` with the same loop guards as [`list_dir`](Self::list_dir).
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn readdir_with_attrs(&self, dir_fh: &[u8], attr_request: AttrRequest) -> Result<Vec<DirEntry4>, Nfs4Error<T::Error>> {
+        let mut entries = Vec::new();
+        self.readdir_pages(dir_fh, 8192, &attr_request, |e| entries.push(e)).await?;
+        Ok(entries)
+    }
+
     /// List directory entries with inline attributes and file handles.
     ///
     /// The NFSv4 equivalent of NFSv3 READDIRPLUS. Each entry asks for the
@@ -1155,8 +1418,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
         let mut entries = Vec::new();
         self.readdir_pages(dir_fh, 8192, &AttrRequest::shell_attrs_with_fh(), |e| {
             let mut attrs = e.attrs;
+            let rdattr_error = attrs.as_ref().and_then(Fattr4Decoded::rdattr_error);
             let fh = attrs.as_mut().and_then(|a| a.filehandle.take());
-            entries.push(Nfs4DirEntry { name: e.name, cookie: e.cookie, fh, info: attrs.map(Nfs4FileInfo::from) });
+            entries.push(Nfs4DirEntry { name: e.name, cookie: e.cookie, fh, info: attrs.map(Nfs4FileInfo::from), rdattr_error });
         })
         .await?;
         Ok(entries)
@@ -1172,13 +1436,14 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// that changed between pages.
     ///
     /// The server is untrusted, so `eof` is not the only exit: the loop also
-    /// stops on an empty page, on a cookie that does not advance, and after
-    /// [`MAX_READDIR_ENTRIES`] raw entries. It counts raw entries rather
-    /// than the ones handed on, because a hostile server can send pages of
-    /// nothing but `"."` and `".."` with a cycling cookie.
+    /// stops on an empty page, on a reserved (`0..=2`) or repeated cookie,
+    /// and after [`MAX_READDIR_ENTRIES`] raw entries. It counts raw entries
+    /// rather than the ones handed on, because a hostile server can send
+    /// pages of nothing but `"."` and `".."` with a cycling cookie.
     async fn readdir_pages(&self, dir_fh: &[u8], dircount: u32, attr_request: &AttrRequest, mut each: impl FnMut(DirEntry4) + Send) -> Result<(), Nfs4Error<T::Error>> {
         let mut raw_seen: usize = 0;
         let mut cookie: u64 = 0;
+        let mut seen_cookies: HashSet<u64> = HashSet::new();
         // RFC 7530 sec. 16.24: the first call sends a zero verifier.
         let mut cookieverf: Verifier4 = [0; 8];
         loop {
@@ -1200,7 +1465,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
                 tracing::warn!(count = raw_seen, "NFSv4 READDIR hit entry cap; directory listing truncated");
                 break;
             }
-            if last_cookie == cookie {
+            // RFC 7530 sec. 16.24.4: cookies 0, 1, and 2 are reserved; also
+            // break on any previously seen cookie to prevent multi-page cycles.
+            if last_cookie <= 2 || !seen_cookies.insert(last_cookie) {
                 break;
             }
             cookie = last_cookie;
@@ -1220,6 +1487,15 @@ impl<T: RpcTransport> Nfs4Client<T> {
         self.create(dir_fh, name, CreateType4::Dir, Fattr4::default()).await
     }
 
+    /// Create a directory with explicit initial attributes (`createattrs`).
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn mkdir_with_attrs(&self, dir_fh: &[u8], name: &str, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+        self.create(dir_fh, name, CreateType4::Dir, attrs).await
+    }
+
     /// Create a symbolic link (RFC 7530 sec. 16.4).
     ///
     /// Returns `(new_fh, change_info)`. Uses empty initial attributes.
@@ -1229,6 +1505,15 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// As [`get_root_fh`](Self::get_root_fh).
     pub async fn symlink(&self, dir_fh: &[u8], name: &str, target: &str) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
         self.create(dir_fh, name, CreateType4::Lnk(target.to_owned()), Fattr4::default()).await
+    }
+
+    /// Create a symbolic link with explicit initial attributes (`createattrs`).
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn symlink_with_attrs(&self, dir_fh: &[u8], name: &str, target: &str, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+        self.create(dir_fh, name, CreateType4::Lnk(target.to_owned()), attrs).await
     }
 
     /// CREATE -- create anything but a regular file: a directory, a
@@ -1241,9 +1526,19 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
     pub async fn create(&self, dir_fh: &[u8], name: &str, objtype: CreateType4, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+        self.create_with_attrset(dir_fh, name, objtype, attrs).await.map(|(fh, cinfo, _)| (fh, cinfo))
+    }
+
+    /// Like [`create`](Self::create), also returning the `attrset` bitmap of
+    /// creation attributes applied by the server.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn create_with_attrset(&self, dir_fh: &[u8], name: &str, objtype: CreateType4, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4, Vec<u32>), Nfs4Error<T::Error>> {
         let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Create { objtype, objname: name.to_owned(), createattrs: attrs }, ArgOp::Getfh]).await?;
         match (take(&mut res, 1), take(&mut res, 2)) {
-            (ResOpData::Create { cinfo, .. }, ResOpData::Fh(fh)) => Ok((fh, cinfo)),
+            (ResOpData::Create { cinfo, attrset }, ResOpData::Fh(fh)) => Ok((fh, cinfo, attrset)),
             _ => Err(Nfs4Error::MissingResult),
         }
     }

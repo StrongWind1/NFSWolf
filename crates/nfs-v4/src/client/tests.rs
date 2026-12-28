@@ -23,7 +23,7 @@ type TestError = Nfs4Error<std::io::Error>;
 const FH: [u8; 4] = [1, 2, 3, 4];
 
 fn open_state() -> OpenState {
-    OpenState { stateid: Stateid4 { seqid: 1, other: [0xCD; 12] }, fh: FH.to_vec(), share_access: 3, share_deny: 0, delegation: OpenDelegation4::None, confirmed: true }
+    OpenState { stateid: Stateid4 { seqid: 1, other: [0xCD; 12] }, fh: FH.to_vec(), share_access: 3, share_deny: 0, rflags: 0, cinfo: ChangeInfo4::default(), attrset: Vec::new(), delegation: OpenDelegation4::None, confirmed: true }
 }
 
 /// The body of a successful OPEN with these result flags and no delegation.
@@ -139,7 +139,7 @@ async fn lock_and_unlock_keep_separate_sequences() {
     assert_eq!(sid.seqid, 2);
     assert_eq!(lock.lock_stateid.seqid, 2);
     assert_eq!(lock.seqid, LockState::INITIAL_SEQID + 2);
-    assert!(lock.ranges.is_empty());
+    assert_eq!(lock.ranges, []);
     assert_eq!(owner.current_seqid(), 2, "LOCKU does not touch the open-owner sequence");
 }
 
@@ -235,8 +235,9 @@ async fn open_session_runs_the_handshake_and_switches_the_client() {
     assert_eq!((sent[1].minorversion(), sent[1].op_count(), sent[1].first_op()), (2, 1, OP_CREATE_SESSION));
     // CREATE_SESSION carries the client ID and the sequence EXCHANGE_ID gave.
     assert_eq!(((u64::from(sent[1].word(16)) << 32) | u64::from(sent[1].word(20)), sent[1].word(24)), (CLIENTID, 1));
-    // RECLAIM_COMPLETE is the session's first request: sequence 1, slot 0.
-    assert_eq!(sent[2].sequence(), Some((1, 0, 0, false)));
+    // RECLAIM_COMPLETE is the session's first request: sequence 1, slot 0,
+    // cached because repeating it would fail with NFS4ERR_COMPLETE_ALREADY.
+    assert_eq!(sent[2].sequence(), Some((1, 0, 0, true)));
     assert_eq!((sent[2].op_count(), sent[2].op_after_sequence()), (2, OP_RECLAIM_COMPLETE));
 }
 
@@ -430,17 +431,29 @@ async fn a_session_owner_sends_no_sequence_numbers() {
 
 #[tokio::test]
 async fn recover_session_tells_a_lost_session_from_a_restarted_server() {
-    let client = session_client(MinorVersion::V41, vec![Step::Reply(exchange_id_reply(CLIENTID, 5, CONFIRMED)), Step::Reply(create_session_reply(5))]).await;
+    // Session lost while client ID still exists: CREATE_SESSION succeeds directly
+    // using the tracked clientid_sequence (2 after the initial CREATE_SESSION at 1).
+    let client = session_client(MinorVersion::V41, vec![Step::Reply(create_session_reply(2))]).await;
     assert_eq!(client.recover_session().await.unwrap(), SessionRecovery::SessionReplaced);
     let sent = client.transport().sent();
-    assert_eq!((sent[3].first_op(), sent[4].first_op(), sent[4].word(24)), (OP_EXCHANGE_ID, OP_CREATE_SESSION, 5), "the new session uses the sequence EXCHANGE_ID reported");
+    assert_eq!((sent[3].first_op(), sent[3].word(24)), (OP_CREATE_SESSION, 2), "the new session uses the tracked clientid_sequence");
     assert_eq!(client.session().unwrap().slot_seqid(0), Some(1), "a new session starts its slots over");
 
-    // The server no longer knows the client: a new client ID, unconfirmed.
-    client.transport().then(vec![Step::Reply(exchange_id_reply(0x999, 1, 0)), Step::Reply(create_session_reply(1))]);
+    // If tracked clientid_sequence is out of step, SEQ_MISORDERED falls back
+    // to EXCHANGE_ID + CREATE_SESSION and still reports SessionReplaced when
+    // the server confirms the same client ID.
+    let misordered = compound_reply(&[(OP_CREATE_SESSION, Nfs4Status::SeqMisordered.as_u32(), &[])]);
+    client.transport().then(vec![Step::Reply(misordered), Step::Reply(exchange_id_reply(CLIENTID, 5, CONFIRMED)), Step::Reply(create_session_reply(5))]);
+    assert_eq!(client.recover_session().await.unwrap(), SessionRecovery::SessionReplaced);
+    assert_eq!(client.transport().sent().last().unwrap().word(24), 5);
+
+    // The server restarted and forgot the client: CREATE_SESSION gets
+    // STALE_CLIENTID, then EXCHANGE_ID + CREATE_SESSION establishes a new client ID.
+    let stale_cid = compound_reply(&[(OP_CREATE_SESSION, Nfs4Status::StaleClientid.as_u32(), &[])]);
+    client.transport().then(vec![Step::Reply(stale_cid), Step::Reply(exchange_id_reply(0x999, 1, 0)), Step::Reply(create_session_reply(1))]);
     assert_eq!(client.recover_session().await.unwrap(), SessionRecovery::ClientReplaced);
     assert_eq!(client.session().unwrap().clientid(), 0x999);
-    assert_eq!(client.transport().sent().len(), 7, "no RECLAIM_COMPLETE: the caller reclaims first");
+    assert_eq!(client.transport().sent().len(), 10, "no RECLAIM_COMPLETE: the caller reclaims first");
 
     let v40 = Scripted::replies(vec![]);
     assert!(matches!(v40.recover_session().await, Err(Nfs4Error::WrongMinorVersion { .. })));
@@ -550,12 +563,22 @@ async fn test_stateid_names_each_status() {
     assert_eq!(statuses, [Nfs4Status::Ok, Nfs4Status::BadStateid, Nfs4Status::DelegRevoked]);
 }
 
-/// A recall is answered with the return it asks for; a slot recall changes
-/// the slot table and sends nothing.
+/// A recall is answered with the return it asks for; a slot recall lowers the
+/// slot table limit and sends a lone SEQUENCE per RFC 8881 sec. 20.8.3.
 #[tokio::test]
 async fn answer_callback_gives_back_what_was_recalled() {
     let no_stateid = Xdr::new().bool(false).done();
-    let client = session_client(MinorVersion::V41, vec![Step::Reply(in_session(2, &[(OP_PUTFH, 0, &[]), (OP_DELEGRETURN, 0, &[])])), Step::Reply(in_session(3, &[(OP_LAYOUTRETURN, 0, &no_stateid)])), Step::Reply(in_session(4, &[(OP_PUTFH, 0, &[]), (OP_LAYOUTRETURN, 0, &no_stateid)]))]).await;
+    let seq_target_1 = Xdr::new().fixed(&SESSION).u32(5).u32(0).u32(3).u32(1).u32(0).done();
+    let client = session_client(
+        MinorVersion::V41,
+        vec![
+            Step::Reply(in_session(2, &[(OP_PUTFH, 0, &[]), (OP_DELEGRETURN, 0, &[])])),
+            Step::Reply(in_session(3, &[(OP_LAYOUTRETURN, 0, &no_stateid)])),
+            Step::Reply(in_session(4, &[(OP_PUTFH, 0, &[]), (OP_LAYOUTRETURN, 0, &no_stateid)])),
+            Step::Reply(compound_reply(&[(OP_SEQUENCE, 0, &seq_target_1)])),
+        ],
+    )
+    .await;
     let stateid = Stateid4 { seqid: 3, other: [0xEE; 12] };
 
     assert!(client.answer_callback(&CbEvent::Recall { stateid, fh: FH.to_vec(), truncate: false }).await.unwrap());
@@ -571,9 +594,10 @@ async fn answer_callback_gives_back_what_was_recalled() {
 
     assert!(client.answer_callback(&CbEvent::RecallSlot { target_highest_slotid: 1 }).await.unwrap());
     assert_eq!(client.session().unwrap().highest_usable_slot(), 1);
+    assert_eq!(client.transport().sent()[6].op_count(), 1, "lone SEQUENCE sent for CB_RECALL_SLOT");
     // Nothing to send for an event that asks for nothing.
     assert!(!client.answer_callback(&CbEvent::WantsCancelled { contended: true, resourced: false }).await.unwrap());
-    assert_eq!(client.transport().sent().len(), 6);
+    assert_eq!(client.transport().sent().len(), 7);
 }
 
 // ---------------------------------------------------------------------------
@@ -594,9 +618,9 @@ async fn copy_reports_done_started_or_unmet() {
     let client = session_client(MinorVersion::V42, vec![Step::Reply(in_session(2, &with((OP_COPY, 0, &done)))), Step::Reply(in_session(3, &with((OP_COPY, 0, &started)))), Step::Reply(in_session(4, &with((OP_COPY, 10094, &unmet)))), Step::Reply(in_session(5, &with((OP_COPY, 28, &[]))))]).await;
     let request = || CopyRequest::whole_file(&FH, Stateid4::ANONYMOUS, &FH, Stateid4::ANONYMOUS);
 
-    assert_eq!(client.copy(request()).await.unwrap(), CopyOutcome::Done { count: 4096, committed: StableHow4::FileSync, writeverf: [5; 8] });
-    let CopyOutcome::Started { copy_stateid } = client.copy(request()).await.unwrap() else { panic!("expected a background copy") };
-    assert_eq!(copy_stateid.seqid, 9);
+    assert_eq!(client.copy(request()).await.unwrap(), CopyOutcome::Done { count: 4096, committed: StableHow4::FileSync, writeverf: [5; 8], requirements: CopyRequirements4 { consecutive: true, synchronous: true } });
+    let CopyOutcome::Started { copy_stateid, requirements, .. } = client.copy(request()).await.unwrap() else { panic!("expected a background copy") };
+    assert_eq!((copy_stateid.seqid, requirements), (9, CopyRequirements4 { consecutive: true, synchronous: false }));
     assert_eq!(client.copy(request()).await.unwrap(), CopyOutcome::Unmet(CopyRequirements4 { consecutive: false, synchronous: true }));
     assert_eq!(client.copy(request()).await.expect_err("NFS4ERR_NOSPC").nfs_status(), Some(Nfs4Status::NoSpc));
     assert!(client.transport().sent()[3].sequence().unwrap().3, "COPY must not run twice");
@@ -720,4 +744,121 @@ fn errors_say_what_went_wrong() {
     assert!(TestError::Status(Nfs4Status::Acces).to_string().contains("NFS4ERR_ACCESS"));
     assert_eq!((MinorVersion::from_u32(2), MinorVersion::from_u32(3)), (Some(MinorVersion::V42), None));
     assert!(MinorVersion::V40 < MinorVersion::V41 && MinorVersion::V41 < MinorVersion::V42);
+}
+
+#[tokio::test]
+async fn null_and_compound_with_tag_and_v40_migration_helpers() {
+    // NULL (procedure 0) sends Void and decodes Void.
+    let client = Scripted::replies(vec![Vec::new()]);
+    client.null().await.unwrap();
+    assert_eq!(client.transport().sent().len(), 1);
+
+    // SETATTR failure with attrsset bitmap surfaces SetattrPartial.
+    let partial_bitmap = Xdr::new().u32(1).u32(1 << 4).done();
+    let client = Scripted::replies(vec![compound_reply(&[(OP_PUTFH, 0, &[]), (OP_SETATTR, Nfs4Status::Perm.as_u32(), &partial_bitmap)])]);
+    let err = client.setattr(&FH, Stateid4::ANONYMOUS, Fattr4::default()).await.expect_err("partial setattr");
+    assert_eq!(err.nfs_status(), Some(Nfs4Status::Perm));
+    assert!(err.is_permission_denied());
+    assert!(matches!(err, Nfs4Error::SetattrPartial { status: Nfs4Status::Perm, attrsset } if attrsset == [1 << 4]));
+
+    // SETCLIENTID CLID_INUSE surfaces ClientIdInUse(Netaddr4).
+    let in_use = Xdr::new().opaque(b"tcp").opaque(b"192.0.2.5.8.1").done();
+    let client = Scripted::replies(vec![compound_reply(&[(OP_SETCLIENTID, Nfs4Status::ClidInuse.as_u32(), &in_use)])]);
+    let err = client.setclientid([1; 8], b"me", 0x4000_0000, "tcp", "0.0.0.0.0.0", 1).await.expect_err("in use");
+    assert_eq!(err.nfs_status(), Some(Nfs4Status::ClidInuse));
+    assert!(matches!(err, Nfs4Error::ClientIdInUse(addr) if addr.netid == "tcp" && addr.addr == "192.0.2.5.8.1"));
+
+    // update_callback reuses the owner's incarnation verifier without wiping state.
+    let scid_ok = Xdr::new().u64(42).fixed(&[9; 8]).done();
+    let client = Scripted::replies(vec![compound_reply(&[(OP_SETCLIENTID, 0, &scid_ok)]), compound_reply(&[(OP_SETCLIENTID_CONFIRM, 0, &[])])]);
+    let mut owner = Nfs4Session::new_with_verifier(42, [7; 8], b"cid", [2; 8], b"cid");
+    client.update_callback(&mut owner, 0x4000_0001, "tcp", "192.0.2.8.8.1", 5).await.unwrap();
+    assert_eq!(owner.confirm_verifier(), [9; 8]);
+    assert!(owner.is_confirmed());
+
+    // Referral lookup omits GETFH; guarded fs_locations and ack_lease_moved work.
+    let empty_attr = vec![0u8; 8];
+    let client = Scripted::replies(vec![
+        compound_reply(&[(OP_PUTFH, 0, &[]), (OP_LOOKUP, 0, &[]), (OP_GETATTR, 0, &empty_attr)]),
+        compound_reply(&[(OP_PUTFH, 0, &[]), (OP_GETFH, 0, &Xdr::new().opaque(&FH).done()), (OP_GETATTR, 0, &empty_attr)]),
+        compound_reply(&[(OP_PUTFH, 0, &[]), (OP_GETATTR, 0, &empty_attr), (OP_RENEW, 0, &[])]),
+    ]);
+    assert!(client.lookup_referral(&FH, "ref").await.is_ok());
+    assert_eq!(client.get_fs_locations_guarded(&FH).await.unwrap().0, FH);
+    assert_eq!(client.ack_lease_moved(&FH, 42).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn open_partial_getattr_does_not_leak_and_no_open_stateid_works() {
+    // OPEN + GETFH succeed, GETATTR fails -> open is returned instead of leaked.
+    let ops = vec![(OP_PUTFH, 0, vec![]), (OP_OPEN, 0, open_ok(0)), (OP_GETFH, 0, Xdr::new().opaque(&FH).done()), (OP_GETATTR, Nfs4Status::Acces.as_u32(), vec![])];
+    let client = Scripted::replies(vec![compound_reply(&borrowed(&ops))]);
+    let owner = Nfs4Session::new(1, [0; 8], b"me");
+    let (open, info) = client.open_read(&owner, &FH, "secret").await.unwrap();
+    assert_eq!(open.fh, FH);
+    assert!(info.size.is_none());
+
+    // RFC 9754 OPEN4_RESULT_NO_OPEN_STATEID: read uses delegation stateid,
+    // close_file sends nothing, open_downgrade returns BadStateid.
+    let deleg_open = Xdr::new()
+        .stateid(0)
+        .fixed(&[0; 20])
+        .u32(crate::wire::OPEN4_RESULT_NO_OPEN_STATEID)
+        .u32(0)
+        .u32(1) // OPEN_DELEGATE_READ
+        .stateid(5)
+        .bool(false)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .opaque(b"")
+        .done();
+    let ops = vec![(OP_PUTFH, 0, vec![]), (OP_OPEN, 0, deleg_open), (OP_GETFH, 0, Xdr::new().opaque(&FH).done()), (OP_GETATTR, 0, vec![0; 8])];
+    let read_ok = Xdr::new().bool(true).opaque(b"ok").done();
+    let client = session_client(MinorVersion::V42, vec![Step::Reply(in_session(2, &borrowed(&ops))), Step::Reply(in_session(3, &[(OP_PUTFH, 0, &[]), (OP_READ, 0, &read_ok)]))]).await;
+    let owner = client.state_owner("me").await.unwrap();
+    let req = OpenRequest::read("f").want(crate::wire_v41::OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION);
+    assert_eq!(req.min_minor_version(), MinorVersion::V42);
+    let (mut open, _) = client.open(&owner, &FH, req).await.unwrap();
+    assert!(!open.has_open_stateid());
+    assert_eq!(client.read_via_open(&open, 0, 16).await.unwrap(), (b"ok".to_vec(), true));
+    let before_close = client.transport().sent().len();
+    client.close_file(&owner, &open).await.unwrap();
+    assert_eq!(client.transport().sent().len(), before_close, "no CLOSE sent when OPEN4_RESULT_NO_OPEN_STATEID");
+    assert_eq!(client.open_downgrade(&owner, &mut open, 1, 0).await.unwrap_err().nfs_status(), Some(Nfs4Status::BadStateid));
+}
+
+#[tokio::test]
+async fn layoutget_trylater_device_notify_session_close_and_seek_eof_edge_cases() {
+    // LAYOUTGET returns LayoutTryLater carrying will_signal_layout_avail.
+    let trylater = Xdr::new().bool(true).done();
+    let gdi_notify = Xdr::new().u32(1).opaque(&[]).u32(1).u32(1 << 1).done();
+    let busy = compound_reply(&[(OP_DESTROY_SESSION, Nfs4Status::BackChanBusy.as_u32(), &[])]);
+    let destroy_in = in_session(4, &[(OP_DESTROY_SESSION, 0, &[])]);
+    let client = session_client(MinorVersion::V42, vec![Step::Reply(in_session(2, &[(OP_PUTFH, 0, &[]), (OP_LAYOUTGET, Nfs4Status::LayoutTryLater.as_u32(), &trylater)])), Step::Reply(in_session(3, &[(OP_GETDEVICEINFO, 0, &gdi_notify)])), Step::Reply(busy), Step::Reply(destroy_in)]).await;
+    let err = client.layoutget(&FH, LayoutGetRequest::whole_file(LayoutType4::NfsV41Files, LayoutIoMode4::Read, Stateid4::ANONYMOUS)).await.unwrap_err();
+    assert!(matches!(err, Nfs4Error::LayoutTryLater { will_signal_layout_avail: true }));
+    assert_eq!(err.nfs_status(), Some(Nfs4Status::LayoutTryLater));
+
+    // register_device_notifications sends maxcount == 0 and decodes notification bit numbers.
+    let bits = client.register_device_notifications([1; 16], LayoutType4::NfsV41Files, &[1]).await.unwrap();
+    assert_eq!(bits, [1]);
+
+    // destroy_clientid rejects V40 locally.
+    assert!(matches!(client.destroy_clientid(1, MinorVersion::V40).await, Err(Nfs4Error::WrongMinorVersion { .. })));
+
+    // close_session keeps session bound on BackChanBusy; destroy_session_in_session succeeds & unbinds.
+    assert_eq!(client.close_session().await.unwrap_err().nfs_status(), Some(Nfs4Status::BackChanBusy));
+    assert!(client.session().is_some(), "BackChanBusy keeps session bound for retry");
+    client.destroy_session_in_session().await.unwrap();
+    assert!(client.session().is_none());
+
+    // data_extents: SEEK(Hole) returning (eof = true, offset = 0) still records final data extent!
+    let client = session_client(MinorVersion::V42, vec![Step::Reply(size_reply(2, 100)), Step::Reply(seek_reply(3, false, 10)), Step::Reply(seek_reply(4, true, 0))]).await;
+    assert_eq!(client.data_extents(&FH, Stateid4::ANONYMOUS).await.unwrap(), [Extent { offset: 0, length: 10, is_data: false }, Extent { offset: 10, length: 90, is_data: true }]);
+
+    // listxattrs retries on NFS4ERR_TOOSMALL and stops on cycling cookies.
+    let too_small = in_session(2, &[(OP_PUTFH, 0, &[]), (OP_LISTXATTRS, Nfs4Status::TooSmall.as_u32(), &[])]);
+    let client = session_client(MinorVersion::V42, vec![Step::Reply(too_small), Step::Reply(names_reply(3, 5, &["x"], false)), Step::Reply(names_reply(4, 5, &["x"], false))]).await;
+    assert_eq!(client.listxattrs(&FH).await.unwrap(), ["x", "x"]);
 }

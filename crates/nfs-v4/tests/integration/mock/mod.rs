@@ -168,8 +168,14 @@ impl MockServer {
         // CB_SEQUENCE: session, sequence, slot 0 of 1, nothing cached, no
         // referring calls.
         args = args.u32(k("OP_CB_SEQUENCE")).raw(&session).u32(sequence).u32(0).u32(0).bool(false).u32(0);
-        for (opnum, body) in ops {
-            args = args.u32(opnum).raw(&body);
+        for (opnum, body) in &ops {
+            if *opnum == k("OP_CB_RECALL_SLOT")
+                && let Some(target) = body.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes)
+                && let Some(sess) = self.state().sessions.get_mut(&session)
+            {
+                sess.target_highest_slotid = target;
+            }
+            args = args.u32(*opnum).raw(body);
         }
         self.call_back(conn, program, args.done()).await
     }

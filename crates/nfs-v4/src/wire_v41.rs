@@ -18,6 +18,10 @@ use crate::xdr::{Dec, Enc, XdrDecode, XdrEncode, impl_pack, impl_unpack};
 /// Session ID size in bytes (`NFS4_SESSIONID_SIZE`, RFC 8881 sec. 2.10.3.1).
 pub const NFS41_SESSION_ID_SIZE: usize = 16;
 
+/// RFC-named alias for [`NFS41_SESSION_ID_SIZE`] (`NFS4_SESSIONID_SIZE`,
+/// RFC 8881 sec. 2.10.3.1).
+pub const NFS4_SESSIONID_SIZE: usize = NFS41_SESSION_ID_SIZE;
+
 /// pNFS device ID size in bytes (`NFS4_DEVICEID4_SIZE`, RFC 8881 sec. 3.3.14).
 pub const NFS4_DEVICEID4_SIZE: usize = 16;
 
@@ -46,7 +50,7 @@ pub const CREATE_SESSION4_FLAG_CONN_RDMA: u32 = 0x0000_0004;
 pub const EXCHGID4_FLAG_SUPP_MOVED_REFER: u32 = 0x0000_0001;
 /// The client supports migration of file systems.
 pub const EXCHGID4_FLAG_SUPP_MOVED_MIGR: u32 = 0x0000_0002;
-/// The client supports fencing operations (RFC 7862 sec. 4.9.2).
+/// The client supports fencing operations (RFC 7862 sec. 14.1).
 pub const EXCHGID4_FLAG_SUPP_FENCE_OPS: u32 = 0x0000_0004;
 /// Stateids are bound to the principal that created them.
 pub const EXCHGID4_FLAG_BIND_PRINC_STATEID: u32 = 0x0000_0100;
@@ -62,6 +66,12 @@ pub const EXCHGID4_FLAG_MASK_PNFS: u32 = 0x0007_0000;
 pub const EXCHGID4_FLAG_UPD_CONFIRMED_REC_A: u32 = 0x4000_0000;
 /// The client ID is already confirmed (results only).
 pub const EXCHGID4_FLAG_CONFIRMED_R: u32 = 0x8000_0000;
+/// Mask of `EXCHGID4_FLAG_*` bits legal in `EXCHANGE_ID` arguments
+/// (`eia_flags`, RFC 8881 sec. 18.35.3, RFC 7862 sec. 14.1).
+pub const EXCHGID4_FLAG_MASK_A: u32 = EXCHGID4_FLAG_SUPP_MOVED_REFER | EXCHGID4_FLAG_SUPP_MOVED_MIGR | EXCHGID4_FLAG_SUPP_FENCE_OPS | EXCHGID4_FLAG_BIND_PRINC_STATEID | EXCHGID4_FLAG_MASK_PNFS | EXCHGID4_FLAG_UPD_CONFIRMED_REC_A;
+/// Mask of `EXCHGID4_FLAG_*` bits legal in `EXCHANGE_ID` replies
+/// (`eir_flags`, RFC 8881 sec. 18.35.3, RFC 7862 sec. 14.1).
+pub const EXCHGID4_FLAG_MASK_R: u32 = EXCHGID4_FLAG_SUPP_MOVED_REFER | EXCHGID4_FLAG_SUPP_MOVED_MIGR | EXCHGID4_FLAG_SUPP_FENCE_OPS | EXCHGID4_FLAG_BIND_PRINC_STATEID | EXCHGID4_FLAG_MASK_PNFS | EXCHGID4_FLAG_CONFIRMED_R;
 
 // ---------------------------------------------------------------------------
 // SEQUENCE status flags (RFC 8881 sec. 18.46.3)
@@ -94,6 +104,68 @@ pub const SEQ4_STATUS_DEVID_CHANGED: u32 = 0x0000_0800;
 /// A device ID mapping was deleted.
 pub const SEQ4_STATUS_DEVID_DELETED: u32 = 0x0000_1000;
 
+/// Decoded view of the `SEQ4_STATUS_*` flags returned by `SEQUENCE`
+/// (RFC 8881 sec. 18.46.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SeqStatusFlags(pub u32);
+
+impl SeqStatusFlags {
+    /// Raw flag bits.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// True when no status bits are set.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// True when any backchannel path is down (`CB_PATH_DOWN` or
+    /// `CB_PATH_DOWN_SESSION`).
+    #[must_use]
+    pub const fn has_cb_path_down(self) -> bool {
+        self.0 & (SEQ4_STATUS_CB_PATH_DOWN | SEQ4_STATUS_CB_PATH_DOWN_SESSION) != 0
+    }
+
+    /// True when any state was revoked (`EXPIRED_ALL`, `EXPIRED_SOME`,
+    /// `ADMIN_STATE_REVOKED`, or `RECALLABLE_STATE_REVOKED`).
+    #[must_use]
+    pub const fn has_state_revoked(self) -> bool {
+        self.0 & (SEQ4_STATUS_EXPIRED_ALL_STATE_REVOKED | SEQ4_STATUS_EXPIRED_SOME_STATE_REVOKED | SEQ4_STATUS_ADMIN_STATE_REVOKED | SEQ4_STATUS_RECALLABLE_STATE_REVOKED) != 0
+    }
+
+    /// True when the server restarted and state must be reclaimed
+    /// (`SEQ4_STATUS_RESTART_RECLAIM_NEEDED`).
+    #[must_use]
+    pub const fn needs_reclaim(self) -> bool {
+        self.0 & SEQ4_STATUS_RESTART_RECLAIM_NEEDED != 0
+    }
+
+    /// True when a file system covered by the lease moved
+    /// (`SEQ4_STATUS_LEASE_MOVED`).
+    #[must_use]
+    pub const fn has_lease_moved(self) -> bool {
+        self.0 & SEQ4_STATUS_LEASE_MOVED != 0
+    }
+
+    /// True when the server detected an unrecoverable backchannel fault
+    /// (`SEQ4_STATUS_BACKCHANNEL_FAULT`); the client should drain in-flight
+    /// operations and destroy the session (RFC 8881 sec. 18.46.3).
+    #[must_use]
+    pub const fn has_backchannel_fault(self) -> bool {
+        self.0 & SEQ4_STATUS_BACKCHANNEL_FAULT != 0
+    }
+
+    /// True when a pNFS device mapping changed or was deleted
+    /// (`SEQ4_STATUS_DEVID_CHANGED` or `SEQ4_STATUS_DEVID_DELETED`).
+    #[must_use]
+    pub const fn has_devid_change(self) -> bool {
+        self.0 & (SEQ4_STATUS_DEVID_CHANGED | SEQ4_STATUS_DEVID_DELETED) != 0
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SECINFO_NO_NAME styles (RFC 8881 sec. 18.45.1)
 // ---------------------------------------------------------------------------
@@ -102,6 +174,40 @@ pub const SEQ4_STATUS_DEVID_DELETED: u32 = 0x0000_1000;
 pub const SECINFO_STYLE4_CURRENT_FH: u32 = 0;
 /// Report the security tuples of the current filehandle's parent.
 pub const SECINFO_STYLE4_PARENT: u32 = 1;
+
+/// Style argument for `SECINFO_NO_NAME` (`secinfo_style4`, RFC 8881 sec. 18.45.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SecinfoStyle4 {
+    /// Security flavors of the current filehandle (`SECINFO_STYLE4_CURRENT_FH`, 0).
+    CurrentFh,
+    /// Security flavors of the current filehandle's parent (`SECINFO_STYLE4_PARENT`, 1).
+    Parent,
+    /// Unrecognized wire value.
+    Other(u32),
+}
+
+impl SecinfoStyle4 {
+    /// Decode the wire value.
+    #[must_use]
+    pub const fn from_u32(v: u32) -> Self {
+        match v {
+            SECINFO_STYLE4_CURRENT_FH => Self::CurrentFh,
+            SECINFO_STYLE4_PARENT => Self::Parent,
+            other => Self::Other(other),
+        }
+    }
+
+    /// The wire value.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        match self {
+            Self::CurrentFh => SECINFO_STYLE4_CURRENT_FH,
+            Self::Parent => SECINFO_STYLE4_PARENT,
+            Self::Other(v) => v,
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Delegation wants in OPEN's share_access and in WANT_DELEGATION
@@ -134,7 +240,7 @@ pub const OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS: u32 = 0x10_0000;
 pub const OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION: u32 = 0x20_0000;
 
 // ---------------------------------------------------------------------------
-// CB_RECALL_ANY type mask bits (RFC 8881 sec. 20.6.1, RFC 8435 sec. 11)
+// CB_RECALL_ANY type mask bits (RFC 8881 sec. 20.6.1, RFC 5664 sec. 11.1, RFC 8435 sec. 13.1)
 // ---------------------------------------------------------------------------
 
 /// Read delegations.
@@ -145,20 +251,39 @@ pub const RCA4_TYPE_MASK_WDATA_DLG: u32 = 1;
 pub const RCA4_TYPE_MASK_DIR_DLG: u32 = 2;
 /// File layouts.
 pub const RCA4_TYPE_MASK_FILE_LAYOUT: u32 = 3;
-/// Block layouts.
+/// Block layouts (also used by SCSI layouts per RFC 8154 sec. 2.6).
 pub const RCA4_TYPE_MASK_BLK_LAYOUT: u32 = 4;
 /// First bit for object layouts.
 pub const RCA4_TYPE_MASK_OBJ_LAYOUT_MIN: u32 = 8;
+/// Object layouts held for reading (`PNFS_OSD_RCA4_TYPE_MASK_READ`, RFC 5664 sec. 11.1).
+pub const PNFS_OSD_RCA4_TYPE_MASK_READ: u32 = 8;
 /// Last bit for object layouts.
 pub const RCA4_TYPE_MASK_OBJ_LAYOUT_MAX: u32 = 9;
+/// Object layouts held for reading and writing (`PNFS_OSD_RCA4_TYPE_MASK_RW`, RFC 5664 sec. 11.1).
+pub const PNFS_OSD_RCA4_TYPE_MASK_RW: u32 = 9;
 /// First bit for other layout types.
 pub const RCA4_TYPE_MASK_OTHER_LAYOUT_MIN: u32 = 12;
 /// Last bit for other layout types.
 pub const RCA4_TYPE_MASK_OTHER_LAYOUT_MAX: u32 = 15;
-/// Flexible-file layouts held for reading.
+/// First bit for flexible-file layouts (`RCA4_TYPE_MASK_FF_LAYOUT_MIN`, RFC 8435 sec. 13.1).
+pub const RCA4_TYPE_MASK_FF_LAYOUT_MIN: u32 = 16;
+/// Flexible-file layouts held for reading (`PNFS_FF_RCA4_TYPE_MASK_READ`, RFC 8435 sec. 13.1).
 pub const PNFS_FF_RCA4_TYPE_MASK_READ: u32 = 16;
-/// Flexible-file layouts held for writing.
+/// Last bit for flexible-file layouts (`RCA4_TYPE_MASK_FF_LAYOUT_MAX`, RFC 8435 sec. 13.1).
+pub const RCA4_TYPE_MASK_FF_LAYOUT_MAX: u32 = 17;
+/// Flexible-file layouts held for writing (`PNFS_FF_RCA4_TYPE_MASK_RW`, RFC 8435 sec. 13.1).
 pub const PNFS_FF_RCA4_TYPE_MASK_RW: u32 = 17;
+
+// ---------------------------------------------------------------------------
+// LAYOUTRETURN / CB_LAYOUTRECALL discriminants (RFC 8881 sec. 18.44.1, 20.3.1)
+// ---------------------------------------------------------------------------
+
+/// Return or recall part of a single file's layout (`LAYOUT4_RET_REC_FILE`, 1).
+pub const LAYOUT4_RET_REC_FILE: u32 = 1;
+/// Return or recall every layout on a file system (`LAYOUT4_RET_REC_FSID`, 2).
+pub const LAYOUT4_RET_REC_FSID: u32 = 2;
+/// Return or recall every layout held (`LAYOUT4_RET_REC_ALL`, 3).
+pub const LAYOUT4_RET_REC_ALL: u32 = 3;
 
 // ---------------------------------------------------------------------------
 // Connection direction (RFC 8881 sec. 18.34)
@@ -302,7 +427,7 @@ impl XdrDecode for ChannelAttrs4 {
         let maxresponsesize_cached = d.u32()?;
         let maxoperations = d.u32()?;
         let maxrequests = d.u32()?;
-        let rdma_ird = d.list(Dec::u32)?.first().copied();
+        let rdma_ird = d.at_most_one(Dec::u32)?;
         Ok(Self { headerpadsize, maxrequestsize, maxresponsesize, maxresponsesize_cached, maxoperations, maxrequests, rdma_ird })
     }
 }
@@ -335,6 +460,34 @@ pub struct StateProtectOps4 {
     pub must_enforce: Vec<u32>,
     /// Operations the server must also accept with the protected credential.
     pub must_allow: Vec<u32>,
+}
+
+impl StateProtectOps4 {
+    /// Build from slices of operation numbers (`OP_*`).
+    #[must_use]
+    pub fn from_ops(must_enforce: &[u32], must_allow: &[u32]) -> Self {
+        Self { must_enforce: crate::attr::bitmap_of(must_enforce), must_allow: crate::attr::bitmap_of(must_allow) }
+    }
+
+    /// True when `opcode` is in `must_enforce`.
+    #[must_use]
+    pub fn enforces(&self, opcode: u32) -> bool {
+        crate::attr::bitmap_has(&self.must_enforce, opcode)
+    }
+
+    /// True when `opcode` is in `must_allow`.
+    #[must_use]
+    pub fn allows(&self, opcode: u32) -> bool {
+        crate::attr::bitmap_has(&self.must_allow, opcode)
+    }
+
+    /// The operations RFC 8881 sec. 2.10.11.3 & sec. 18.35.3 recommend
+    /// protecting under `SP4_MACH_CRED` or `SP4_SSV`.
+    #[must_use]
+    pub fn recommended() -> Self {
+        use crate::ops::{OP_BACKCHANNEL_CTL, OP_BIND_CONN_TO_SESSION, OP_CREATE_SESSION, OP_DELEGPURGE, OP_DESTROY_CLIENTID, OP_DESTROY_SESSION, OP_EXCHANGE_ID, OP_FREE_STATEID, OP_RECLAIM_COMPLETE, OP_SET_SSV, OP_TEST_STATEID};
+        Self::from_ops(&[OP_EXCHANGE_ID, OP_CREATE_SESSION, OP_DESTROY_SESSION, OP_BIND_CONN_TO_SESSION, OP_BACKCHANNEL_CTL, OP_DELEGPURGE, OP_DESTROY_CLIENTID, OP_RECLAIM_COMPLETE, OP_SET_SSV], &[OP_TEST_STATEID, OP_FREE_STATEID])
+    }
 }
 
 impl XdrEncode for StateProtectOps4 {
@@ -468,10 +621,12 @@ impl XdrDecode for StateProtect4R {
 }
 
 /// The server's identity for trunking decisions (`server_owner4`,
-/// RFC 8881 sec. 2.10.4).
+/// RFC 8881 sec. 2.10.4-2.10.5).
 ///
-/// Two connections reach the same server when their `major_id` values match,
-/// and can share a session when `minor_id` matches as well.
+/// `server_owner4` values are comparable only when both replies carry the
+/// same `eir_server_scope`. Within a scope, matching `(clientid, major_id)`
+/// allows client ID trunking and matching `(clientid, major_id, minor_id)`
+/// allows session trunking; see [`ExchangeIdReply::can_session_trunk_with`](crate::ExchangeIdReply::can_session_trunk_with).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerOwner4 {
     /// Distinguishes server instances that share a `major_id`.
@@ -700,6 +855,38 @@ pub struct Layout4 {
     pub body: Vec<u8>,
 }
 
+impl Layout4 {
+    /// True when this segment covers `file_offset` (treating `length == u64::MAX`
+    /// as extending to the end of the file, RFC 8881 sec. 3.3.17).
+    #[must_use]
+    pub const fn contains(&self, file_offset: u64) -> bool {
+        if file_offset < self.offset {
+            return false;
+        }
+        if self.length == u64::MAX {
+            return true;
+        }
+        file_offset - self.offset < self.length
+    }
+
+    /// Exclusive end offset of the segment, or `None` when it runs to EOF
+    /// (`length == u64::MAX`) or overflows `u64`.
+    #[must_use]
+    pub const fn end(&self) -> Option<u64> {
+        if self.length == u64::MAX { None } else { self.offset.checked_add(self.length) }
+    }
+}
+
+impl XdrEncode for Layout4 {
+    fn encode<W: Write>(&self, e: &mut Enc<'_, W>) {
+        e.u64(self.offset);
+        e.u64(self.length);
+        e.u32(self.iomode.as_u32());
+        e.u32(self.layout_type.as_u32());
+        e.opaque(&self.body);
+    }
+}
+
 impl XdrDecode for Layout4 {
     fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
         let offset = d.u64()?;
@@ -710,6 +897,9 @@ impl XdrDecode for Layout4 {
         Ok(Self { offset, length, iomode, layout_type, body })
     }
 }
+
+impl_pack!(Layout4);
+impl_unpack!(Layout4);
 
 /// How to reach a device named by a layout (`device_addr4`, RFC 8881
 /// sec. 3.3.15).
@@ -722,11 +912,21 @@ pub struct DeviceAddr4 {
     pub body: Vec<u8>,
 }
 
+impl XdrEncode for DeviceAddr4 {
+    fn encode<W: Write>(&self, e: &mut Enc<'_, W>) {
+        e.u32(self.layout_type.as_u32());
+        e.opaque(&self.body);
+    }
+}
+
 impl XdrDecode for DeviceAddr4 {
     fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
         Ok(Self { layout_type: LayoutType4::from_u32(d.u32()?), body: d.opaque()? })
     }
 }
+
+impl_pack!(DeviceAddr4);
+impl_unpack!(DeviceAddr4);
 
 /// What the client tells the metadata server when committing or reporting
 /// on a layout (`layoutupdate4`, RFC 8881 sec. 3.3.18).
@@ -753,6 +953,15 @@ impl XdrEncode for LayoutUpdate4 {
         e.opaque(&self.body);
     }
 }
+
+impl XdrDecode for LayoutUpdate4 {
+    fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
+        Ok(Self { layout_type: LayoutType4::from_u32(d.u32()?), body: d.opaque()? })
+    }
+}
+
+impl_pack!(LayoutUpdate4);
+impl_unpack!(LayoutUpdate4);
 
 /// A preference for how a new file is laid out (`layouthint4`, RFC 8881
 /// sec. 3.3.19), set through the `layout_hint` attribute.
@@ -809,21 +1018,35 @@ impl XdrEncode for LayoutReturn4 {
     fn encode<W: Write>(&self, e: &mut Enc<'_, W>) {
         match self {
             Self::File(f) => {
-                e.u32(1);
+                e.u32(LAYOUT4_RET_REC_FILE);
                 e.u64(f.offset);
                 e.u64(f.length);
                 e.stateid(&f.stateid);
                 e.opaque(&f.body);
             },
             Self::Fsid => {
-                e.u32(2);
+                e.u32(LAYOUT4_RET_REC_FSID);
             },
             Self::All => {
-                e.u32(3);
+                e.u32(LAYOUT4_RET_REC_ALL);
             },
         }
     }
 }
+
+impl XdrDecode for LayoutReturn4 {
+    fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
+        match d.u32()? {
+            LAYOUT4_RET_REC_FILE => Ok(Self::File(LayoutReturnFile4 { offset: d.u64()?, length: d.u64()?, stateid: d.stateid()?, body: d.opaque()? })),
+            LAYOUT4_RET_REC_FSID => Ok(Self::Fsid),
+            LAYOUT4_RET_REC_ALL => Ok(Self::All),
+            other => Err(onc_xdr::Error::InvalidEnumValue(other)),
+        }
+    }
+}
+
+impl_pack!(LayoutReturn4);
+impl_unpack!(LayoutReturn4);
 
 // ---------------------------------------------------------------------------
 // Delegations without an OPEN (RFC 8881 sec. 18.39, 18.49)

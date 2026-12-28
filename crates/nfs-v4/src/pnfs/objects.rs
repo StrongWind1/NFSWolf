@@ -12,7 +12,51 @@ use std::io::{Read, Write};
 use crate::pnfs::body_codec;
 use crate::wire::Netaddr4;
 use crate::wire_v41::DeviceId4;
+pub use crate::wire_v41::{PNFS_OSD_RCA4_TYPE_MASK_READ, PNFS_OSD_RCA4_TYPE_MASK_RW};
 use crate::xdr::{Dec, Enc, XdrDecode, XdrEncode};
+
+/// Component is missing / degraded (`PNFS_OSD_MISSING`, RFC 5664 sec. 4.1).
+pub const PNFS_OSD_MISSING: u32 = 0;
+/// OSD protocol version 1 (`PNFS_OSD_VERSION_1`, RFC 5664 sec. 4.1).
+pub const PNFS_OSD_VERSION_1: u32 = 1;
+/// OSD protocol version 2 (`PNFS_OSD_VERSION_2`, RFC 5664 sec. 4.1).
+pub const PNFS_OSD_VERSION_2: u32 = 2;
+
+/// Unprotected capability key (`PNFS_OSD_CAP_KEY_SEC_NONE`, RFC 5664 sec. 4.2).
+pub const PNFS_OSD_CAP_KEY_SEC_NONE: u32 = 0;
+/// Capability key protected with the session SSV (`PNFS_OSD_CAP_KEY_SEC_SSV`, RFC 5664 sec. 4.2).
+pub const PNFS_OSD_CAP_KEY_SEC_SSV: u32 = 1;
+
+/// RAID 0 striping with no parity (`PNFS_OSD_RAID_0`, RFC 5664 sec. 5.4.1).
+pub const PNFS_OSD_RAID_0: u32 = 1;
+/// RAID 4 with dedicated parity component (`PNFS_OSD_RAID_4`, RFC 5664 sec. 5.4.2).
+pub const PNFS_OSD_RAID_4: u32 = 2;
+/// RAID 5 with rotating parity (`PNFS_OSD_RAID_5`, RFC 5664 sec. 5.4.3).
+pub const PNFS_OSD_RAID_5: u32 = 3;
+/// RAID P+Q double-parity (`PNFS_OSD_RAID_PQ`, RFC 5664 sec. 5.4.4).
+pub const PNFS_OSD_RAID_PQ: u32 = 4;
+
+/// Anonymous OSD target identifier (`OBJ_TARGET_ANON`, RFC 5664 sec. 3.1).
+pub const OBJ_TARGET_ANON: u32 = 1;
+/// SCSI name string target identifier (`OBJ_TARGET_SCSI_NAME`, RFC 5664 sec. 3.1).
+pub const OBJ_TARGET_SCSI_NAME: u32 = 2;
+/// SCSI device identifier (`OBJ_TARGET_SCSI_DEVICE_ID`, RFC 5664 sec. 3.1).
+pub const OBJ_TARGET_SCSI_DEVICE_ID: u32 = 3;
+
+/// OSD I/O error (`PNFS_OSD_ERR_EIO`, RFC 5664 sec. 8.1).
+pub const PNFS_OSD_ERR_EIO: u32 = 1;
+/// OSD object not found (`PNFS_OSD_ERR_NOT_FOUND`, RFC 5664 sec. 8.1).
+pub const PNFS_OSD_ERR_NOT_FOUND: u32 = 2;
+/// OSD out of space (`PNFS_OSD_ERR_NO_SPACE`, RFC 5664 sec. 8.1).
+pub const PNFS_OSD_ERR_NO_SPACE: u32 = 3;
+/// OSD invalid capability/credential (`PNFS_OSD_ERR_BAD_CRED`, RFC 5664 sec. 8.1).
+pub const PNFS_OSD_ERR_BAD_CRED: u32 = 4;
+/// OSD access denied (`PNFS_OSD_ERR_NO_ACCESS`, RFC 5664 sec. 8.1).
+pub const PNFS_OSD_ERR_NO_ACCESS: u32 = 5;
+/// OSD unreachable (`PNFS_OSD_ERR_UNREACHABLE`, RFC 5664 sec. 8.1).
+pub const PNFS_OSD_ERR_UNREACHABLE: u32 = 6;
+/// OSD out of resources (`PNFS_OSD_ERR_RESOURCE`, RFC 5664 sec. 8.1).
+pub const PNFS_OSD_ERR_RESOURCE: u32 = 7;
 
 /// An object's identity (`pnfs_osd_objid4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +114,171 @@ pub struct OsdLayout4 {
     pub comps_index: u32,
     /// The components.
     pub components: Vec<OsdObjectCred4>,
+}
+
+/// Why an OSD data map is invalid or cannot locate an offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OsdMapError {
+    /// `stripe_unit` is zero.
+    ZeroStripeUnit,
+    /// `num_comps` is zero or not divisible by `(mirror_cnt + 1)` (or by
+    /// `group_width * (mirror_cnt + 1)`).
+    InvalidComponentCount,
+    /// `group_width` is non-zero but `group_depth` is zero.
+    ZeroGroupDepth,
+    /// `raid_algorithm` is not one of `PNFS_OSD_RAID_{0,4,5,PQ}`.
+    UnknownRaidAlgorithm(u32),
+    /// The stripe width does not exceed the number of parity components for
+    /// the RAID algorithm.
+    InsufficientStripeWidth,
+    /// Object offset calculation overflowed `u64`.
+    Overflow,
+}
+
+impl std::fmt::Display for OsdMapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ZeroStripeUnit => f.write_str("OSD data map stripe_unit is zero"),
+            Self::InvalidComponentCount => f.write_str("OSD data map num_comps does not divide evenly into mirrors/groups"),
+            Self::ZeroGroupDepth => f.write_str("OSD data map group_width is non-zero with zero group_depth"),
+            Self::UnknownRaidAlgorithm(v) => write!(f, "unknown OSD RAID algorithm {v}"),
+            Self::InsufficientStripeWidth => f.write_str("OSD stripe width is too small for the RAID algorithm"),
+            Self::Overflow => f.write_str("OSD object offset overflowed u64"),
+        }
+    }
+}
+
+impl std::error::Error for OsdMapError {}
+
+/// Where a file offset maps onto OSD component objects (RFC 5664 sec. 5.3–5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OsdLocation {
+    /// First physical component index (`RC_0 = C * (mirror_cnt + 1)`). The
+    /// mirrored replicas occupy `first_component .. first_component + mirror_count`.
+    pub first_component: u32,
+    /// Number of mirrored replicas (`mirror_cnt + 1`).
+    pub mirror_count: u32,
+    /// Byte offset within each replica component object.
+    pub object_offset: u64,
+    /// Contiguous bytes remaining in this stripe unit from `object_offset`.
+    pub remaining_in_stripe_unit: u64,
+}
+
+impl OsdDataMap4 {
+    /// Validate this data map per RFC 5664 sec. 5.1–5.4.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OsdMapError`] when any structural invariant is violated.
+    pub fn validate(&self) -> Result<(), OsdMapError> {
+        let _params = self.checked_params()?;
+        Ok(())
+    }
+
+    fn checked_params(&self) -> Result<(u32, u32, u32, u32), OsdMapError> {
+        if self.stripe_unit == 0 {
+            return Err(OsdMapError::ZeroStripeUnit);
+        }
+        if self.num_comps == 0 {
+            return Err(OsdMapError::InvalidComponentCount);
+        }
+        let mirrors = self.mirror_cnt.checked_add(1).ok_or(OsdMapError::Overflow)?;
+        if !self.num_comps.is_multiple_of(mirrors) {
+            return Err(OsdMapError::InvalidComponentCount);
+        }
+        let logical_comps = self.num_comps / mirrors;
+        let width = if self.group_width > 0 {
+            if self.group_depth == 0 {
+                return Err(OsdMapError::ZeroGroupDepth);
+            }
+            if !logical_comps.is_multiple_of(self.group_width) {
+                return Err(OsdMapError::InvalidComponentCount);
+            }
+            self.group_width
+        } else {
+            logical_comps
+        };
+        let parity = match self.raid_algorithm {
+            PNFS_OSD_RAID_0 => 0,
+            PNFS_OSD_RAID_4 | PNFS_OSD_RAID_5 => 1,
+            PNFS_OSD_RAID_PQ => 2,
+            other => return Err(OsdMapError::UnknownRaidAlgorithm(other)),
+        };
+        let data_width = width.checked_sub(parity).filter(|&dw| dw > 0).ok_or(OsdMapError::InsufficientStripeWidth)?;
+        Ok((mirrors, logical_comps, width, data_width))
+    }
+
+    /// Map `file_offset` to component indices and object offset following
+    /// RFC 5664 sec. 5.3–5.4 (simple striping, nested striping, mirroring,
+    /// and RAID 0 / RAID 4 / RAID 5 / RAID PQ).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OsdMapError`] when the data map is invalid or the offset
+    /// overflows.
+    pub fn locate(&self, file_offset: u64) -> Result<OsdLocation, OsdMapError> {
+        let (mirrors, logical_comps, width, data_width) = self.checked_params()?;
+        let su = u128::from(self.stripe_unit);
+        let within_unit = file_offset % self.stripe_unit;
+        let data_unit_idx = u128::from(file_offset / self.stripe_unit);
+        let data_stripe = data_unit_idx / u128::from(data_width);
+        let unit_in_stripe = data_unit_idx % u128::from(data_width);
+
+        let (group_base, stripe_in_comp) = if let Some(groups) = logical_comps.checked_div(self.group_width) {
+            let gd = u128::from(self.group_depth);
+            let total_groups = u128::from(groups);
+            let stripes_per_major = gd * total_groups;
+            let major = data_stripe / stripes_per_major;
+            let rem = data_stripe % stripes_per_major;
+            let group_idx = rem / gd;
+            let minor = rem % gd;
+            (group_idx * u128::from(self.group_width), major * gd + minor)
+        } else {
+            (0u128, data_stripe)
+        };
+
+        let w = u128::from(width);
+        let col = if self.raid_algorithm == PNFS_OSD_RAID_5 {
+            // Left-symmetric rotated parity (RFC 5664 sec. 5.4.3).
+            let parity_col = w - 1 - (stripe_in_comp % w);
+            (parity_col + 1 + unit_in_stripe) % w
+        } else {
+            // RAID 0, RAID 4, RAID PQ place data in columns 0..data_width.
+            unit_in_stripe
+        };
+
+        let logical_comp = group_base + col;
+        let first_component = u32::try_from(logical_comp * u128::from(mirrors)).map_err(|_| OsdMapError::Overflow)?;
+        let object_offset = u64::try_from(stripe_in_comp * su + u128::from(within_unit)).map_err(|_| OsdMapError::Overflow)?;
+        Ok(OsdLocation { first_component, mirror_count: mirrors, object_offset, remaining_in_stripe_unit: self.stripe_unit - within_unit })
+    }
+}
+
+impl OsdLayout4 {
+    /// Look up the credential for global component index `comp_index`,
+    /// accounting for `comps_index` (RFC 5664 sec. 5.2).
+    #[must_use]
+    pub fn component_for(&self, comp_index: u32) -> Option<&OsdObjectCred4> {
+        let rel = comp_index.checked_sub(self.comps_index)?;
+        self.components.get(rel as usize)
+    }
+
+    /// Locate `file_offset` and return its object offset, remaining bytes in
+    /// the stripe unit, and the replica credentials present in this layout.
+    ///
+    /// # Errors
+    ///
+    /// As [`OsdDataMap4::locate`].
+    pub fn locate_components(&self, file_offset: u64) -> Result<(OsdLocation, Vec<Option<&OsdObjectCred4>>), OsdMapError> {
+        let loc = self.map.locate(file_offset)?;
+        let mut creds = Vec::with_capacity(loc.mirror_count as usize);
+        for i in 0..loc.mirror_count {
+            let idx = loc.first_component.checked_add(i).ok_or(OsdMapError::Overflow)?;
+            creds.push(self.component_for(idx));
+        }
+        Ok((loc, creds))
+    }
 }
 
 /// How an OSD names itself (`pnfs_osd_targetid4`).
@@ -221,13 +430,21 @@ impl XdrDecode for OsdLayout4 {
 impl XdrEncode for OsdTargetId4 {
     fn encode<W: Write>(&self, e: &mut Enc<'_, W>) {
         match self {
-            Self::Anonymous(kind) => e.u32(*kind),
+            Self::Anonymous(kind) => {
+                // Discriminants 2 and 3 carry payloads in XDR; refuse to emit
+                // a truncated union arm.
+                if *kind == OBJ_TARGET_SCSI_NAME || *kind == OBJ_TARGET_SCSI_DEVICE_ID {
+                    e.fail(onc_xdr::Error::InvalidEnumValue(*kind));
+                } else {
+                    e.u32(*kind);
+                }
+            },
             Self::ScsiName(name) => {
-                e.u32(2);
+                e.u32(OBJ_TARGET_SCSI_NAME);
                 e.string(name);
             },
             Self::ScsiDeviceId(id) => {
-                e.u32(3);
+                e.u32(OBJ_TARGET_SCSI_DEVICE_ID);
                 e.opaque(id);
             },
         }
@@ -237,8 +454,8 @@ impl XdrEncode for OsdTargetId4 {
 impl XdrDecode for OsdTargetId4 {
     fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
         Ok(match d.u32()? {
-            2 => Self::ScsiName(d.string()?),
-            3 => Self::ScsiDeviceId(d.opaque()?),
+            OBJ_TARGET_SCSI_NAME => Self::ScsiName(d.string()?),
+            OBJ_TARGET_SCSI_DEVICE_ID => Self::ScsiDeviceId(d.opaque()?),
             other => Self::Anonymous(other),
         })
     }
@@ -352,5 +569,56 @@ mod tests {
         for hint in [OsdLayoutHint4::default(), OsdLayoutHint4 { max_comps: Some(8), stripe_unit: Some(65536), group_width: Some(4), group_depth: Some(2), mirror_cnt: Some(1), raid_algorithm: Some(3) }] {
             assert_eq!(OsdLayoutHint4::decode_body(&hint.encode_body().unwrap()).unwrap(), hint);
         }
+    }
+
+    #[test]
+    fn target_id_refuses_corrupt_anonymous_discriminants() {
+        for bad in [OBJ_TARGET_SCSI_NAME, OBJ_TARGET_SCSI_DEVICE_ID] {
+            let dev = OsdDeviceAddr4 { targetid: OsdTargetId4::Anonymous(bad), targetaddr: None, lun: [0; 8], systemid: vec![], root_obj_cred: cred(), osdname: vec![] };
+            assert!(dev.encode_body().is_err(), "discriminant {bad} must not encode as void");
+        }
+    }
+
+    /// Verifies RFC 5664 sec. 5.3.1 (simple), 5.3.2 (nested), 5.3.3 (mirroring),
+    /// and 5.4.2–5.4.4 (RAID 4 / RAID 5 / RAID PQ) worked examples.
+    #[test]
+    fn data_map_locate_matches_rfc5664_worked_examples() {
+        // Sec. 5.3.1: 4 devices, stripe_unit 4096, RAID 0.
+        let simple = OsdDataMap4 { num_comps: 4, stripe_unit: 4096, group_width: 0, group_depth: 0, mirror_cnt: 0, raid_algorithm: PNFS_OSD_RAID_0 };
+        for (offset, comp, obj_off) in [(0u64, 0u32, 0u64), (4096, 1, 0), (9000, 2, 808), (132_000, 0, 33_696)] {
+            let loc = simple.locate(offset).unwrap();
+            assert_eq!((loc.first_component, loc.object_offset), (comp, obj_off), "simple offset {offset}");
+        }
+
+        // Sec. 5.3.2: 100 devices, stripe_unit 1 MiB, group_width 10, group_depth 50.
+        let mib = 1024 * 1024;
+        let nested = OsdDataMap4 { num_comps: 100, stripe_unit: mib, group_width: 10, group_depth: 50, mirror_cnt: 0, raid_algorithm: PNFS_OSD_RAID_0 };
+        for (offset, comp, obj_off) in [(0, 0, 0), (27 * mib, 7, 2 * mib), (7232 * mib, 42, 73 * mib)] {
+            let loc = nested.locate(offset).unwrap();
+            assert_eq!((loc.first_component, loc.object_offset), (comp, obj_off), "nested offset {offset}");
+        }
+
+        // Sec. 5.3.3: 2-way mirroring over 4 logical components (8 physical).
+        let mirrored = OsdDataMap4 { num_comps: 8, stripe_unit: 4096, group_width: 0, group_depth: 0, mirror_cnt: 1, raid_algorithm: PNFS_OSD_RAID_0 };
+        let loc = mirrored.locate(4096).unwrap();
+        assert_eq!((loc.first_component, loc.mirror_count, loc.object_offset), (2, 2, 0));
+
+        // Sec. 5.4.3: 4-component RAID 5 left-symmetric rotation diagram:
+        // stripe 0: 0 1 2 P; stripe 1: 4 5 P 3; stripe 2: 8 P 6 7; stripe 3: P 9 a b
+        let raid5 = OsdDataMap4 { num_comps: 4, stripe_unit: 4096, group_width: 0, group_depth: 0, mirror_cnt: 0, raid_algorithm: PNFS_OSD_RAID_5 };
+        let expected_cols: [u32; 12] = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3];
+        for (unit, want_col) in expected_cols.into_iter().enumerate() {
+            let loc = raid5.locate((unit as u64) * 4096).unwrap();
+            assert_eq!((loc.first_component, loc.object_offset), (want_col, ((unit / 3) as u64) * 4096), "RAID 5 unit {unit}");
+        }
+
+        // Sec. 5.4.4: 4-component RAID PQ (2 data, 2 parity) + non-zero comps_index lookup.
+        let raid_pq = OsdDataMap4 { num_comps: 4, stripe_unit: 4096, group_width: 0, group_depth: 0, mirror_cnt: 0, raid_algorithm: PNFS_OSD_RAID_PQ };
+        assert_eq!(raid_pq.locate(8192).unwrap().object_offset, 4096);
+        let layout = OsdLayout4 { map: raid_pq, comps_index: 1, components: vec![cred()] };
+        let (loc, creds) = layout.locate_components(4096).unwrap();
+        assert_eq!(loc.first_component, 1);
+        assert!(creds[0].is_some());
+        assert!(layout.component_for(0).is_none());
     }
 }

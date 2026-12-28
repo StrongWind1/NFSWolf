@@ -247,6 +247,7 @@ pub struct Slot {
 pub struct Session {
     pub clientid: u64,
     pub slots: Vec<Slot>,
+    pub target_highest_slotid: u32,
     pub minor: u32,
     /// The connection callbacks go out on.
     pub back_conn: Option<usize>,
@@ -599,11 +600,12 @@ impl State {
             return Seq::Failed(k("NFS4ERR_BADSESSION"));
         };
         let highest = session.slots.len() as u32 - 1;
+        let target = session.target_highest_slotid.min(highest);
         let clientid = session.clientid;
         let Some(slot) = session.slots.get_mut(slotid as usize) else {
             return Seq::Failed(k("NFS4ERR_BADSLOT"));
         };
-        let body = W::new().raw(&sessionid).u32(sequence).u32(slotid).u32(highest).u32(highest).u32(flags).done();
+        let body = W::new().raw(&sessionid).u32(sequence).u32(slotid).u32(highest).u32(target).u32(flags).done();
         let hash = fnv(request);
         if sequence == slot.seqid {
             if detect && slot.request != hash {
@@ -1074,7 +1076,7 @@ impl State {
         sessionid[8..].copy_from_slice(&fresh.to_be_bytes());
         let body = W::new().raw(&sessionid).u32(sequence).u32(flags).raw(&chan("csa_fore_chan_attrs", granted)).raw(&chan("csa_back_chan_attrs", op.u32("csa_back_chan_attrs.ca_maxrequests"))).done();
         self.clients41.get_mut(&id).expect("looked up above").cs_cache = Some((sequence, body.clone()));
-        drop(self.sessions.insert(sessionid, Session { clientid: id, slots: vec![Slot::default(); granted as usize], minor: ctx.minor, back_conn: (flags != 0).then_some(ctx.conn), cb_program: op.u32("csa_cb_program"), cb_sequence: 0 }));
+        drop(self.sessions.insert(sessionid, Session { clientid: id, slots: vec![Slot::default(); granted as usize], target_highest_slotid: granted.saturating_sub(1), minor: ctx.minor, back_conn: (flags != 0).then_some(ctx.conn), cb_program: op.u32("csa_cb_program"), cb_sequence: 0 }));
         Ok(body)
     }
 

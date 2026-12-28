@@ -10,15 +10,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use onc_rpc_client::RpcTransport;
 
 use super::{IO_CHUNK, MinorVersion, Nfs4Client, Nfs4Error, READ_FILE_MAX_BYTES, check_status, fresh_verifier, take};
+use crate::attr::{Attr4, FATTR4_FS_LOCATIONS, FATTR4_FSID, FATTR4_MOUNTED_ON_FILEID, FATTR4_RDATTR_ERROR, Fattr4Decoded, ModeUmask4};
 use crate::ops::ArgOp;
 use crate::res::ResOpData;
 use crate::session::Nfs4Session;
 use crate::state::{LockRange, LockState, OpenState};
 use crate::wire::{
-    AttrRequest, CreateHow4, Fattr4, LockDenied4, LockOwner4, LockType4, Locker4, Nfs4FileInfo, Nfs4Status, OPEN4_RESULT_CONFIRM, OPEN4_SHARE_ACCESS_BOTH, OPEN4_SHARE_ACCESS_READ, OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_NONE, OpenClaim4, OpenDelegationType4, OpenFlag4, StableHow4, Stateid4,
-    Verifier4,
+    AttrRequest, CreateHow4, Fattr4, Fs4Locations, LockDenied4, LockOwner4, LockType4, Locker4, Nfs4FileInfo, Nfs4Status, NfsTime4, OPEN4_RESULT_CONFIRM, OPEN4_SHARE_ACCESS_BOTH, OPEN4_SHARE_ACCESS_READ, OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_NONE, OpenClaim4, OpenDelegationType4, OpenFlag4,
+    StableHow4, Stateid4, Verifier4,
 };
-use crate::wire_v41::OPEN4_SHARE_ACCESS_WANT_DELEG_MASK;
+use crate::wire_v41::{OPEN4_SHARE_ACCESS_WANT_DELEG_MASK, OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS, OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION};
 
 /// What to open and how: the arguments of OPEN that are the caller's to
 /// choose (RFC 7530 sec. 16.16, RFC 8881 sec. 18.16).
@@ -77,14 +78,39 @@ impl OpenRequest {
     /// failing. No attributes can be given; set them afterwards.
     #[must_use]
     pub fn create_exclusive(name: impl Into<String>) -> Self {
-        Self { openhow: OpenFlag4::Create(CreateHow4::Exclusive(fresh_verifier())), ..Self::write(name) }
+        Self::create_exclusive_with_verifier(name, fresh_verifier())
+    }
+
+    /// Like [`create_exclusive`](Self::create_exclusive), supplying an
+    /// explicit `verifier` (e.g. when retrying a timed-out `EXCLUSIVE4` open).
+    #[must_use]
+    pub fn create_exclusive_with_verifier(name: impl Into<String>, verifier: Verifier4) -> Self {
+        Self { openhow: OpenFlag4::Create(CreateHow4::Exclusive(verifier)), ..Self::write(name) }
     }
 
     /// Create `name` exclusively with `attrs` and open it for writing
     /// (`EXCLUSIVE4_1`, NFSv4.1 and later: RFC 8881 sec. 18.16.3).
     #[must_use]
     pub fn create_exclusive41(name: impl Into<String>, attrs: Fattr4) -> Self {
-        Self { openhow: OpenFlag4::Create(CreateHow4::Exclusive41 { verifier: fresh_verifier(), attrs }), ..Self::write(name) }
+        Self::create_exclusive41_with_verifier(name, fresh_verifier(), attrs)
+    }
+
+    /// Like [`create_exclusive41`](Self::create_exclusive41), supplying an
+    /// explicit `verifier`.
+    #[must_use]
+    pub fn create_exclusive41_with_verifier(name: impl Into<String>, verifier: Verifier4, attrs: Fattr4) -> Self {
+        Self { openhow: OpenFlag4::Create(CreateHow4::Exclusive41 { verifier, attrs }), ..Self::write(name) }
+    }
+
+    /// Create `name` using the NFSv4.2 `mode_umask` attribute (RFC 8275) so
+    /// the server applies `umask` only when no inheritable ACL is present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an XDR error if encoding `FATTR4_MODE_UMASK` fails.
+    pub fn create_with_umask(name: impl Into<String>, mode: u32, umask: u32) -> onc_xdr::Result<Self> {
+        let attrs = Fattr4::from_attrs([Attr4::ModeUmask(ModeUmask4 { mode, umask })])?;
+        Ok(Self::create(name, attrs))
     }
 
     /// Open the file the open is sent with, by its own filehandle
@@ -93,6 +119,34 @@ impl OpenRequest {
     #[must_use]
     pub const fn by_filehandle(share_access: u32) -> Self {
         Self { share_access, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::Fh }
+    }
+
+    /// Open `name` using a currently held delegation (`CLAIM_DELEGATE_CUR`,
+    /// RFC 7530 sec. 16.16).
+    #[must_use]
+    pub fn delegate_cur(name: impl Into<String>, stateid: Stateid4, share_access: u32) -> Self {
+        Self { share_access, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::DelegateCur { delegate_stateid: stateid, file: name.into() } }
+    }
+
+    /// Reclaim an open for `name` held under a delegation prior to client
+    /// restart (`CLAIM_DELEGATE_PREV`, RFC 7530 sec. 16.16).
+    #[must_use]
+    pub fn delegate_prev(name: impl Into<String>, share_access: u32) -> Self {
+        Self { share_access, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::DelegatePrev(name.into()) }
+    }
+
+    /// Open by filehandle using a currently held delegation
+    /// (`CLAIM_DELEG_CUR_FH`, NFSv4.1 and later: RFC 8881 sec. 18.16).
+    #[must_use]
+    pub const fn deleg_cur_fh(stateid: Stateid4, share_access: u32) -> Self {
+        Self { share_access, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::DelegCurFh(stateid) }
+    }
+
+    /// Reclaim an open by filehandle held under a delegation prior to client
+    /// restart (`CLAIM_DELEG_PREV_FH`, NFSv4.1 and later: RFC 8881 sec. 18.16).
+    #[must_use]
+    pub const fn deleg_prev_fh(share_access: u32) -> Self {
+        Self { share_access, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::DelegPrevFh }
     }
 
     /// Reclaim an open the client held before the server restarted
@@ -130,12 +184,39 @@ impl OpenRequest {
 
     /// The first minor version that can carry this request.
     #[must_use]
-    pub const fn min_minor_version(&self) -> MinorVersion {
-        let v41_claim = matches!(self.claim, OpenClaim4::Fh | OpenClaim4::DelegCurFh(_) | OpenClaim4::DelegPrevFh);
-        let v41_create = matches!(self.openhow, OpenFlag4::Create(CreateHow4::Exclusive41 { .. }));
-        // Everything above the two access bits was added by NFSv4.1.
+    pub fn min_minor_version(&self) -> MinorVersion {
+        let mut min = MinorVersion::V40;
+        let v42_want = self.share_access & (OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS | OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION) != 0;
+        let v42_claim = matches!(self.claim, OpenClaim4::Previous(OpenDelegationType4::ReadAttrsDeleg | OpenDelegationType4::WriteAttrsDeleg));
+        if v42_want || v42_claim {
+            return MinorVersion::V42;
+        }
+        if let OpenFlag4::Create(how) = &self.openhow {
+            let attrs = match how {
+                CreateHow4::Unchecked(a) | CreateHow4::Guarded(a) => Some(a),
+                CreateHow4::Exclusive41 { attrs, .. } => {
+                    min = min.max(MinorVersion::V41);
+                    Some(attrs)
+                },
+                CreateHow4::Exclusive(_) => None,
+            };
+            if let Some(a) = attrs {
+                for bit in a.bitmap.numbers() {
+                    if bit >= 77 {
+                        return MinorVersion::V42;
+                    }
+                    if bit >= 56 {
+                        min = min.max(MinorVersion::V41);
+                    }
+                }
+            }
+        }
+        let v41_claim = matches!(self.claim, OpenClaim4::Fh | OpenClaim4::DelegCurFh(_) | OpenClaim4::DelegPrevFh | OpenClaim4::Previous(OpenDelegationType4::NoneExt));
         let v41_access = self.share_access & !OPEN4_SHARE_ACCESS_BOTH != 0;
-        if v41_claim || v41_create || v41_access { MinorVersion::V41 } else { MinorVersion::V40 }
+        if v41_claim || v41_access {
+            min = min.max(MinorVersion::V41);
+        }
+        min
     }
 }
 
@@ -171,6 +252,38 @@ impl<T: RpcTransport> Nfs4Client<T> {
         self.establish_with_callback(client_name, crate::cb::NFS4_CALLBACK_PROGRAM, "tcp", callback_addr, 1).await
     }
 
+    /// Raw `SETCLIENTID` (RFC 7530 sec. 16.33), returning `(clientid,
+    /// confirm_verifier)` or [`Nfs4Error::ClientIdInUse`] carrying the
+    /// conflicting client's address when `NFS4ERR_CLID_INUSE` is returned.
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` in a session; `Nfs4Error::ClientIdInUse`
+    /// on `NFS4ERR_CLID_INUSE`; otherwise `Rpc`, `Status`, or `MissingResult`.
+    pub async fn setclientid(&self, client_verifier: Verifier4, client_id: &[u8], cb_program: u32, cb_netid: &str, cb_addr: &str, callback_ident: u32) -> Result<(u64, Verifier4), Nfs4Error<T::Error>> {
+        self.require_v40()?;
+        let ops = vec![ArgOp::Setclientid { client_verifier, client_id: client_id.to_vec(), cb_program, cb_netid: cb_netid.to_owned(), cb_addr: cb_addr.to_owned(), callback_ident }];
+        let mut res = self.compound(ops).await?;
+        match take(&mut res, 0) {
+            ResOpData::Setclientid { clientid, confirm_verifier } if res.status == 0 => Ok((clientid, confirm_verifier)),
+            ResOpData::ClientIdInUse(addr) if res.nfs_status() == Nfs4Status::ClidInuse => Err(Nfs4Error::ClientIdInUse(Box::new(addr))),
+            _ => {
+                check_status(res.status)?;
+                Err(Nfs4Error::MissingResult)
+            },
+        }
+    }
+
+    /// Raw `SETCLIENTID_CONFIRM` (RFC 7530 sec. 16.34).
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` in a session; otherwise `Rpc` or `Status`.
+    pub async fn setclientid_confirm(&self, clientid: u64, verifier: Verifier4) -> Result<(), Nfs4Error<T::Error>> {
+        self.require_v40()?;
+        self.run(vec![ArgOp::SetclientidConfirm { clientid, verifier }]).await.map(drop)
+    }
+
     /// [`establish`](Self::establish), choosing where and how the server
     /// calls back: the RPC program number, the network ID and universal
     /// address (RFC 5665), and the `callback_ident` the server will put in
@@ -180,19 +293,97 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// As [`establish`](Self::establish).
     pub async fn establish_with_callback(&self, client_name: &str, cb_program: u32, cb_netid: &str, cb_addr: &str, callback_ident: u32) -> Result<Nfs4Session, Nfs4Error<T::Error>> {
-        self.require_v40()?;
-        // Step 1: SETCLIENTID -- negotiate a clientid.
-        let ops = vec![ArgOp::Setclientid { client_verifier: fresh_verifier(), client_id: client_name.as_bytes().to_vec(), cb_program, cb_netid: cb_netid.to_owned(), cb_addr: cb_addr.to_owned(), callback_ident }];
-        let mut res = self.run(ops).await?;
-        let ResOpData::Setclientid { clientid, confirm_verifier } = take(&mut res, 0) else {
-            return Err(Nfs4Error::MissingResult);
-        };
-        let mut owner = Nfs4Session::new(clientid, confirm_verifier, client_name.as_bytes());
+        self.establish_with_verifier(client_name, fresh_verifier(), cb_program, cb_netid, cb_addr, callback_ident).await
+    }
 
-        // Step 2: SETCLIENTID_CONFIRM -- lock in the clientid.
-        let _res = self.run(vec![ArgOp::SetclientidConfirm { clientid, verifier: confirm_verifier }]).await?;
+    /// Like [`establish_with_callback`](Self::establish_with_callback), using
+    /// an explicit incarnation `client_verifier` (needed for NFSv4.0 trunking
+    /// and RFC 7931 migration across servers sharing a client ID).
+    ///
+    /// # Errors
+    ///
+    /// As [`establish`](Self::establish).
+    pub async fn establish_with_verifier(&self, client_name: &str, client_verifier: Verifier4, cb_program: u32, cb_netid: &str, cb_addr: &str, callback_ident: u32) -> Result<Nfs4Session, Nfs4Error<T::Error>> {
+        let (clientid, confirm_verifier) = self.setclientid(client_verifier, client_name.as_bytes(), cb_program, cb_netid, cb_addr, callback_ident).await?;
+        let mut owner = Nfs4Session::new_with_verifier(clientid, client_verifier, client_name.as_bytes(), confirm_verifier, client_name.as_bytes());
+        self.setclientid_confirm(clientid, confirm_verifier).await?;
         owner.mark_confirmed();
         Ok(owner)
+    }
+
+    /// Update the NFSv4.0 callback address/program/ident for an existing
+    /// confirmed client ID without discarding its open and lock state
+    /// (RFC 7530 sec. 16.33.5 Case 2, RFC 7931).
+    ///
+    /// Reuses `owner`'s incarnation `client_verifier` and `client_id` so the
+    /// server treats the call as a callback update rather than a client
+    /// reboot.
+    ///
+    /// # Errors
+    ///
+    /// As [`establish`](Self::establish).
+    pub async fn update_callback(&self, owner: &mut Nfs4Session, cb_program: u32, cb_netid: &str, cb_addr: &str, callback_ident: u32) -> Result<(), Nfs4Error<T::Error>> {
+        let (clientid, confirm_verifier) = self.setclientid(owner.client_verifier(), owner.client_id(), cb_program, cb_netid, cb_addr, callback_ident).await?;
+        self.setclientid_confirm(clientid, confirm_verifier).await?;
+        owner.set_confirm_verifier(confirm_verifier);
+        owner.mark_confirmed();
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Referrals and NFSv4.0 migration helpers (RFC 7530 sec. 8, RFC 7931)
+    // -----------------------------------------------------------------------
+
+    /// Resolve a referral mountpoint (`PUTFH` + `LOOKUP` + `GETATTR` for
+    /// `fs_locations`, `fsid`, `mounted_on_fileid`, `rdattr_error`) without
+    /// calling `GETFH`, which returns `NFS4ERR_MOVED` on a referral
+    /// (RFC 7530 sec. 8.7.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs4Error::Rpc`, `Nfs4Error::Status`, or `MissingResult`.
+    pub async fn lookup_referral(&self, dir_fh: &[u8], name: &str) -> Result<Fattr4Decoded, Nfs4Error<T::Error>> {
+        let req = AttrRequest::of(&[FATTR4_FSID, FATTR4_RDATTR_ERROR, FATTR4_FS_LOCATIONS, FATTR4_MOUNTED_ON_FILEID]);
+        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getattr(req)]).await?;
+        match take(&mut res, 2) {
+            ResOpData::Getattr(attrs) => Ok(*attrs),
+            _ => Err(Nfs4Error::MissingResult),
+        }
+    }
+
+    /// Guarded `fs_locations` query (`PUTFH` + `GETFH` +
+    /// `GETATTR(fs_locations)`, RFC 7931 sec. 6.1.3): succeeds when `fh` is
+    /// still hosted locally, or fails with `NFS4ERR_MOVED` on `GETFH` if the
+    /// filesystem has migrated.
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::Status(Moved)` if migrated; otherwise `Rpc`, `Status`, or
+    /// `MissingResult`.
+    pub async fn get_fs_locations_guarded(&self, fh: &[u8]) -> Result<(Vec<u8>, Option<Fs4Locations>), Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Getfh, ArgOp::Getattr(AttrRequest::of(&[FATTR4_FS_LOCATIONS]))]).await?;
+        match (take(&mut res, 1), take(&mut res, 2)) {
+            (ResOpData::Fh(fh), ResOpData::Getattr(attrs)) => Ok((fh, attrs.fs_locations)),
+            _ => Err(Nfs4Error::MissingResult),
+        }
+    }
+
+    /// Acknowledge `NFS4ERR_LEASE_MOVED` on NFSv4.0 (`PUTFH` +
+    /// `GETATTR(fs_locations)` + `RENEW`, RFC 7931 sec. 6.1.3) to discover
+    /// the migrated filesystem's new locations and clear the `LEASE_MOVED`
+    /// state on the source server.
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` in a session; otherwise `Rpc`, `Status`,
+    /// or `MissingResult`.
+    pub async fn ack_lease_moved(&self, fh: &[u8], clientid: u64) -> Result<Option<Fs4Locations>, Nfs4Error<T::Error>> {
+        self.require_v40()?;
+        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Getattr(AttrRequest::of(&[FATTR4_FS_LOCATIONS])), ArgOp::Renew { clientid }]).await?;
+        match take(&mut res, 1) {
+            ResOpData::Getattr(attrs) => Ok(attrs.fs_locations),
+            _ => Err(Nfs4Error::MissingResult),
+        }
     }
 
     /// Establish again after `NFS4ERR_STALE_CLIENTID`.
@@ -232,36 +423,52 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// `Nfs4Error::Status` or `Nfs4Error::MissingResult`.
     pub async fn open(&self, owner: &Nfs4Session, fh: &[u8], request: OpenRequest) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
         self.require(request.min_minor_version())?;
+        if owner.is_sessioned() != self.in_session() {
+            return Err(Nfs4Error::WrongMinorVersion { needs: if owner.is_sessioned() { MinorVersion::V41 } else { MinorVersion::V40 }, speaking: self.minor_version() });
+        }
         let OpenRequest { share_access, share_deny, openhow, claim } = request;
         let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Open { seqid: owner.current_seqid(), share_access, share_deny, owner: owner.open_owner().clone(), openhow, claim }, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())];
         let mut res = self.compound(ops).await?;
         // Index 1 is OPEN. If PUTFH failed it never ran and the seqid is
         // unspent.
         owner.record_outcome(&res, 1);
-        check_status(res.status)?;
 
-        let (ResOpData::Open { stateid, rflags, delegation, .. }, ResOpData::Fh(file_fh), ResOpData::Getattr(attrs)) = (take(&mut res, 1), take(&mut res, 2), take(&mut res, 3)) else {
+        // If OPEN (idx 1) and GETFH (idx 2) both succeeded while the trailing
+        // GETATTR (idx 3) failed, keep the open state instead of leaking it on
+        // the server and return default attributes.
+        let open_and_fh_ok = res.results.get(1).is_some_and(|r| r.status == 0) && res.results.get(2).is_some_and(|r| r.status == 0);
+        if res.status != 0 && !open_and_fh_ok {
+            check_status(res.status)?;
+        }
+
+        let (ResOpData::Open { stateid, cinfo, rflags, attrset, delegation }, ResOpData::Fh(file_fh)) = (take(&mut res, 1), take(&mut res, 2)) else {
             return Err(Nfs4Error::MissingResult);
+        };
+        let info = match take(&mut res, 3) {
+            ResOpData::Getattr(attrs) => Nfs4FileInfo::from(*attrs),
+            _ if res.status != 0 => Nfs4FileInfo::default(),
+            _ => return Err(Nfs4Error::MissingResult),
         };
         // The want bits asked for a delegation; what the open holds is the
         // access bits.
-        let mut open_state = OpenState { stateid, fh: file_fh, share_access: share_access & !OPEN4_SHARE_ACCESS_WANT_DELEG_MASK & OPEN4_SHARE_ACCESS_BOTH, share_deny, delegation, confirmed: false };
+        let mut open_state = OpenState { stateid, fh: file_fh, share_access: share_access & !OPEN4_SHARE_ACCESS_WANT_DELEG_MASK & OPEN4_SHARE_ACCESS_BOTH, share_deny, rflags, cinfo, attrset, delegation, confirmed: false };
 
         // RFC 7530 sec. 16.18: a server that has not seen this open-owner
         // before asks for the open to be confirmed. Sessions made that
         // unnecessary, and a v4.1 server must not ask (RFC 8881 sec. 18.16.3).
-        if rflags & OPEN4_RESULT_CONFIRM != 0 && !owner.is_sessioned() {
+        if rflags & OPEN4_RESULT_CONFIRM != 0 && !self.in_session() {
             let confirm = vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::OpenConfirm { stateid: open_state.stateid, seqid: owner.current_seqid() }];
             let mut cres = self.compound(confirm).await?;
             owner.record_outcome(&cres, 1);
             check_status(cres.status)?;
             // OPEN_CONFIRM returns an updated stateid.
-            if let ResOpData::Stateid(confirmed) = take(&mut cres, 1) {
-                open_state.stateid = confirmed;
-            }
+            let ResOpData::Stateid(confirmed) = take(&mut cres, 1) else {
+                return Err(Nfs4Error::MissingResult);
+            };
+            open_state.stateid = confirmed;
         }
         open_state.confirmed = true;
-        Ok((open_state, Nfs4FileInfo::from(*attrs)))
+        Ok((open_state, info))
     }
 
     /// Open a file for reading.
@@ -315,13 +522,19 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Close an opened file (RFC 7530 sec. 16.2).
     ///
-    /// Releases the open stateid on the server. The open state should not
-    /// be used after this call.
+    /// Releases the open stateid on the server. When the server issued no open
+    /// stateid (`OPEN4_RESULT_NO_OPEN_STATEID`, RFC 9754 sec. 4.1), there is
+    /// no open stateid to close and this returns `Ok(())` without sending a
+    /// `CLOSE` (return the delegation with [`delegreturn`](Self::delegreturn)
+    /// instead). The open state should not be used after this call.
     ///
     /// # Errors
     ///
     /// Returns `Nfs4Error::Rpc` or `Nfs4Error::Status`.
     pub async fn close_file(&self, owner: &Nfs4Session, open_state: &OpenState) -> Result<(), Nfs4Error<T::Error>> {
+        if !open_state.has_open_stateid() {
+            return Ok(());
+        }
         let res = self.compound(vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::Close { seqid: owner.current_seqid(), stateid: open_state.stateid }]).await?;
         owner.record_outcome(&res, 1);
         check_status(res.status)
@@ -340,6 +553,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns `Nfs4Error::Rpc`, `Nfs4Error::Status` or
     /// `Nfs4Error::MissingResult`.
     pub async fn open_downgrade(&self, owner: &Nfs4Session, open_state: &mut OpenState, share_access: u32, share_deny: u32) -> Result<Stateid4, Nfs4Error<T::Error>> {
+        if !open_state.has_open_stateid() {
+            return Err(Nfs4Error::Status(Nfs4Status::BadStateid));
+        }
         let mut res = self.compound(vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::OpenDowngrade { stateid: open_state.stateid, seqid: owner.current_seqid(), share_access, share_deny }]).await?;
         owner.record_outcome(&res, 1);
         check_status(res.status)?;
@@ -356,7 +572,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
     // Reading and writing an open file
     // -----------------------------------------------------------------------
 
-    /// Read file data using an open stateid (RFC 7530 sec. 16.23).
+    /// Read file data using an open stateid (RFC 7530 sec. 16.23), or the
+    /// delegation stateid when `OPEN4_RESULT_NO_OPEN_STATEID` was set
+    /// (RFC 9754 sec. 4.1).
     ///
     /// Unlike `read_chunk`, which uses the anonymous stateid, this reads
     /// with proper share-reservation semantics. Returns `(data, eof)`.
@@ -366,10 +584,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns `Nfs4Error::Rpc`, `Nfs4Error::Status` or
     /// `Nfs4Error::MissingResult`.
     pub async fn read_via_open(&self, open_state: &OpenState, offset: u64, count: u32) -> Result<(Vec<u8>, bool), Nfs4Error<T::Error>> {
-        self.read_at(&open_state.fh, open_state.stateid, offset, count).await
+        self.read_at(&open_state.fh, open_state.active_open_or_deleg_stateid(), offset, count).await
     }
 
-    /// Write file data using an open stateid (RFC 7530 sec. 16.36).
+    /// Write file data using an open stateid (RFC 7530 sec. 16.36), or the
+    /// delegation stateid when `OPEN4_RESULT_NO_OPEN_STATEID` was set
+    /// (RFC 9754 sec. 4.1).
     ///
     /// Returns `(count, committed, writeverf)`.
     ///
@@ -378,16 +598,17 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns `Nfs4Error::Rpc`, `Nfs4Error::Status` or
     /// `Nfs4Error::MissingResult`.
     pub async fn write_via_open(&self, open_state: &OpenState, offset: u64, stable: StableHow4, data: &[u8]) -> Result<(u32, StableHow4, Verifier4), Nfs4Error<T::Error>> {
-        self.write_at(&open_state.fh, open_state.stateid, offset, stable, data).await
+        self.write_at(&open_state.fh, open_state.active_open_or_deleg_stateid(), offset, stable, data).await
     }
 
     /// Read an entire file via OPEN + READ loop + CLOSE.
     ///
     /// Opens the file for reading, reads until EOF in 64 KiB chunks, then
-    /// closes. Returns `(file_data, file_info)`. CLOSE is sent whether or
-    /// not the reads succeed, so a failed transfer does not leave the open
-    /// behind until the lease expires; a CLOSE error after a successful read
-    /// is ignored, since the data is already in hand.
+    /// closes (and returns any delegation granted). Returns `(file_data,
+    /// file_info)`. Cleanup runs whether or not the reads succeed, so a failed
+    /// transfer does not leave the open or delegation behind until the lease
+    /// expires; cleanup errors after a successful read are ignored, since the
+    /// data is already in hand.
     ///
     /// Files larger than [`READ_FILE_MAX_BYTES`] fail with
     /// [`Nfs4Error::TooLarge`]: the server controls both the data and the
@@ -400,6 +621,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
         let (open_state, info) = self.open_read(owner, dir_fh, name).await?;
         let data = self.read_open_file(&open_state).await;
         drop(self.close_file(owner, &open_state).await);
+        if let Some(dsid) = open_state.delegation.stateid() {
+            drop(self.delegreturn(&open_state.fh, dsid).await);
+        }
         Ok((data?, info))
     }
 
@@ -443,6 +667,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
             Err(e) => Err(e),
         };
         drop(self.close_file(owner, &open_state).await);
+        if let Some(dsid) = open_state.delegation.stateid() {
+            drop(self.delegreturn(&open_state.fh, dsid).await);
+        }
         info
     }
 
@@ -499,41 +726,67 @@ impl<T: RpcTransport> Nfs4Client<T> {
         self.lock_new_owner(owner, open_state, locktype, offset, length, true).await
     }
 
-    async fn lock_new_owner(&self, owner: &Nfs4Session, open_state: &OpenState, locktype: LockType4, offset: u64, length: u64, reclaim: bool) -> Result<LockState, Nfs4Error<T::Error>> {
-        static LOCK_OWNERS: AtomicU64 = AtomicU64::new(0);
-        let mut name = owner.open_owner().owner.clone();
-        name.extend_from_slice(format!("-lock-{}", LOCK_OWNERS.fetch_add(1, Ordering::Relaxed)).as_bytes());
-        let lock_owner = LockOwner4 { clientid: owner.clientid(), owner: name };
+    /// Acquire a byte-range lock using a caller-chosen `lock_owner_name`
+    /// (allowing deterministic lock-owner names across restarts or testing
+    /// with `LOCKT`).
+    ///
+    /// # Errors
+    ///
+    /// As [`lock`](Self::lock).
+    pub async fn lock_with_owner(&self, owner: &Nfs4Session, open_state: &OpenState, lock_owner_name: &[u8], locktype: LockType4, offset: u64, length: u64, reclaim: bool) -> Result<LockState, Nfs4Error<T::Error>> {
+        let lock_owner = LockOwner4 { clientid: owner.clientid(), owner: lock_owner_name.to_vec() };
         // In a session neither sequence means anything, and both are sent
         // as zero (RFC 8881 sec. 8.13).
-        let first_seqid = if owner.is_sessioned() { 0 } else { LockState::INITIAL_SEQID };
+        let first_seqid = if self.in_session() { 0 } else { LockState::INITIAL_SEQID };
         let locker = Locker4::NewLockOwner { open_seqid: owner.current_seqid(), open_stateid: open_state.stateid, lock_seqid: first_seqid, lock_owner: lock_owner.clone() };
         let mut res = self.compound(vec![ArgOp::Putfh(open_state.fh.clone()), ArgOp::Lock { locktype, reclaim, offset, length, locker }]).await?;
         owner.record_outcome(&res, 1);
         let lock_stateid = Self::lock_result(&mut res)?;
         // The LOCK spent the first seqid of the new lock-owner's sequence.
-        let seqid = if owner.is_sessioned() { 0 } else { LockState::INITIAL_SEQID.wrapping_add(1) };
+        let seqid = if self.in_session() { 0 } else { LockState::INITIAL_SEQID.wrapping_add(1) };
         Ok(LockState { lock_stateid, lock_owner, seqid, ranges: vec![LockRange { offset, length, locktype }] })
+    }
+
+    async fn lock_new_owner(&self, owner: &Nfs4Session, open_state: &OpenState, locktype: LockType4, offset: u64, length: u64, reclaim: bool) -> Result<LockState, Nfs4Error<T::Error>> {
+        static LOCK_OWNERS: AtomicU64 = AtomicU64::new(0);
+        let mut name = owner.open_owner().owner.clone();
+        name.extend_from_slice(format!("-lock-{}", LOCK_OWNERS.fetch_add(1, Ordering::Relaxed)).as_bytes());
+        self.lock_with_owner(owner, open_state, &name, locktype, offset, length, reclaim).await
     }
 
     /// Acquire another byte range under a lock-owner that already holds one
     /// (RFC 7530 sec. 16.10).
     ///
     /// On success the new lock stateid and the range are recorded in
-    /// `lock_state`.
+    /// `lock_state` (splitting/coalescing overlapping or adjacent ranges).
     ///
     /// # Errors
     ///
     /// As [`lock`](Self::lock).
     pub async fn lock_more(&self, fh: &[u8], lock_state: &mut LockState, locktype: LockType4, offset: u64, length: u64) -> Result<Stateid4, Nfs4Error<T::Error>> {
-        let locker = Locker4::ExistLockOwner { lock_stateid: lock_state.lock_stateid, lock_seqid: lock_state.seqid };
-        let mut res = self.compound(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Lock { locktype, reclaim: false, offset, length, locker }]).await?;
+        self.lock_existing(fh, lock_state, locktype, offset, length, false).await
+    }
+
+    /// Reclaim an additional byte range under an already-reclaimed lock-owner
+    /// during the server's grace period (RFC 7530 sec. 9.6.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`reclaim_lock`](Self::reclaim_lock).
+    pub async fn reclaim_lock_more(&self, fh: &[u8], lock_state: &mut LockState, locktype: LockType4, offset: u64, length: u64) -> Result<Stateid4, Nfs4Error<T::Error>> {
+        self.lock_existing(fh, lock_state, locktype, offset, length, true).await
+    }
+
+    async fn lock_existing(&self, fh: &[u8], lock_state: &mut LockState, locktype: LockType4, offset: u64, length: u64, reclaim: bool) -> Result<Stateid4, Nfs4Error<T::Error>> {
+        let lock_seqid = if self.in_session() { 0 } else { lock_state.seqid };
+        let locker = Locker4::ExistLockOwner { lock_stateid: lock_state.lock_stateid, lock_seqid };
+        let mut res = self.compound(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Lock { locktype, reclaim, offset, length, locker }]).await?;
         if !self.in_session() {
             lock_state.record_outcome(&res, 1);
         }
         let stateid = Self::lock_result(&mut res)?;
         lock_state.lock_stateid = stateid;
-        lock_state.ranges.push(LockRange { offset, length, locktype });
+        lock_state.add_range(offset, length, locktype);
         Ok(stateid)
     }
 
@@ -551,18 +804,20 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Release a byte-range lock (RFC 7530 sec. 16.12).
     ///
-    /// Issues PUTFH + LOCKU with the lock-owner's seqid from `lock_state`,
-    /// then records the outcome there: the sequence advances per RFC 7530
-    /// sec. 9.1.7, and on success the new lock stateid replaces the old one
-    /// and the released range is dropped from `ranges`. Returns the new lock
-    /// stateid.
+    /// Issues PUTFH + LOCKU with the lock-owner's seqid from `lock_state`
+    /// (zero in a session per RFC 8881 sec. 8.13), then records the outcome
+    /// there: the sequence advances per RFC 7530 sec. 9.1.7, and on success
+    /// the new lock stateid replaces the old one and the unlocked interval is
+    /// removed from `ranges` (trimming or splitting partial unlocks). Returns
+    /// the new lock stateid.
     ///
     /// # Errors
     ///
     /// Returns `Nfs4Error::Rpc`, `Nfs4Error::Status` or
     /// `Nfs4Error::MissingResult`.
     pub async fn unlock(&self, fh: &[u8], lock_state: &mut LockState, locktype: LockType4, offset: u64, length: u64) -> Result<Stateid4, Nfs4Error<T::Error>> {
-        let mut res = self.compound(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Locku { locktype, seqid: lock_state.seqid, lock_stateid: lock_state.lock_stateid, offset, length }]).await?;
+        let seqid = if self.in_session() { 0 } else { lock_state.seqid };
+        let mut res = self.compound(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Locku { locktype, seqid, lock_stateid: lock_state.lock_stateid, offset, length }]).await?;
         if !self.in_session() {
             lock_state.record_outcome(&res, 1);
         }
@@ -571,7 +826,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
             return Err(Nfs4Error::MissingResult);
         };
         lock_state.lock_stateid = stateid;
-        lock_state.ranges.retain(|r| (r.offset, r.length) != (offset, length));
+        lock_state.remove_range(offset, length);
         Ok(stateid)
     }
 
@@ -603,7 +858,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Should be called after all locks for the owner have been released
     /// via LOCKU. In a session there is nothing to send: the operation was
     /// removed, and the server frees a lock-owner's state with its last lock
-    /// (RFC 8881 sec. 18.58), so this succeeds without a round trip.
+    /// or via `FREE_STATEID` (RFC 8881 sec. 8.2.4 & 18.38), so this succeeds
+    /// without a round trip.
     ///
     /// # Errors
     ///
@@ -630,6 +886,33 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Returns `Nfs4Error::Rpc` or `Nfs4Error::Status`.
     pub async fn delegreturn(&self, fh: &[u8], stateid: Stateid4) -> Result<(), Nfs4Error<T::Error>> {
         self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Delegreturn { stateid }]).await.map(drop)
+    }
+
+    /// Flush RFC 9754 delegated timestamps (`time_deleg_access` and/or
+    /// `time_deleg_modify`) and return the delegation in a single COMPOUND
+    /// (`PUTFH` + `SETATTR` + `DELEGRETURN`, RFC 9754 sec. 5).
+    ///
+    /// When both `time_access` and `time_modify` are `None`, sends just
+    /// `PUTFH` + `DELEGRETURN`.
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` below NFSv4.2 when timestamps are
+    /// supplied; otherwise `Rpc`, `Status`, or `Xdr`.
+    pub async fn delegreturn_with_timestamps(&self, fh: &[u8], stateid: Stateid4, time_access: Option<NfsTime4>, time_modify: Option<NfsTime4>) -> Result<(), Nfs4Error<T::Error>> {
+        let mut attrs = Vec::new();
+        if let Some(atime) = time_access {
+            attrs.push(Attr4::TimeDelegAccess(atime));
+        }
+        if let Some(mtime) = time_modify {
+            attrs.push(Attr4::TimeDelegModify(mtime));
+        }
+        if attrs.is_empty() {
+            return self.delegreturn(fh, stateid).await;
+        }
+        self.require(MinorVersion::V42)?;
+        let obj_attributes = Fattr4::from_attrs(attrs).map_err(Nfs4Error::Xdr)?;
+        self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Setattr { stateid, obj_attributes }, ArgOp::Delegreturn { stateid }]).await.map(drop)
     }
 
     /// DELEGPURGE -- give up every delegation the client held before it

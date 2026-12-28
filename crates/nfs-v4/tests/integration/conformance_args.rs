@@ -773,3 +773,91 @@ fn every_status_code_has_a_name() {
     }
     assert!(problems.is_empty(), "{problems:#?}");
 }
+
+/// RPCSEC_GSSv3 inter-server copy privilege payloads (RFC 7862 sec. 4.9.1.1 /
+/// RFC 7863) match the official XDR definition byte for byte.
+#[test]
+fn inter_server_copy_auth_priv_payloads_match_rfc7863() {
+    use nfs_v4::wire_v42::{CopyConfirmAuthPriv, CopyFromAuthPriv, CopyToAuthPriv, Netloc4};
+    use onc_xdr::Unpack;
+
+    let netloc_from = |v: &crate::oracle::Vector, prefix: &str| match v.u32(&format!("{prefix}.nl_type")) {
+        1 => Netloc4::Name(v.string(&format!("{prefix}.nl_name"))),
+        2 => Netloc4::Url(v.string(&format!("{prefix}.nl_url"))),
+        3 => Netloc4::Netaddr(nfs_v4::Netaddr4 { netid: v.string(&format!("{prefix}.nl_addr.na_r_netid")), addr: v.string(&format!("{prefix}.nl_addr.na_r_addr")) }),
+        other => panic!("unexpected netloc type {other}"),
+    };
+
+    // copy_from_auth_priv
+    let v = spec().generate("copy_from_auth_priv", &[("cfap_destination.nl_type", "NL4_NAME")]);
+    let expected = CopyFromAuthPriv { shared_secret: v.bytes("cfap_shared_secret"), destination: netloc_from(&v, "cfap_destination"), username: v.string("cfap_username") };
+    let mut buf = Vec::new();
+    let _ = expected.pack(&mut buf).unwrap();
+    v.assert_encoding(&buf);
+    assert_eq!(CopyFromAuthPriv::unpack(&mut v.bytes.as_slice()).unwrap().0, expected);
+    v.finish();
+
+    // copy_to_auth_priv
+    let v = spec().generate("copy_to_auth_priv", &[("ctap_source.#", "1"), ("ctap_source[0].nl_type", "NL4_NETADDR")]);
+    assert_eq!(v.len("ctap_source"), 1);
+    let expected = CopyToAuthPriv { shared_secret: v.bytes("ctap_shared_secret"), source: vec![netloc_from(&v, "ctap_source[0]")], username: v.string("ctap_username") };
+    let mut buf = Vec::new();
+    let _ = expected.pack(&mut buf).unwrap();
+    v.assert_encoding(&buf);
+    assert_eq!(CopyToAuthPriv::unpack(&mut v.bytes.as_slice()).unwrap().0, expected);
+    v.finish();
+
+    // copy_confirm_auth_priv
+    let v = spec().generate("copy_confirm_auth_priv", &[]);
+    let expected = CopyConfirmAuthPriv { shared_secret_mic: v.bytes("ccap_shared_secret_mic"), username: v.string("ccap_username") };
+    let mut buf = Vec::new();
+    let _ = expected.pack(&mut buf).unwrap();
+    v.assert_encoding(&buf);
+    assert_eq!(CopyConfirmAuthPriv::unpack(&mut v.bytes.as_slice()).unwrap().0, expected);
+    v.finish();
+}
+
+/// Newly added RFC 7530 / 8881 / 7862 / 9754 wire constants agree with the
+/// official XDR definitions.
+#[test]
+fn rfc_constants_match_xdr_specs() {
+    use nfs_v4::attr::*;
+    use nfs_v4::wire::*;
+    use nfs_v4::wire_v41::*;
+
+    let check = |name: &str, actual: u64| {
+        let want = spec().constant(name) as u64;
+        assert_eq!(actual, want, "constant {name}");
+    };
+    check("NFS4_FHSIZE", NFS4_FHSIZE as u64);
+    check("NFS4_SESSIONID_SIZE", NFS4_SESSIONID_SIZE as u64);
+    check("FH4_PERSISTENT", u64::from(FH4_PERSISTENT));
+    check("FH4_VOLATILE_ANY", u64::from(FH4_VOLATILE_ANY));
+    check("ACL4_SUPPORT_ALLOW_ACL", u64::from(ACL4_SUPPORT_ALLOW_ACL));
+    check("ACL4_AUTO_INHERIT", u64::from(ACL4_AUTO_INHERIT));
+    check("ACE4_READ_DATA", u64::from(ACE4_READ_DATA));
+    check("ACE4_GENERIC_READ", u64::from(ACE4_GENERIC_READ));
+    check("ACE4_GENERIC_WRITE", u64::from(ACE4_GENERIC_WRITE));
+    check("ACE4_GENERIC_EXECUTE", u64::from(ACE4_GENERIC_EXECUTE));
+    check("MODE4_SUID", u64::from(MODE4_SUID));
+    check("MODE4_XOTH", u64::from(MODE4_XOTH));
+    check("EXCHGID4_FLAG_MASK_PNFS", u64::from(EXCHGID4_FLAG_MASK_PNFS));
+    check("EXCHGID4_FLAG_SUPP_FENCE_OPS", u64::from(EXCHGID4_FLAG_SUPP_FENCE_OPS));
+    assert_eq!(EXCHGID4_FLAG_MASK_A & EXCHGID4_FLAG_CONFIRMED_R, 0);
+    assert_eq!(EXCHGID4_FLAG_MASK_R & EXCHGID4_FLAG_UPD_CONFIRMED_REC_A, 0);
+    check("STATUS4_FIXED", u64::from(STATUS4_FIXED));
+    check("STATUS4_UPDATED", u64::from(STATUS4_UPDATED));
+    check("FSLI4IF_VAR_SUB", u64::from(FSLI4IF_VAR_SUB));
+    check("FSLI4TF_RDMA", u64::from(FSLI4TF_RDMA));
+    check("TH4_READ_SIZE", u64::from(TH4_READ_SIZE));
+    check("TH4_WRITE_IOSIZE", u64::from(TH4_WRITE_IOSIZE));
+    check("FSCHARSET_CAP4_CONTAINS_NON_UTF8", u64::from(FSCHARSET_CAP4_CONTAINS_NON_UTF8));
+    check("OPEN4_RESULT_NO_OPEN_STATEID", u64::from(OPEN4_RESULT_NO_OPEN_STATEID));
+    check("OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS", u64::from(OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS));
+    check("OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION", u64::from(OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION));
+    check("OPEN_ARGS_OPEN_CLAIM_DELEG_PREV_FH", u64::from(OPEN_ARGS_OPEN_CLAIM_DELEG_PREV_FH));
+    check("OPEN_ARGS_CREATE_MODE_EXCLUSIVE4_1", u64::from(OPEN_ARGS_CREATE_MODE_EXCLUSIVE4_1));
+    check("ACCESS4_XAREAD", u64::from(ACCESS4_XAREAD));
+    check("ACCESS4_XAWRITE", u64::from(ACCESS4_XAWRITE));
+    check("ACCESS4_XALIST", u64::from(ACCESS4_XALIST));
+}

@@ -14,8 +14,26 @@ use crate::pnfs::body_codec;
 use crate::wire_v41::DeviceId4;
 use crate::xdr::{Dec, Enc, XdrDecode, XdrEncode};
 
-/// Most components in one disk signature (`PNFS_BLOCK_MAX_SIG_COMP`).
+/// Most components in one disk signature (`PNFS_BLOCK_MAX_SIG_COMP`, RFC 5663 sec. 2.2.1).
 pub const PNFS_BLOCK_MAX_SIG_COMP: usize = 16;
+/// Volume type: simple disk (`PNFS_BLOCK_VOLUME_SIMPLE`, RFC 5663 sec. 2.2.2).
+pub const PNFS_BLOCK_VOLUME_SIMPLE: u32 = 0;
+/// Volume type: slice of another volume (`PNFS_BLOCK_VOLUME_SLICE`, RFC 5663 sec. 2.2.2).
+pub const PNFS_BLOCK_VOLUME_SLICE: u32 = 1;
+/// Volume type: concatenation of volumes (`PNFS_BLOCK_VOLUME_CONCAT`, RFC 5663 sec. 2.2.2).
+pub const PNFS_BLOCK_VOLUME_CONCAT: u32 = 2;
+/// Volume type: striped across volumes (`PNFS_BLOCK_VOLUME_STRIPE`, RFC 5663 sec. 2.2.2).
+pub const PNFS_BLOCK_VOLUME_STRIPE: u32 = 3;
+/// Sentinel `maximum_io_time` indicating no bound on client I/O duration
+/// (`pnfs_block_layouthint4`, RFC 5663 sec. 2.3.4).
+pub const BLH_MAXIMUM_IO_TIME_UNBOUNDED: u64 = u64::MAX;
+/// GPT partition type GUID identifying pNFS block storage partitions
+/// (RFC 6688 sec. 3).
+pub const PNFS_BLOCK_GPT_PARTITION_GUID: &str = "e5b72a69-23e5-4b4d-b176-16532674fc34";
+/// Mixed-endian on-disk GPT bytes for [`PNFS_BLOCK_GPT_PARTITION_GUID`]
+/// (UEFI GPT layout: little-endian `time_low`, `time_mid`, `time_hi`, big-endian
+/// `clock_seq` and `node`; RFC 6688 sec. 3).
+pub const PNFS_BLOCK_GPT_PARTITION_GUID_BYTES: [u8; 16] = [0x69, 0x2a, 0xb7, 0xe5, 0xe5, 0x23, 0x4d, 0x4b, 0xb1, 0x76, 0x16, 0x53, 0x26, 0x74, 0xfc, 0x34];
 
 /// One piece of a disk signature (`pnfs_block_sig_component4`): bytes
 /// expected at an offset on the disk.
@@ -29,7 +47,7 @@ pub struct BlockSigComponent4 {
 
 /// One volume of a device's topology (`pnfs_block_volume4`). Volumes that
 /// build on others name them by their index in the device's volume array,
-/// and may only name earlier entries (RFC 5663 sec. 2.2.1).
+/// and may only name earlier entries (RFC 5663 sec. 2.2.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockVolume4 {
     /// A whole disk, found by its signature (`PNFS_BLOCK_VOLUME_SIMPLE`, 0).
@@ -134,14 +152,47 @@ impl BlockExtent4 {
         file_offset >= self.file_offset && file_offset - self.file_offset < self.length
     }
 
+    /// Bytes remaining in this extent starting at `file_offset`, or `None` if
+    /// `file_offset` is outside the extent.
+    #[must_use]
+    pub const fn remaining_from(&self, file_offset: u64) -> Option<u64> {
+        if !self.contains(file_offset) {
+            return None;
+        }
+        Some(self.length - (file_offset - self.file_offset))
+    }
+
     /// Where the byte at `file_offset` is on the volume, when the extent
-    /// covers it and has storage.
+    /// covers it and has storage (`ReadWriteData`, `ReadData`, or
+    /// `InvalidData`).
     #[must_use]
     pub fn storage_offset_of(&self, file_offset: u64) -> Option<u64> {
         if !self.contains(file_offset) || matches!(self.state, BlockExtentState4::NoneData) {
             return None;
         }
         self.storage_offset.checked_add(file_offset - self.file_offset)
+    }
+
+    /// Volume offset for a **read** at `file_offset` (`ReadWriteData` or
+    /// `ReadData` only; `InvalidData` and `NoneData` must return zeros without
+    /// reading storage per RFC 5663 sec. 2.3.1).
+    #[must_use]
+    pub fn readable_storage_offset_of(&self, file_offset: u64) -> Option<u64> {
+        if !matches!(self.state, BlockExtentState4::ReadWriteData | BlockExtentState4::ReadData) {
+            return None;
+        }
+        self.storage_offset_of(file_offset)
+    }
+
+    /// Volume offset for a **write** at `file_offset` (`ReadWriteData` or
+    /// `InvalidData` only; `ReadData` and `NoneData` are not writable per
+    /// RFC 5663 sec. 2.3.1).
+    #[must_use]
+    pub fn writable_storage_offset_of(&self, file_offset: u64) -> Option<u64> {
+        if !matches!(self.state, BlockExtentState4::ReadWriteData | BlockExtentState4::InvalidData) {
+            return None;
+        }
+        self.storage_offset_of(file_offset)
     }
 }
 
@@ -154,10 +205,40 @@ pub struct BlockLayout4 {
 }
 
 impl BlockLayout4 {
-    /// The extent covering the byte at `file_offset`, if the layout has one.
+    /// The first extent covering the byte at `file_offset`, if any.
+    ///
+    /// Note that copy-on-write layouts may contain overlapping `ReadData` and
+    /// `InvalidData` extents at the same offset (RFC 5663 sec. 2.3.1); prefer
+    /// [`read_extent_at`](Self::read_extent_at) or
+    /// [`write_extent_at`](Self::write_extent_at) when performing I/O.
     #[must_use]
     pub fn extent_at(&self, file_offset: u64) -> Option<&BlockExtent4> {
         self.extents.iter().find(|e| e.contains(file_offset))
+    }
+
+    /// Every extent covering `file_offset` (e.g., overlapping `ReadData` and
+    /// `InvalidData` extents in a copy-on-write layout, RFC 5663 sec. 2.3.1).
+    pub fn extents_at(&self, file_offset: u64) -> impl Iterator<Item = &BlockExtent4> {
+        self.extents.iter().filter(move |e| e.contains(file_offset))
+    }
+
+    /// The extent to consult for a **read** at `file_offset`.
+    ///
+    /// Prefers an extent holding readable data (`ReadWriteData` or `ReadData`)
+    /// over an overlapping `InvalidData` copy-on-write target, falling back to
+    /// any covering extent (whose `InvalidData`/`NoneData` state signals zero
+    /// fill).
+    #[must_use]
+    pub fn read_extent_at(&self, file_offset: u64) -> Option<&BlockExtent4> {
+        self.extents_at(file_offset).find(|e| matches!(e.state, BlockExtentState4::ReadWriteData | BlockExtentState4::ReadData)).or_else(|| self.extent_at(file_offset))
+    }
+
+    /// The extent to target for a **write** at `file_offset` (`ReadWriteData`
+    /// or `InvalidData`, skipping any overlapping read-only `ReadData` source
+    /// extent in a copy-on-write layout per RFC 5663 sec. 2.3.1).
+    #[must_use]
+    pub fn write_extent_at(&self, file_offset: u64) -> Option<&BlockExtent4> {
+        self.extents_at(file_offset).find(|e| matches!(e.state, BlockExtentState4::ReadWriteData | BlockExtentState4::InvalidData))
     }
 }
 
@@ -169,6 +250,58 @@ pub struct BlockLayoutUpdate4 {
     pub commit_list: Vec<BlockExtent4>,
 }
 
+impl BlockLayoutUpdate4 {
+    /// Validate that every committed extent has non-zero length, block-aligned
+    /// offsets/lengths, and state `ReadWriteData` (RFC 5663 sec. 2.3.3).
+    #[must_use]
+    pub fn validate(&self, blksize: u32) -> bool {
+        if blksize == 0 {
+            return false;
+        }
+        let b = u64::from(blksize);
+        self.commit_list.iter().all(|e| e.length > 0 && e.state == BlockExtentState4::ReadWriteData && e.file_offset % b == 0 && e.length % b == 0 && e.storage_offset % b == 0)
+    }
+}
+
+/// A physical disk offset produced by [`BlockDeviceAddr4::resolve_offset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockPhysicalLocation {
+    /// Index of the leaf `BlockVolume4::Simple` entry in `volumes`.
+    pub volume_index: usize,
+    /// Byte offset on that disk.
+    pub disk_offset: u64,
+    /// Contiguous bytes remaining on this disk from `disk_offset` before a
+    /// slice/concat/stripe boundary.
+    pub remaining: u64,
+}
+
+/// Why a block volume topology offset could not be resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlockVolumeError {
+    /// The volume topology is empty or not well-formed (RFC 5663 sec. 2.2.2).
+    MalformedTopology,
+    /// A `Simple` volume's size was not provided in `simple_sizes`.
+    MissingVolumeSize,
+    /// `volume_offset` lies past the end of the volume.
+    OutOfRange,
+    /// An arithmetic computation overflowed `u64`.
+    Overflow,
+}
+
+impl std::fmt::Display for BlockVolumeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MalformedTopology => "block volume topology is malformed",
+            Self::MissingVolumeSize => "missing disk size for a simple volume",
+            Self::OutOfRange => "offset is beyond the end of the block volume",
+            Self::Overflow => "block volume offset calculation overflowed",
+        })
+    }
+}
+
+impl std::error::Error for BlockVolumeError {}
+
 /// A bound on how long a client's I/O can stay in flight
 /// (`pnfs_block_layouthint4`), the `loh_body` of a block-layout hint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,19 +311,127 @@ pub struct BlockLayoutHint4 {
 }
 
 impl BlockDeviceAddr4 {
-    /// Whether every volume that names others names only earlier entries,
-    /// as RFC 5663 sec. 2.2.1 requires. A topology that fails this could
-    /// refer to itself.
+    /// Whether the volume topology is non-empty, acyclic (references only
+    /// earlier entries), has valid signature counts, non-empty composite
+    /// volumes, non-zero stripe units, and non-overflowing slices (RFC 5663
+    /// sec. 2.2.2).
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
-        self.volumes.iter().enumerate().all(|(i, vol)| {
-            let earlier = |idx: &u32| (*idx as usize) < i;
-            match vol {
-                BlockVolume4::Simple { signature } => signature.len() <= PNFS_BLOCK_MAX_SIG_COMP,
-                BlockVolume4::Slice { volume, .. } => earlier(volume),
-                BlockVolume4::Concat { volumes } | BlockVolume4::Stripe { volumes, .. } => volumes.iter().all(earlier),
+        !self.volumes.is_empty()
+            && self.volumes.iter().enumerate().all(|(i, vol)| {
+                let earlier = |idx: &u32| (*idx as usize) < i;
+                match vol {
+                    BlockVolume4::Simple { signature } => signature.len() <= PNFS_BLOCK_MAX_SIG_COMP,
+                    BlockVolume4::Slice { start, length, volume } => earlier(volume) && start.checked_add(*length).is_some(),
+                    BlockVolume4::Concat { volumes } => !volumes.is_empty() && volumes.iter().all(earlier),
+                    BlockVolume4::Stripe { stripe_unit, volumes } => *stripe_unit > 0 && !volumes.is_empty() && volumes.iter().all(earlier),
+                }
+            })
+    }
+
+    /// Resolve `volume_offset` on the top-level (last) volume down to a leaf
+    /// [`BlockVolume4::Simple`] disk and byte offset (RFC 5663 sec. 2.2.2).
+    ///
+    /// `simple_sizes` supplies the byte size of each volume in `self.volumes`
+    /// indexed by position (only entries corresponding to `Simple` volumes are
+    /// read; composite volume sizes are computed recursively).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlockVolumeError`] when the topology is invalid, a disk size
+    /// is missing, or `volume_offset` is out of range.
+    pub fn resolve_offset(&self, volume_offset: u64, simple_sizes: &[u64]) -> Result<BlockPhysicalLocation, BlockVolumeError> {
+        if !self.is_well_formed() {
+            return Err(BlockVolumeError::MalformedTopology);
+        }
+        let sizes = self.compute_sizes(simple_sizes)?;
+        let root = self.volumes.len() - 1;
+        self.resolve_at(root, volume_offset, &sizes)
+    }
+
+    fn compute_sizes(&self, simple_sizes: &[u64]) -> Result<Vec<u64>, BlockVolumeError> {
+        let mut sizes = Vec::with_capacity(self.volumes.len());
+        for (i, vol) in self.volumes.iter().enumerate() {
+            let size = match vol {
+                BlockVolume4::Simple { .. } => *simple_sizes.get(i).ok_or(BlockVolumeError::MissingVolumeSize)?,
+                BlockVolume4::Slice { start, length, volume } => {
+                    let base = *sizes.get(*volume as usize).ok_or(BlockVolumeError::MalformedTopology)?;
+                    let end = start.checked_add(*length).ok_or(BlockVolumeError::Overflow)?;
+                    if end > base {
+                        return Err(BlockVolumeError::MalformedTopology);
+                    }
+                    *length
+                },
+                BlockVolume4::Concat { volumes } => {
+                    let mut total = 0u64;
+                    for &v in volumes {
+                        let part = *sizes.get(v as usize).ok_or(BlockVolumeError::MalformedTopology)?;
+                        total = total.checked_add(part).ok_or(BlockVolumeError::Overflow)?;
+                    }
+                    total
+                },
+                BlockVolume4::Stripe { volumes, .. } => {
+                    let mut min_size = u64::MAX;
+                    for &v in volumes {
+                        let part = *sizes.get(v as usize).ok_or(BlockVolumeError::MalformedTopology)?;
+                        min_size = min_size.min(part);
+                    }
+                    min_size.checked_mul(volumes.len() as u64).ok_or(BlockVolumeError::Overflow)?
+                },
+            };
+            sizes.push(size);
+        }
+        Ok(sizes)
+    }
+
+    fn resolve_at(&self, mut idx: usize, mut offset: u64, sizes: &[u64]) -> Result<BlockPhysicalLocation, BlockVolumeError> {
+        let mut bound = u64::MAX;
+        loop {
+            let vol_size = *sizes.get(idx).ok_or(BlockVolumeError::MalformedTopology)?;
+            if offset >= vol_size {
+                return Err(BlockVolumeError::OutOfRange);
             }
-        })
+            bound = bound.min(vol_size - offset);
+            match self.volumes.get(idx).ok_or(BlockVolumeError::MalformedTopology)? {
+                BlockVolume4::Simple { .. } => {
+                    return Ok(BlockPhysicalLocation { volume_index: idx, disk_offset: offset, remaining: bound });
+                },
+                BlockVolume4::Slice { start, length, volume } => {
+                    bound = bound.min(length - offset);
+                    offset = start.checked_add(offset).ok_or(BlockVolumeError::Overflow)?;
+                    idx = *volume as usize;
+                },
+                BlockVolume4::Concat { volumes } => {
+                    let mut acc = 0u64;
+                    let mut found = None;
+                    for &child in volumes {
+                        let part = *sizes.get(child as usize).ok_or(BlockVolumeError::MalformedTopology)?;
+                        if offset - acc < part {
+                            found = Some((child as usize, offset - acc, part - (offset - acc)));
+                            break;
+                        }
+                        acc += part;
+                    }
+                    let (next_idx, next_off, part_rem) = found.ok_or(BlockVolumeError::OutOfRange)?;
+                    bound = bound.min(part_rem);
+                    idx = next_idx;
+                    offset = next_off;
+                },
+                BlockVolume4::Stripe { stripe_unit, volumes } => {
+                    let su = *stripe_unit;
+                    let width = volumes.len() as u64;
+                    let unit_num = offset / su;
+                    let within = offset % su;
+                    let child_pos = usize::try_from(unit_num % width).map_err(|_| BlockVolumeError::Overflow)?;
+                    let child = *volumes.get(child_pos).ok_or(BlockVolumeError::MalformedTopology)?;
+                    let stripe_row = unit_num / width;
+                    let child_off = stripe_row.checked_mul(su).and_then(|v| v.checked_add(within)).ok_or(BlockVolumeError::Overflow)?;
+                    bound = bound.min(su - within);
+                    idx = child as usize;
+                    offset = child_off;
+                },
+            }
+        }
     }
 }
 
@@ -369,5 +610,43 @@ mod tests {
         let big = BlockDeviceAddr4 { volumes: vec![BlockVolume4::Simple { signature: vec![BlockSigComponent4 { sig_offset: 0, contents: vec![] }; PNFS_BLOCK_MAX_SIG_COMP + 1] }] };
         assert!(!big.is_well_formed());
         assert!(BlockDeviceAddr4::decode_body(&big.encode_body().unwrap()).is_err());
+    }
+
+    #[test]
+    fn cow_extents_topology_resolution_and_gpt_guid() {
+        assert_eq!(PNFS_BLOCK_GPT_PARTITION_GUID, "e5b72a69-23e5-4b4d-b176-16532674fc34");
+        assert_eq!(&PNFS_BLOCK_GPT_PARTITION_GUID_BYTES[..4], &0xe5b7_2a69u32.to_le_bytes());
+
+        // CoW layout: overlapping ReadData (source) and InvalidData (write target).
+        let cow = BlockLayout4 { extents: vec![extent(0, 4096, 100_000, BlockExtentState4::InvalidData), extent(0, 4096, 200_000, BlockExtentState4::ReadData)] };
+        assert_eq!(cow.extents_at(128).count(), 2);
+        assert_eq!(cow.read_extent_at(128).unwrap().readable_storage_offset_of(128), Some(200_128));
+        assert_eq!(cow.write_extent_at(128).unwrap().writable_storage_offset_of(128), Some(100_128));
+        assert_eq!(cow.read_extent_at(128).unwrap().remaining_from(128), Some(4096 - 128));
+
+        // Topology: 2 Simple disks (1 MiB each) -> Slices -> Concat -> Stripe.
+        let topo = BlockDeviceAddr4 {
+            volumes: vec![
+                BlockVolume4::Simple { signature: vec![] },                      // 0: 100_000
+                BlockVolume4::Simple { signature: vec![] },                      // 1: 100_000
+                BlockVolume4::Slice { start: 4096, length: 16_384, volume: 0 },  // 2: [4096..20480) of disk 0
+                BlockVolume4::Slice { start: 8192, length: 16_384, volume: 1 },  // 3: [8192..24576) of disk 1
+                BlockVolume4::Stripe { stripe_unit: 4096, volumes: vec![2, 3] }, // 4: 32_768 striped
+                BlockVolume4::Concat { volumes: vec![4, 2] },                    // 5: 49_152 total
+            ],
+        };
+        let sizes = [100_000, 100_000];
+        // Offset 4096 + 100 falls in stripe unit 1 (vol 3 -> disk 1 @ 8192 + 100).
+        let loc1 = topo.resolve_offset(4096 + 100, &sizes).unwrap();
+        assert_eq!(loc1, BlockPhysicalLocation { volume_index: 1, disk_offset: 8192 + 100, remaining: 3996 });
+        // Offset 32_768 + 50 falls in second concat entry (vol 2 -> disk 0 @ 4096 + 50).
+        let loc2 = topo.resolve_offset(32_768 + 50, &sizes).unwrap();
+        assert_eq!(loc2, BlockPhysicalLocation { volume_index: 0, disk_offset: 4096 + 50, remaining: 16_384 - 50 });
+        assert_eq!(topo.resolve_offset(49_152, &sizes), Err(BlockVolumeError::OutOfRange));
+
+        // BlockLayoutUpdate4 validation.
+        assert!(BlockLayoutUpdate4 { commit_list: vec![extent(0, 4096, 8192, BlockExtentState4::ReadWriteData)] }.validate(4096));
+        assert!(!BlockLayoutUpdate4 { commit_list: vec![extent(1, 4096, 8192, BlockExtentState4::ReadWriteData)] }.validate(4096));
+        assert!(!BlockLayoutUpdate4 { commit_list: vec![extent(0, 4096, 8192, BlockExtentState4::ReadData)] }.validate(4096));
     }
 }

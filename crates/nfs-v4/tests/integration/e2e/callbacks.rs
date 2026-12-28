@@ -107,7 +107,7 @@ async fn a_write_delegation_answers_cb_getattr() {
     assert_eq!(reply.u32("status"), k("NFS4ERR_BADHANDLE"));
 
     // The client has written 5,000 bytes it has not sent yet.
-    mux.events.set_delegated_attrs(&open.fh, DelegatedAttrs { size: 5000, change: 77 });
+    mux.events.set_delegated_attrs(&open.fh, DelegatedAttrs::write(5000, 77));
     let reply = server.callback(session, vec![getattr.clone()]).await.reply();
     assert_eq!(reply.u32("status"), 0);
     assert_eq!(reply.bitmap("resarray[1].opcbgetattr.resok4.obj_attributes.attrmask"), [(1 << 3) | (1 << 4)]);

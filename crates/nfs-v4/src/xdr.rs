@@ -85,6 +85,13 @@ impl<'a, W: Write> Enc<'a, W> {
         }
     }
 
+    /// Record an encoding error if none has occurred yet.
+    pub(crate) fn fail(&mut self, err: onc_xdr::Error) {
+        if self.err.is_none() {
+            self.err = Some(err);
+        }
+    }
+
     fn raw(&mut self, bytes: &[u8]) {
         if self.err.is_none() {
             match self.out.write_all(bytes) {
@@ -312,6 +319,16 @@ impl<'a, R: Read> Dec<'a, R> {
     /// Optional data (`T *x`).
     pub(crate) fn option<T>(&mut self, each: impl FnOnce(&mut Self) -> onc_xdr::Result<T>) -> onc_xdr::Result<Option<T>> {
         if self.bool()? { each(self).map(Some) } else { Ok(None) }
+    }
+
+    /// A counted array bounded at one element (`T x<1>`): count 0 or 1,
+    /// followed by the element when count is 1. Rejects counts above 1.
+    pub(crate) fn at_most_one<T>(&mut self, each: impl FnOnce(&mut Self) -> onc_xdr::Result<T>) -> onc_xdr::Result<Option<T>> {
+        match self.u32()? {
+            0 => Ok(None),
+            1 => each(self).map(Some),
+            other => Err(onc_xdr::Error::ObjectTooLarge(other as usize)),
+        }
     }
 }
 

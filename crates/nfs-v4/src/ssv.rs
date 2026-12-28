@@ -21,14 +21,20 @@
 //!
 //! [RFC 8881]: https://www.rfc-editor.org/rfc/rfc8881
 
+use std::collections::VecDeque;
+
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 
 use crate::ops::ArgOp;
 use crate::res::ResOpData;
-use crate::wire_v41::{SsvProtInfo4, SsvSpParms4};
+use crate::wire_v41::{SsvProtInfo4, SsvSpParms4, StateProtectOps4};
 use crate::xdr::{decode_exact, encode_to_vec};
+
+/// DER value octets of the SSV GSS mechanism OID
+/// (`1.3.6.1.4.1.28882.1.1`, RFC 8881 sec. 2.10.9).
+pub const SSV_MECH_OID: [u8; 10] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x81, 0xe1, 0x52, 0x01, 0x01];
 
 /// The arc 2.16.840.1.101.3.4 (NIST algorithms) in DER, which the hash and
 /// cipher OIDs below extend (RFC 4055 sec. 2.1, RFC 3565 sec. 4.1).
@@ -311,6 +317,10 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// A client's copy of the SSV, and the algorithms it is used with.
+///
+/// Retains up to `window` concurrent versions of the SSV (`spi_window`,
+/// RFC 8881 sec. 2.10.9 & 18.35.3) so tokens produced under a recent prior
+/// version remain verifiable while a `SET_SSV` is in flight.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ssv {
     hash: SsvHash,
@@ -318,33 +328,63 @@ pub struct Ssv {
     value: Vec<u8>,
     /// How many times `SET_SSV` has changed the SSV.
     sequence: u32,
+    /// Number of concurrent SSV versions kept (`spi_window`, at least 1).
+    window: u32,
+    /// Previous `(sequence, value)` entries retained within `window`
+    /// (oldest first, never including sequence 0).
+    history: VecDeque<(u32, Vec<u8>)>,
+    /// RPCSEC_GSS context handles granted by `EXCHANGE_ID` (`spi_handles`).
+    handles: Vec<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Ssv {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The value is a secret; say only what is not.
-        f.debug_struct("Ssv").field("hash", &self.hash).field("cipher", &self.cipher).field("len", &self.value.len()).field("sequence", &self.sequence).finish_non_exhaustive()
+        // The value and history are secrets; say only what is not.
+        f.debug_struct("Ssv").field("hash", &self.hash).field("cipher", &self.cipher).field("len", &self.value.len()).field("sequence", &self.sequence).field("window", &self.window).field("handles", &self.handles.len()).finish_non_exhaustive()
     }
 }
 
 impl Ssv {
-    /// The SSV of a client ID just created: `ssv_len` zero bytes (RFC 8881
-    /// sec. 18.47.3).
+    /// The SSV of a client ID just created: `ssv_len` zero bytes and a
+    /// version window of 1 (RFC 8881 sec. 18.47.3).
     #[must_use]
     pub fn new(hash: SsvHash, cipher: SsvCipher, ssv_len: u32) -> Self {
-        Self { hash, cipher, value: vec![0; ssv_len as usize], sequence: 0 }
+        Self::with_window(hash, cipher, ssv_len, 1)
+    }
+
+    /// Like [`new`](Self::new), retaining up to `window.max(1)` concurrent
+    /// SSV versions (`spi_window`, RFC 8881 sec. 18.35.3).
+    #[must_use]
+    pub fn with_window(hash: SsvHash, cipher: SsvCipher, ssv_len: u32, window: u32) -> Self {
+        Self { hash, cipher, value: vec![0; ssv_len as usize], sequence: 0, window: window.max(1), history: VecDeque::new(), handles: Vec::new() }
+    }
+
+    /// Build `SP4_SSV` parameters offering SHA-256 / SHA-384 / SHA-512 and
+    /// AES-256 / AES-192 / AES-128 (all compliant with RFC 8881 sec. 18.35.3
+    /// Table 21).
+    #[must_use]
+    pub fn default_sp_parms(ops: StateProtectOps4, window: u32, num_gss_handles: u32) -> SsvSpParms4 {
+        SsvSpParms4 { ops, hash_algs: vec![SsvHash::Sha256.oid().to_vec(), SsvHash::Sha384.oid().to_vec(), SsvHash::Sha512.oid().to_vec()], encr_algs: vec![SsvCipher::Aes256.oid().to_vec(), SsvCipher::Aes192.oid().to_vec(), SsvCipher::Aes128.oid().to_vec()], window: window.max(1), num_gss_handles }
     }
 
     /// The SSV for what `EXCHANGE_ID` asked and the server granted: the
     /// server's choices index the lists the client sent.
     ///
-    /// `None` when the server chose an algorithm this module does not have
-    /// or one the client never offered.
+    /// `None` when the server chose an algorithm this module does not have,
+    /// one the client never offered, a forbidden hash/cipher pairing
+    /// (RFC 8881 sec. 18.35.3 Table 21: hash shorter than cipher key), an
+    /// empty SSV length, or a `spi_window` outside `1..=asked.window`.
     #[must_use]
     pub fn negotiated(asked: &SsvSpParms4, granted: &SsvProtInfo4) -> Option<Self> {
+        if granted.ssv_len == 0 || granted.window == 0 || granted.window > asked.window {
+            return None;
+        }
         let hash = SsvHash::from_oid(asked.hash_algs.get(granted.hash_alg as usize)?)?;
         let cipher = SsvCipher::from_oid(asked.encr_algs.get(granted.encr_alg as usize)?)?;
-        Some(Self::new(hash, cipher, granted.ssv_len))
+        if hash.output_len() < cipher.key_len() {
+            return None;
+        }
+        Some(Self { hash, cipher, value: vec![0; granted.ssv_len as usize], sequence: 0, window: granted.window, history: VecDeque::new(), handles: granted.handles.clone() })
     }
 
     /// The hash in use.
@@ -378,14 +418,47 @@ impl Ssv {
         self.sequence
     }
 
+    /// Number of concurrent SSV versions kept (`spi_window`, at least 1).
+    #[must_use]
+    pub const fn window(&self) -> u32 {
+        self.window
+    }
+
+    /// RPCSEC_GSS context handles granted by `EXCHANGE_ID` (`spi_handles`).
+    #[must_use]
+    pub fn handles(&self) -> &[Vec<u8>] {
+        &self.handles
+    }
+
+    fn value_for_seq(&self, sequence: u32) -> Option<&[u8]> {
+        if sequence == 0 {
+            return None;
+        }
+        if sequence == self.sequence {
+            return Some(&self.value);
+        }
+        self.history.iter().rev().find(|(seq, _)| *seq == sequence).map(|(_, val)| val.as_slice())
+    }
+
+    fn subkey_from(&self, ssv_value: &[u8], which: SsvSubkey) -> Vec<u8> {
+        let mut key = self.hash.hmac(ssv_value, &which.as_u32().to_be_bytes());
+        key.truncate(self.cipher.key_len());
+        key
+    }
+
     /// A subkey: the HMAC of the XDR-encoded `ssv_subkey4` value under the
-    /// SSV, cut to the cipher's key length when longer (RFC 8881
+    /// current SSV, cut to the cipher's key length when longer (RFC 8881
     /// sec. 2.10.9).
     #[must_use]
     pub fn subkey(&self, which: SsvSubkey) -> Vec<u8> {
-        let mut key = self.hash.hmac(&self.value, &which.as_u32().to_be_bytes());
-        key.truncate(self.cipher.key_len());
-        key
+        self.subkey_from(&self.value, which)
+    }
+
+    /// A subkey derived from SSV version `sequence`, if that version is
+    /// still within the active window (and nonzero).
+    #[must_use]
+    pub fn subkey_for(&self, sequence: u32, which: SsvSubkey) -> Option<Vec<u8>> {
+        self.value_for_seq(sequence).map(|val| self.subkey_from(val, which))
     }
 
     /// `ssa_digest` for a `SET_SSV` sent behind `sequence`: the HMAC, under
@@ -418,6 +491,13 @@ impl Ssv {
     pub fn update(&mut self, ssa_ssv: &[u8]) -> bool {
         if ssa_ssv.len() != self.value.len() {
             return false;
+        }
+        let max_history = (self.window as usize).saturating_sub(1);
+        if self.sequence > 0 && max_history > 0 {
+            while self.history.len() >= max_history {
+                let _evicted = self.history.pop_front();
+            }
+            self.history.push_back((self.sequence, self.value.clone()));
         }
         for (byte, change) in self.value.iter_mut().zip(ssa_ssv) {
             *byte ^= change;
@@ -460,13 +540,13 @@ impl Ssv {
 
     /// The HMAC of a message integrity token: over `ssv_mic_plain_tkn4`,
     /// the SSV's version and the message.
-    fn mic_hmac(&self, subkey: SsvSubkey, message: &[u8]) -> Option<Vec<u8>> {
+    fn mic_hmac_with(&self, sequence: u32, ssv_value: &[u8], subkey: SsvSubkey, message: &[u8]) -> Option<Vec<u8>> {
         let plain = encode_to_vec(|e| {
-            e.u32(self.sequence);
+            e.u32(sequence);
             e.opaque(message);
         })
         .ok()?;
-        Some(self.hash.hmac(&self.subkey(subkey), &plain))
+        Some(self.hash.hmac(&self.subkey_from(ssv_value, subkey), &plain))
     }
 
     /// The message integrity token (`ssv_mic_tkn4`, what `GSS_GetMIC`
@@ -480,7 +560,7 @@ impl Ssv {
         if self.sequence == 0 {
             return None;
         }
-        let hmac = self.mic_hmac(SsvSubkey::MicFromClient, message)?;
+        let hmac = self.mic_hmac_with(self.sequence, &self.value, SsvSubkey::MicFromClient, message)?;
         encode_to_vec(|e| {
             e.u32(self.sequence);
             e.opaque(&hmac);
@@ -489,24 +569,19 @@ impl Ssv {
     }
 
     /// Whether `token` is the server's message integrity token for
-    /// `message`, made with this version of the SSV.
+    /// `message`, made with an SSV version inside the active window.
+    ///
+    /// Always returns `false` before the first `SET_SSV` (`ssv_seq == 0` is
+    /// forbidden by RFC 8881 sec. 2.10.9).
     #[must_use]
     pub fn verify_mic(&self, message: &[u8], token: &[u8]) -> bool {
-        // ssv_mic_tkn4: the SSV's version, then the HMAC as an opaque.
-        let Some((sequence, rest)) = token.split_first_chunk::<4>() else {
+        let Ok((sequence, hmac)) = decode_exact(token, |d| Ok((d.u32()?, d.opaque()?))) else {
             return false;
         };
-        let Some((len, hmac)) = rest.split_first_chunk::<4>() else {
+        let Some(ssv_value) = self.value_for_seq(sequence) else {
             return false;
         };
-        let len = u32::from_be_bytes(*len) as usize;
-        if u32::from_be_bytes(*sequence) != self.sequence || hmac.len() != len.next_multiple_of(4) {
-            return false;
-        }
-        let Some(hmac) = hmac.get(..len) else {
-            return false;
-        };
-        self.mic_hmac(SsvSubkey::MicFromServer, message).is_some_and(|expected| same(&expected, hmac))
+        self.mic_hmac_with(sequence, ssv_value, SsvSubkey::MicFromServer, message).is_some_and(|expected| same(&expected, &hmac))
     }
 
     /// The sealed token (`ssv_seal_cipher_tkn4`, what `GSS_Wrap` emits)
@@ -528,10 +603,10 @@ impl Ssv {
         self.seal_as(SsvSubkey::SealFromClient, SsvSubkey::MicFromClient, message, confounder, iv)
     }
 
-    /// The message in `token`, a sealed token the server made with this
-    /// version of the SSV.
+    /// The message in `token`, a sealed token the server made with an SSV
+    /// version inside the active window.
     ///
-    /// `None` when it is not one: made with another version of the SSV,
+    /// `None` when it is not one: made with a version outside the window,
     /// not whole blocks, failing its HMAC, or not holding a well-formed
     /// `ssv_seal_plain_tkn4`. Nothing decrypted is looked at before the
     /// HMAC over it has been checked.
@@ -572,11 +647,9 @@ impl Ssv {
 
     fn unseal_as(&self, seal: SsvSubkey, mic: SsvSubkey, token: &[u8]) -> Option<Vec<u8>> {
         let (sequence, iv, encrypted, hmac) = decode_exact(token, |d| Ok((d.u32()?, d.opaque()?, d.opaque()?, d.opaque()?))).ok()?;
-        if self.sequence == 0 || sequence != self.sequence {
-            return None;
-        }
-        let plain = self.cipher.cbc_decrypt(&self.subkey(seal), iv.try_into().ok()?, &encrypted)?;
-        if !same(&self.hash.hmac(&self.subkey(mic), &plain), &hmac) {
+        let ssv_value = self.value_for_seq(sequence)?;
+        let plain = self.cipher.cbc_decrypt(&self.subkey_from(ssv_value, seal), iv.try_into().ok()?, &encrypted)?;
+        if !same(&self.hash.hmac(&self.subkey_from(ssv_value, mic), &plain), &hmac) {
             return None;
         }
         let (inner_sequence, message) = decode_exact(&plain, |d| {
@@ -666,8 +739,8 @@ mod tests {
 
     #[test]
     fn the_server_s_choices_index_what_the_client_offered() {
-        let asked = SsvSpParms4 { ops: crate::wire_v41::StateProtectOps4::default(), hash_algs: vec![SsvHash::Sha512.oid().to_vec(), SsvHash::Sha256.oid().to_vec()], encr_algs: vec![SsvCipher::Aes256.oid().to_vec(), SsvCipher::Aes128.oid().to_vec()], window: 4, num_gss_handles: 0 };
-        let granted = |hash_alg, encr_alg| SsvProtInfo4 { ops: crate::wire_v41::StateProtectOps4::default(), hash_alg, encr_alg, ssv_len: 24, window: 4, handles: Vec::new() };
+        let asked = SsvSpParms4 { ops: StateProtectOps4::default(), hash_algs: vec![SsvHash::Sha512.oid().to_vec(), SsvHash::Sha256.oid().to_vec()], encr_algs: vec![SsvCipher::Aes256.oid().to_vec(), SsvCipher::Aes128.oid().to_vec()], window: 4, num_gss_handles: 0 };
+        let granted = |hash_alg, encr_alg| SsvProtInfo4 { ops: StateProtectOps4::default(), hash_alg, encr_alg, ssv_len: 24, window: 4, handles: Vec::new() };
         let ssv = Ssv::negotiated(&asked, &granted(1, 1)).unwrap();
         assert_eq!((ssv.hash(), ssv.cipher(), ssv.len(), ssv.sequence(), ssv.is_empty()), (SsvHash::Sha256, SsvCipher::Aes128, 24, 0, false));
         assert_eq!(Ssv::negotiated(&asked, &granted(2, 0)), None, "an index past the offer");
@@ -847,5 +920,69 @@ mod tests {
         let mut short = Ssv::new(SsvHash::Sha224, SsvCipher::Aes256, 28);
         assert!(short.update(&[1; 28]));
         assert_eq!(short.seal(b"x", b"", [0; BLOCK_LEN]), None);
+    }
+
+    #[test]
+    fn verify_mic_rejects_sequence_zero() {
+        // RFC 8881 sec. 2.10.9: no SSV tokens are valid before the first SET_SSV.
+        let ssv = Ssv::new(SsvHash::Sha256, SsvCipher::Aes256, 32);
+        let plain = [0, 0, 0, 0, 0, 0, 0, 5, b'h', b'e', b'l', b'l', b'o', 0, 0, 0];
+        let hmac = SsvHash::Sha256.hmac(&ssv.subkey(SsvSubkey::MicFromServer), &plain);
+        let forged_zero = [[0, 0, 0, 0, 0, 0, 0, 32].as_slice(), &hmac].concat();
+        assert!(!ssv.verify_mic(b"hello", &forged_zero));
+        assert_eq!(ssv.subkey_for(0, SsvSubkey::MicFromServer), None);
+    }
+
+    #[test]
+    fn ssv_window_retains_recent_versions_and_evicts_older_ones() {
+        let mut ssv = Ssv::with_window(SsvHash::Sha256, SsvCipher::Aes256, 16, 2);
+        assert_eq!(ssv.window(), 2);
+        assert!(ssv.update(&[0x11; 16])); // seq 1
+        let plain1 = encode_to_vec(|e| {
+            e.u32(1);
+            e.opaque(b"msg1");
+        })
+        .unwrap();
+        let mic1 = encode_to_vec(|e| {
+            e.u32(1);
+            e.opaque(&SsvHash::Sha256.hmac(&ssv.subkey(SsvSubkey::MicFromServer), &plain1));
+        })
+        .unwrap();
+        let sealed1 = ssv.seal_as(SsvSubkey::SealFromServer, SsvSubkey::MicFromServer, b"msg1", b"c", [1; BLOCK_LEN]).unwrap();
+
+        // Advance to seq 2: seq 1 is still inside the 2-version window.
+        assert!(ssv.update(&[0x22; 16]));
+        assert!(ssv.verify_mic(b"msg1", &mic1));
+        assert_eq!(ssv.unseal(&sealed1).as_deref(), Some(b"msg1".as_slice()));
+        assert!(ssv.subkey_for(1, SsvSubkey::MicFromServer).is_some());
+
+        // Advance to seq 3: seq 1 falls outside the 2-version window.
+        assert!(ssv.update(&[0x33; 16]));
+        assert!(!ssv.verify_mic(b"msg1", &mic1));
+        assert_eq!(ssv.unseal(&sealed1), None);
+        assert!(ssv.subkey_for(1, SsvSubkey::MicFromServer).is_none());
+        assert!(ssv.subkey_for(2, SsvSubkey::MicFromServer).is_some());
+    }
+
+    #[test]
+    fn negotiated_validates_table_21_window_and_length() {
+        let asked = Ssv::default_sp_parms(StateProtectOps4::default(), 3, 2);
+        let ok_grant = SsvProtInfo4 { ops: StateProtectOps4::default(), hash_alg: 0, encr_alg: 0, ssv_len: 32, window: 2, handles: vec![vec![1, 2]] };
+        let ssv = Ssv::negotiated(&asked, &ok_grant).unwrap();
+        assert_eq!((ssv.window(), ssv.handles()), (2, &[vec![1, 2]][..]));
+
+        // Zero ssv_len, zero window, or window > asked.window are refused.
+        assert_eq!(Ssv::negotiated(&asked, &SsvProtInfo4 { ssv_len: 0, ..ok_grant.clone() }), None);
+        assert_eq!(Ssv::negotiated(&asked, &SsvProtInfo4 { window: 0, ..ok_grant.clone() }), None);
+        assert_eq!(Ssv::negotiated(&asked, &SsvProtInfo4 { window: 4, ..ok_grant }), None);
+
+        // RFC 8881 Table 21: SHA-224 (28 bytes) MUST NOT combine with AES-256 (32 bytes).
+        let bad_pair_offer = SsvSpParms4 { ops: StateProtectOps4::default(), hash_algs: vec![SsvHash::Sha224.oid().to_vec()], encr_algs: vec![SsvCipher::Aes256.oid().to_vec()], window: 1, num_gss_handles: 0 };
+        let bad_pair_grant = SsvProtInfo4 { ops: StateProtectOps4::default(), hash_alg: 0, encr_alg: 0, ssv_len: 28, window: 1, handles: Vec::new() };
+        assert_eq!(Ssv::negotiated(&bad_pair_offer, &bad_pair_grant), None);
+
+        // SSV mechanism OID check.
+        let sec = crate::wire::SecInfoEntry { flavor: crate::wire::RPCSEC_GSS, gss_oid: Some(SSV_MECH_OID.to_vec()), gss_qop: Some(0), gss_service: Some(crate::wire::RPC_GSS_SVC_INTEGRITY) };
+        assert!(sec.is_ssv_mech());
     }
 }

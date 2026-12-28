@@ -178,7 +178,7 @@ pub const OP_REMOVEXATTR: u32 = 75;
 /// `LAYOUT_WCC` (RFC 9766 sec. 3). Operation 76 is unassigned.
 pub const OP_LAYOUT_WCC: u32 = 77;
 
-/// ILLEGAL (RFC 7530 sec. 16.39): what a server answers an unknown
+/// ILLEGAL (RFC 7530 sec. 16.38): what a server answers an unknown
 /// operation number with.
 pub const OP_ILLEGAL: u32 = 10044;
 
@@ -527,8 +527,9 @@ pub enum ArgOp {
         /// Device notifications wanted (`NOTIFY_DEVICEID4_*` bits).
         notify_types: Vec<u32>,
     },
-    /// GETDEVICELIST (op 48): the pNFS devices of a file system. Dropped
-    /// from the protocol by RFC 8881; kept for older servers.
+    /// GETDEVICELIST (op 48): the pNFS devices of a file system. Optional in
+    /// NFSv4.1 (RFC 8881 sec. 18.41), Mandatory-Not-to-Implement in NFSv4.2
+    /// (RFC 7862 sec. 14.2); kept for NFSv4.1 servers and probing.
     Getdevicelist {
         /// The layout type.
         layout_type: LayoutType4,
@@ -909,10 +910,59 @@ impl ArgOp {
         }
     }
 
-    /// The first minor version that defines the operation: 0, 1 or 2.
+    /// The first minor version that defines the operation and its arguments:
+    /// 0, 1 or 2.
     #[must_use]
-    pub const fn min_minor_version(&self) -> u32 {
-        min_minor_version(self.opcode())
+    pub fn min_minor_version(&self) -> u32 {
+        use crate::wire::{CreateHow4, OPEN4_SHARE_ACCESS_BOTH, OpenDelegationType4};
+        use crate::wire_v41::{EXCHGID4_FLAG_SUPP_FENCE_OPS, OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS, OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION};
+        use crate::wire_v42::{ACCESS4_XALIST, ACCESS4_XAREAD, ACCESS4_XAWRITE};
+
+        const V42_WANT_BITS: u32 = OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS | OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION;
+
+        let attrs_min = |req: &AttrRequest| -> u32 {
+            req.numbers().fold(0u32, |acc, n| {
+                let v = if n >= 77 { 2 } else { u32::from(n >= 56) };
+                acc.max(v)
+            })
+        };
+
+        let op_min = min_minor_version(self.opcode());
+        let arg_min = match self {
+            Self::Access { access } if access & (ACCESS4_XAREAD | ACCESS4_XAWRITE | ACCESS4_XALIST) != 0 => 2,
+            Self::ExchangeId { flags, .. } if flags & EXCHGID4_FLAG_SUPP_FENCE_OPS != 0 => 2,
+            Self::Layoutreturn { layoutreturn: LayoutReturn4::File(f), .. } if f.stateid.is_anonymous() => 2,
+            Self::WantDelegation { want, claim } => {
+                if want & V42_WANT_BITS != 0 || matches!(claim, DelegClaim4::Previous(OpenDelegationType4::ReadAttrsDeleg | OpenDelegationType4::WriteAttrsDeleg)) {
+                    2
+                } else {
+                    1
+                }
+            },
+            Self::Open { share_access, openhow, claim, .. } => {
+                let mut v = 0u32;
+                if share_access & V42_WANT_BITS != 0 {
+                    v = 2;
+                } else if share_access & !OPEN4_SHARE_ACCESS_BOTH != 0 {
+                    v = v.max(1);
+                }
+                match claim {
+                    OpenClaim4::Previous(OpenDelegationType4::ReadAttrsDeleg | OpenDelegationType4::WriteAttrsDeleg) => v = 2,
+                    OpenClaim4::Fh | OpenClaim4::DelegCurFh(_) | OpenClaim4::DelegPrevFh | OpenClaim4::Previous(OpenDelegationType4::NoneExt) => v = v.max(1),
+                    _ => {},
+                }
+                match openhow {
+                    OpenFlag4::Create(CreateHow4::Exclusive41 { attrs, .. }) => v = v.max(1).max(attrs_min(&attrs.bitmap)),
+                    OpenFlag4::Create(CreateHow4::Unchecked(attrs) | CreateHow4::Guarded(attrs)) => v = v.max(attrs_min(&attrs.bitmap)),
+                    OpenFlag4::NoCreate | OpenFlag4::Create(CreateHow4::Exclusive(_)) => {},
+                }
+                v
+            },
+            Self::Getattr(req) | Self::Readdir { attr_request: req, .. } => attrs_min(req),
+            Self::Setattr { obj_attributes, .. } | Self::Create { createattrs: obj_attributes, .. } | Self::Verify { obj_attributes } | Self::Nverify { obj_attributes } => attrs_min(&obj_attributes.bitmap),
+            _ => 0,
+        };
+        op_min.max(arg_min)
     }
 
     /// Whether NFSv4.1 removed the operation (RFC 8881 sec. 18): the
@@ -922,38 +972,60 @@ impl ArgOp {
         matches!(self, Self::OpenConfirm { .. } | Self::Renew { .. } | Self::Setclientid { .. } | Self::SetclientidConfirm { .. } | Self::ReleaseLockowner { .. })
     }
 
+    /// Whether NFSv4.2 forbids the operation (`MNI`, RFC 7862 sec. 13-14):
+    /// everything removed in NFSv4.1 plus `GETDEVICELIST` (RFC 7862 sec. 14.2).
+    #[must_use]
+    pub const fn removed_in_v42(&self) -> bool {
+        self.removed_in_v41() || matches!(self, Self::Getdevicelist { .. })
+    }
+
     /// Whether running the operation twice differs from running it once.
     ///
     /// These are the operations whose reply a session's reply cache must
     /// keep (RFC 8881 sec. 2.10.6.1.3): replayed without the cached reply,
-    /// a second CREATE fails where the first succeeded and a second OPEN
-    /// takes a second share. Reads, lookups, and writes of the same bytes to
-    /// the same place are safe to run again.
+    /// a second CREATE fails where the first succeeded, a second OPEN takes
+    /// a second share, a second LAYOUTGET advances the layout stateid, and a
+    /// second `WRITE_SAME` starts a second background offload. Reads,
+    /// lookups, and plain writes of the same bytes to the same place are
+    /// safe to run again.
     #[must_use]
     pub const fn is_non_idempotent(&self) -> bool {
         matches!(
             self,
             Self::Close { .. }
                 | Self::Create { .. }
+                | Self::Delegpurge { .. }
                 | Self::Delegreturn { .. }
                 | Self::Link { .. }
                 | Self::Lock { .. }
                 | Self::Locku { .. }
                 | Self::Open { .. }
+                | Self::Openattr { createdir: true }
                 | Self::OpenConfirm { .. }
                 | Self::OpenDowngrade { .. }
                 | Self::Remove { .. }
                 | Self::Rename { .. }
                 | Self::Setattr { .. }
+                | Self::BackchannelCtl { .. }
+                | Self::ExchangeId { .. }
+                | Self::CreateSession { .. }
+                | Self::DestroySession { .. }
+                | Self::DestroyClientid { .. }
                 | Self::FreeStateid { .. }
+                | Self::GetDirDelegation { .. }
                 | Self::Layoutcommit { .. }
+                | Self::Layoutget { .. }
                 | Self::Layoutreturn { .. }
                 | Self::SetSsv { .. }
                 | Self::WantDelegation { .. }
-                | Self::GetDirDelegation { .. }
+                | Self::ReclaimComplete { .. }
+                | Self::Allocate { .. }
                 | Self::Copy { .. }
                 | Self::CopyNotify { .. }
+                | Self::Deallocate { .. }
                 | Self::OffloadCancel { .. }
+                | Self::WriteSame { .. }
+                | Self::Clone { .. }
                 | Self::Setxattr { .. }
                 | Self::Removexattr { .. }
         )
@@ -1290,7 +1362,7 @@ impl Pack for ArgOp {
 // COMPOUND
 // ---------------------------------------------------------------------------
 
-/// A COMPOUND request (`COMPOUND4args`, RFC 7530 sec. 16.2).
+/// A COMPOUND request (`COMPOUND4args`, RFC 7530 sec. 15.2).
 ///
 /// The server runs the operations in order against a current filehandle
 /// they change as they go, and stops at the first that fails.
@@ -1621,11 +1693,77 @@ impl CompoundBuilder {
         self.op(ArgOp::ExchangeId { client_verifier, client_ownerid: client_owner.as_bytes().to_vec(), flags: 0, state_protect: StateProtect4A::None, impl_id: None })
     }
 
+    /// `BACKCHANNEL_CTL`: update callback program and credentials (NFSv4.1).
+    #[must_use]
+    pub fn backchannel_ctl(self, cb_program: u32, sec_parms: Vec<CallbackSecParms4>) -> Self {
+        self.op(ArgOp::BackchannelCtl { cb_program, sec_parms })
+    }
+
+    /// `BIND_CONN_TO_SESSION`: associate this connection with a session (NFSv4.1).
+    #[must_use]
+    pub fn bind_conn_to_session(self, sessionid: SessionId4, dir: ChannelDirFromClient4, use_rdma: bool) -> Self {
+        self.op(ArgOp::BindConnToSession { sessionid, dir, use_rdma })
+    }
+
+    /// `CREATE_SESSION`: create a session for `clientid` (NFSv4.1).
+    #[must_use]
+    pub fn create_session(self, clientid: u64, sequence: u32, flags: u32, fore_chan: ChannelAttrs4, back_chan: ChannelAttrs4, cb_program: u32, sec_parms: Vec<CallbackSecParms4>) -> Self {
+        self.op(ArgOp::CreateSession { clientid, sequence, flags, fore_chan, back_chan, cb_program, sec_parms })
+    }
+
+    /// `DESTROY_SESSION`: destroy a session (NFSv4.1).
+    #[must_use]
+    pub fn destroy_session(self, sessionid: SessionId4) -> Self {
+        self.op(ArgOp::DestroySession { sessionid })
+    }
+
+    /// `FREE_STATEID`: free a stateid on the server (NFSv4.1).
+    #[must_use]
+    pub fn free_stateid(self, stateid: Stateid4) -> Self {
+        self.op(ArgOp::FreeStateid { stateid })
+    }
+
+    /// `GET_DIR_DELEGATION`: request a directory delegation (NFSv4.1).
+    #[must_use]
+    pub fn get_dir_delegation(self, signal_deleg_avail: bool, notification_types: Vec<u32>, child_attr_delay: NfsTime4, dir_attr_delay: NfsTime4, child_attributes: Vec<u32>, dir_attributes: Vec<u32>) -> Self {
+        self.op(ArgOp::GetDirDelegation { signal_deleg_avail, notification_types, child_attr_delay, dir_attr_delay, child_attributes, dir_attributes })
+    }
+
     /// SEQUENCE: name the session and slot (NFSv4.1). Must be the first
     /// operation.
     #[must_use]
     pub fn sequence(self, sessionid: SessionId4, sequenceid: u32, slotid: u32, highest_slotid: u32, cachethis: bool) -> Self {
         self.op(ArgOp::Sequence { sessionid, sequenceid, slotid, highest_slotid, cachethis })
+    }
+
+    /// `SET_SSV`: update the secret state verifier (NFSv4.1).
+    #[must_use]
+    pub fn set_ssv(self, ssv: Vec<u8>, digest: Vec<u8>) -> Self {
+        self.op(ArgOp::SetSsv { ssv, digest })
+    }
+
+    /// `TEST_STATEID`: check validity of stateids (NFSv4.1).
+    #[must_use]
+    pub fn test_stateid(self, stateids: Vec<Stateid4>) -> Self {
+        self.op(ArgOp::TestStateid { stateids })
+    }
+
+    /// `WANT_DELEGATION`: ask for a delegation without opening (NFSv4.1).
+    #[must_use]
+    pub fn want_delegation(self, want: u32, claim: DelegClaim4) -> Self {
+        self.op(ArgOp::WantDelegation { want, claim })
+    }
+
+    /// `DESTROY_CLIENTID`: destroy a client ID with no sessions (NFSv4.1).
+    #[must_use]
+    pub fn destroy_clientid(self, clientid: u64) -> Self {
+        self.op(ArgOp::DestroyClientid { clientid })
+    }
+
+    /// `RECLAIM_COMPLETE`: signal completion of state reclaim (NFSv4.1).
+    #[must_use]
+    pub fn reclaim_complete(self, one_fs: bool) -> Self {
+        self.op(ArgOp::ReclaimComplete { one_fs })
     }
 
     /// GETDEVICEINFO: how to reach a pNFS device (NFSv4.1).
@@ -1638,6 +1776,132 @@ impl CompoundBuilder {
     #[must_use]
     pub fn getdevicelist(self, layout_type: LayoutType4) -> Self {
         self.op(ArgOp::Getdevicelist { layout_type, maxdevices: 256, cookie: 0, cookieverf: [0; 8] })
+    }
+
+    /// `LAYOUTGET`: obtain a pNFS layout segment (NFSv4.1).
+    #[must_use]
+    pub fn layoutget(self, signal_layout_avail: bool, layout_type: LayoutType4, iomode: LayoutIoMode4, offset: u64, length: u64, minlength: u64, stateid: Stateid4, maxcount: u32) -> Self {
+        self.op(ArgOp::Layoutget { signal_layout_avail, layout_type, iomode, offset, length, minlength, stateid, maxcount })
+    }
+
+    /// `LAYOUTCOMMIT`: commit metadata after pNFS writes (NFSv4.1).
+    #[must_use]
+    pub fn layoutcommit(self, offset: u64, length: u64, reclaim: bool, stateid: Stateid4, last_write_offset: Option<u64>, time_modify: Option<NfsTime4>, layoutupdate: LayoutUpdate4) -> Self {
+        self.op(ArgOp::Layoutcommit { offset, length, reclaim, stateid, last_write_offset, time_modify, layoutupdate })
+    }
+
+    /// `LAYOUTRETURN`: return pNFS layouts (NFSv4.1).
+    #[must_use]
+    pub fn layoutreturn(self, reclaim: bool, layout_type: LayoutType4, iomode: LayoutIoMode4, layoutreturn: LayoutReturn4) -> Self {
+        self.op(ArgOp::Layoutreturn { reclaim, layout_type, iomode, layoutreturn })
+    }
+
+    /// `ALLOCATE`: preallocate space for a byte range (NFSv4.2).
+    #[must_use]
+    pub fn allocate(self, stateid: Stateid4, offset: u64, length: u64) -> Self {
+        self.op(ArgOp::Allocate { stateid, offset, length })
+    }
+
+    /// `COPY`: server-side copy from saved FH to current FH (NFSv4.2).
+    #[must_use]
+    pub fn copy(self, src_stateid: Stateid4, dst_stateid: Stateid4, src_offset: u64, dst_offset: u64, count: u64, consecutive: bool, synchronous: bool, source_server: Vec<Netloc4>) -> Self {
+        self.op(ArgOp::Copy { src_stateid, dst_stateid, src_offset, dst_offset, count, consecutive, synchronous, source_server })
+    }
+
+    /// `COPY_NOTIFY`: authorize inter-server copy from source server (NFSv4.2).
+    #[must_use]
+    pub fn copy_notify(self, src_stateid: Stateid4, destination_server: Netloc4) -> Self {
+        self.op(ArgOp::CopyNotify { src_stateid, destination_server })
+    }
+
+    /// `DEALLOCATE`: punch a hole in a file (NFSv4.2).
+    #[must_use]
+    pub fn deallocate(self, stateid: Stateid4, offset: u64, length: u64) -> Self {
+        self.op(ArgOp::Deallocate { stateid, offset, length })
+    }
+
+    /// `IO_ADVISE`: pass I/O usage hints (NFSv4.2).
+    #[must_use]
+    pub fn io_advise(self, stateid: Stateid4, offset: u64, count: u64, hints: Vec<u32>) -> Self {
+        self.op(ArgOp::IoAdvise { stateid, offset, count, hints })
+    }
+
+    /// `LAYOUTERROR`: report pNFS data server errors (NFSv4.2).
+    #[must_use]
+    pub fn layouterror(self, offset: u64, length: u64, stateid: Stateid4, errors: Vec<DeviceError4>) -> Self {
+        self.op(ArgOp::Layouterror { offset, length, stateid, errors })
+    }
+
+    /// `LAYOUTSTATS`: report pNFS layout I/O statistics (NFSv4.2).
+    #[must_use]
+    pub fn layoutstats(self, offset: u64, length: u64, stateid: Stateid4, read: IoInfo4, write: IoInfo4, deviceid: DeviceId4, layoutupdate: LayoutUpdate4) -> Self {
+        self.op(ArgOp::Layoutstats { offset, length, stateid, read, write, deviceid, layoutupdate })
+    }
+
+    /// `OFFLOAD_CANCEL`: cancel an asynchronous offload or `COPY_NOTIFY` (NFSv4.2).
+    #[must_use]
+    pub fn offload_cancel(self, stateid: Stateid4) -> Self {
+        self.op(ArgOp::OffloadCancel { stateid })
+    }
+
+    /// `OFFLOAD_STATUS`: query progress of an asynchronous offload (NFSv4.2).
+    #[must_use]
+    pub fn offload_status(self, stateid: Stateid4) -> Self {
+        self.op(ArgOp::OffloadStatus { stateid })
+    }
+
+    /// `READ_PLUS`: sparse-aware read returning data and hole extents (NFSv4.2).
+    #[must_use]
+    pub fn read_plus(self, stateid: Stateid4, offset: u64, count: u32) -> Self {
+        self.op(ArgOp::ReadPlus { stateid, offset, count })
+    }
+
+    /// `SEEK`: find next data or hole offset (NFSv4.2).
+    #[must_use]
+    pub fn seek(self, stateid: Stateid4, offset: u64, what: DataContent4) -> Self {
+        self.op(ArgOp::Seek { stateid, offset, what })
+    }
+
+    /// `WRITE_SAME`: write a repeated application data block pattern (NFSv4.2).
+    #[must_use]
+    pub fn write_same(self, stateid: Stateid4, stable: StableHow4, adb: AppDataBlock4) -> Self {
+        self.op(ArgOp::WriteSame { stateid, stable, adb })
+    }
+
+    /// `CLONE`: share blocks from saved FH into current FH (NFSv4.2).
+    #[must_use]
+    pub fn clone_range(self, src_stateid: Stateid4, dst_stateid: Stateid4, src_offset: u64, dst_offset: u64, count: u64) -> Self {
+        self.op(ArgOp::Clone { src_stateid, dst_stateid, src_offset, dst_offset, count })
+    }
+
+    /// `GETXATTR`: read an extended attribute (RFC 8276, NFSv4.2).
+    #[must_use]
+    pub fn getxattr(self, name: &str) -> Self {
+        self.op(ArgOp::Getxattr { name: name.to_owned() })
+    }
+
+    /// `SETXATTR`: write an extended attribute (RFC 8276, NFSv4.2).
+    #[must_use]
+    pub fn setxattr(self, option: SetxattrOption4, key: &str, value: Vec<u8>) -> Self {
+        self.op(ArgOp::Setxattr { option, key: key.to_owned(), value })
+    }
+
+    /// `LISTXATTRS`: list extended attribute names (RFC 8276, NFSv4.2).
+    #[must_use]
+    pub fn listxattrs(self, cookie: u64, maxcount: u32) -> Self {
+        self.op(ArgOp::Listxattrs { cookie, maxcount })
+    }
+
+    /// `REMOVEXATTR`: delete an extended attribute (RFC 8276, NFSv4.2).
+    #[must_use]
+    pub fn removexattr(self, name: &str) -> Self {
+        self.op(ArgOp::Removexattr { name: name.to_owned() })
+    }
+
+    /// `LAYOUT_WCC`: report data-server weak cache consistency attributes (RFC 9766, NFSv4.2).
+    #[must_use]
+    pub fn layout_wcc(self, stateid: Stateid4, layout_type: LayoutType4, body: Vec<u8>) -> Self {
+        self.op(ArgOp::LayoutWcc { stateid, layout_type, body })
     }
 
     /// ILLEGAL: an operation number no server implements.

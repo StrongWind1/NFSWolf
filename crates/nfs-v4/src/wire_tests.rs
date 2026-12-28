@@ -3538,21 +3538,23 @@ fn nfs4_file_info_from_empty_fattr4_decoded() {
 
 #[test]
 fn nfs4_dir_entry_construction() {
-    let entry = Nfs4DirEntry { name: "test.txt".to_owned(), cookie: 42, fh: Some(vec![0xDE, 0xAD]), info: Some(Nfs4FileInfo { ftype: Some(Nfs4FileType::Regular), size: Some(1024), ..Nfs4FileInfo::default() }) };
+    let entry = Nfs4DirEntry { name: "test.txt".to_owned(), cookie: 42, fh: Some(vec![0xDE, 0xAD]), info: Some(Nfs4FileInfo { ftype: Some(Nfs4FileType::Regular), size: Some(1024), ..Nfs4FileInfo::default() }), rdattr_error: None };
     assert_eq!(entry.name, "test.txt");
     assert_eq!(entry.cookie, 42);
     assert_eq!(entry.fh.as_deref(), Some(&[0xDE, 0xAD][..]));
     assert_eq!(entry.info.as_ref().unwrap().ftype, Some(Nfs4FileType::Regular));
     assert_eq!(entry.info.as_ref().unwrap().size, Some(1024));
+    assert!(entry.rdattr_error.is_none());
 }
 
 #[test]
 fn nfs4_dir_entry_without_optional_fields() {
-    let entry = Nfs4DirEntry { name: "bare".to_owned(), cookie: 0, fh: None, info: None };
+    let entry = Nfs4DirEntry { name: "bare".to_owned(), cookie: 0, fh: None, info: None, rdattr_error: None };
     assert_eq!(entry.name, "bare");
     assert_eq!(entry.cookie, 0);
     assert!(entry.fh.is_none());
     assert!(entry.info.is_none());
+    assert!(entry.rdattr_error.is_none());
 }
 
 /// maxread and maxwrite are attributes 30 and 31, both uint64.
@@ -3896,3 +3898,105 @@ fn io_advise_decoder() {
 // -----------------------------------------------------------------------
 // Full encode→decode integration tests (multi-op COMPOUNDs)
 // -----------------------------------------------------------------------
+
+#[test]
+fn netaddr4_validates_netid_and_address_family() {
+    let v4: std::net::SocketAddr = "192.0.2.10:2049".parse().unwrap();
+    let v6: std::net::SocketAddr = "[2001:db8::1]:2049".parse().unwrap();
+    assert_eq!(Netaddr4::from_socket_addr_with_netid(v4, "rdma").to_socket_addr(), Some(v4));
+    assert_eq!(Netaddr4::from_socket_addr_with_netid(v6, "rdma6").to_socket_addr(), Some(v6));
+    // Mismatched netid/family or unknown netid returns None.
+    assert_eq!(Netaddr4 { netid: "tcp".to_owned(), addr: "2001:db8::1.8.1".to_owned() }.to_socket_addr(), None);
+    assert_eq!(Netaddr4 { netid: "tcp6".to_owned(), addr: "192.0.2.10.8.1".to_owned() }.to_socket_addr(), None);
+    assert_eq!(Netaddr4 { netid: "unix".to_owned(), addr: "192.0.2.10.8.1".to_owned() }.to_socket_addr(), None);
+}
+
+#[test]
+fn stateid4_special_constants_and_modular_seqid_order() {
+    use std::cmp::Ordering;
+    assert!(Stateid4::ANONYMOUS.is_anonymous() && Stateid4::ANONYMOUS.is_special());
+    assert!(Stateid4::READ_BYPASS.is_read_bypass() && Stateid4::READ_BYPASS.is_special());
+    assert!(Stateid4::CURRENT.is_current() && Stateid4::CURRENT.is_special());
+    assert_eq!(Stateid4::INVALID.seqid, u32::MAX);
+    assert_eq!(Stateid4::next_seqid(u32::MAX), 1);
+    assert_eq!(Stateid4::cmp_seqid(1, u32::MAX), Ordering::Greater);
+    assert_eq!(Stateid4::cmp_seqid(u32::MAX, 1), Ordering::Less);
+    assert_eq!(Stateid4::cmp_seqid(5, 5), Ordering::Equal);
+    let sid = Stateid4 { seqid: 7, other: [3; 12] };
+    assert!(!sid.is_special());
+    assert_eq!(sid.with_zero_seqid(), Stateid4 { seqid: 0, other: [3; 12] });
+}
+
+#[test]
+fn fs4_locations_seclabel_secinfo_status_and_state_protect_helpers() {
+    let locs = Fs4Locations { fs_root: Fs4Pathname(vec!["export".to_owned(), "data".to_owned()]), locations: vec![Fs4Location { servers: vec!["192.0.2.10:2049".to_owned(), String::new()], rootpath: Fs4Pathname(vec!["vol1".to_owned()]) }] };
+    assert_eq!(locs.translate_path(&["export", "data", "sub", "file"], &locs.locations[0]), Some(vec!["vol1".to_owned(), "sub".to_owned(), "file".to_owned()]));
+    assert_eq!(locs.translate_path(&["other"], &locs.locations[0]), None);
+    assert_eq!(Fs4Locations::resolved_servers(&locs.locations[0], "current.example"), ["192.0.2.10:2049", "current.example"]);
+
+    // SecLabel4 Pack/Unpack and as_str.
+    let label = SecLabel4 { lfs: 1, pi: 2, label: b"system_u:object_r:nfs_t:s0".to_vec() };
+    assert_eq!(label.as_str(), Some("system_u:object_r:nfs_t:s0"));
+    let mut buf = Vec::new();
+    let _ = label.pack(&mut buf).unwrap();
+    assert_eq!(SecLabel4::unpack(&mut buf.as_slice()).unwrap().0, label);
+
+    // SecInfoEntry krb5/krb5i/krb5p predicates.
+    let krb = |svc| SecInfoEntry { flavor: RPCSEC_GSS, gss_oid: Some(KRB5_MECH_OID.to_vec()), gss_qop: Some(0), gss_service: Some(svc) };
+    assert!(krb(RPC_GSS_SVC_NONE).is_krb5());
+    assert!(krb(RPC_GSS_SVC_INTEGRITY).is_krb5i());
+    assert!(krb(RPC_GSS_SVC_PRIVACY).is_krb5p());
+
+    // Nfs4Status updated classification predicates and Pack/Unpack.
+    assert!(Nfs4Status::DelegRevoked.is_stateid_error());
+    assert!(Nfs4Status::CompleteAlready.is_grace_error());
+    assert!(Nfs4Status::Moved.is_migration_error() && Nfs4Status::LeaseMoved.is_migration_error());
+    assert!(Nfs4Status::BadLabel.is_label_error() && Nfs4Status::WrongLfs.is_label_error());
+    assert!(Nfs4Status::NoXattr.is_xattr_error() && Nfs4Status::Xattr2Big.is_xattr_error());
+    let mut sbuf = Vec::new();
+    let _ = Nfs4Status::NoXattr.pack(&mut sbuf).unwrap();
+    assert_eq!(Nfs4Status::unpack(&mut sbuf.as_slice()).unwrap().0, Nfs4Status::NoXattr);
+
+    // StateProtectOps4 helpers.
+    let ops = crate::wire_v41::StateProtectOps4::recommended();
+    assert!(ops.enforces(OP_EXCHANGE_ID) && ops.enforces(OP_CREATE_SESSION) && ops.enforces(OP_DESTROY_SESSION));
+    assert!(!ops.enforces(OP_GETATTR));
+
+    // ArgOp::min_minor_version inspects v4.2 args, removed_in_v42, and is_non_idempotent.
+    assert_eq!(ArgOp::Access { access: ACCESS4_XAREAD }.min_minor_version(), 2);
+    assert_eq!(ArgOp::Getattr(AttrRequest::of(&[crate::attr::FATTR4_MODE_UMASK])).min_minor_version(), 2);
+    assert_eq!(ArgOp::Getattr(AttrRequest::of(&[crate::attr::FATTR4_SUPPATTR_EXCLCREAT])).min_minor_version(), 1);
+    assert!(ArgOp::Getdevicelist { layout_type: crate::wire_v41::LayoutType4::NfsV41Files, maxdevices: 1, cookie: 0, cookieverf: [0; 8] }.removed_in_v42());
+    assert!(ArgOp::Allocate { stateid: Stateid4::ANONYMOUS, offset: 0, length: 4096 }.is_non_idempotent());
+    assert!(ArgOp::Clone { src_stateid: Stateid4::ANONYMOUS, dst_stateid: Stateid4::ANONYMOUS, src_offset: 0, dst_offset: 0, count: 0 }.is_non_idempotent());
+}
+
+#[test]
+fn fattr4_decoded_accessors_and_is_empty_with_undecoded_from() {
+    // OpenArguments4 support predicates (RFC 9754).
+    let oa = crate::attr::OpenArguments4 {
+        share_access: vec![1 << crate::attr::OPEN_ARGS_SHARE_ACCESS_READ],
+        share_deny: vec![1 << crate::attr::OPEN_ARGS_SHARE_DENY_NONE],
+        share_access_want: vec![(1 << crate::attr::OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS) | (1 << crate::attr::OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION)],
+        open_claim: vec![1 << crate::attr::OPEN_ARGS_OPEN_CLAIM_NULL],
+        create_mode: vec![1 << crate::attr::OPEN_ARGS_CREATE_MODE_GUARDED],
+    };
+    assert!(oa.supports_share_access(crate::attr::OPEN_ARGS_SHARE_ACCESS_READ));
+    assert!(oa.supports_deleg_timestamps() && oa.supports_open_xor_delegation());
+    assert!(oa.supports_claim(crate::attr::OPEN_ARGS_OPEN_CLAIM_NULL) && oa.supports_create_mode(crate::attr::OPEN_ARGS_CREATE_MODE_GUARDED));
+
+    // Fattr4Decoded::is_empty() returns false when undecoded_from is Some.
+    let mut d = Fattr4Decoded::default();
+    assert!(d.is_empty());
+    d.undecoded_from = Some(99);
+    assert!(!d.is_empty());
+
+    // Fattr4Decoded accessors for attributes stored in `other`.
+    let raw = Fattr4::from_attrs([crate::attr::Attr4::RdattrError(Nfs4Status::Moved.as_u32()), crate::attr::Attr4::MountedOnFileid(12345), crate::attr::Attr4::NamedAttr(true), crate::attr::Attr4::XattrSupport(true), crate::attr::Attr4::OpenArguments(oa.clone())]).unwrap();
+    let dec = decode_fattr4(&raw.bitmap.words, &raw.attrvals);
+    assert_eq!(dec.rdattr_error(), Some(Nfs4Status::Moved));
+    assert_eq!(dec.mounted_on_fileid(), Some(12345));
+    assert_eq!(dec.named_attr(), Some(true));
+    assert_eq!(dec.xattr_support(), Some(true));
+    assert_eq!(dec.open_arguments(), Some(&oa));
+}

@@ -20,19 +20,23 @@
 //! ([`session_params`](Nfs4Client::session_params), then
 //! [`SessionParams::for_data_server`](super::SessionParams::for_data_server)),
 //! and use [`read_at`](Nfs4Client::read_at), [`write_at`](Nfs4Client::write_at)
-//! and [`commit`](Nfs4Client::commit) with the filehandle and stateid the
-//! layout gave.
+//! and [`commit`](Nfs4Client::commit) with the filehandle the layout gave and
+//! the OPEN, delegation, or LOCK stateid (with `seqid = 0`, RFC 8881
+//! sec. 13.9.1 — never the layout stateid, or for flexible files, the
+//! `FfDataServer4::stateid`).
 
 use onc_rpc_client::RpcTransport;
 
 use super::{MinorVersion, Nfs4Client, Nfs4Error, check_status, take};
+use crate::attr::{bitmap_bits, bitmap_of};
 use crate::cb::{CbEvent, LayoutRecall4};
 use crate::ops::{ArgOp, CompoundArgs};
-use crate::pnfs::DeviceAddrBody;
+use crate::pnfs::flexfiles::FfLayoutReturn4;
+use crate::pnfs::{DeviceAddrBody, LayoutReturnBody};
 use crate::res::ResOpData;
 use crate::ssv::Ssv;
-use crate::wire::{Nfs4Status, NfsTime4, OpenDelegation4, SecInfoEntry, Stateid4, Verifier4};
-use crate::wire_v41::{CallbackSecParms4, DelegClaim4, DeviceAddr4, DeviceId4, GetDirDelegation4, Layout4, LayoutIoMode4, LayoutReturn4, LayoutReturnFile4, LayoutType4, LayoutUpdate4};
+use crate::wire::{Nfs4Status, NfsTime4, OpenDelegation4, OpenDelegationType4, SecInfoEntry, Stateid4, Verifier4};
+use crate::wire_v41::{CallbackSecParms4, DelegClaim4, DeviceAddr4, DeviceId4, GetDirDelegation4, Layout4, LayoutIoMode4, LayoutReturn4, LayoutReturnFile4, LayoutType4, LayoutUpdate4, OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS, OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION};
 
 /// Largest device address [`Nfs4Client::getdeviceinfo`] will ask a server
 /// for when the server says the first request was too small.
@@ -299,7 +303,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// `Nfs4Error::WrongMinorVersion` without a session; otherwise
     /// `Nfs4Error::Rpc`, `Nfs4Error::Status` or `Nfs4Error::MissingResult`.
     pub async fn want_delegation(&self, fh: &[u8], want: u32, claim: DelegClaim4) -> Result<OpenDelegation4, Nfs4Error<T::Error>> {
-        self.require(MinorVersion::V41)?;
+        let needs_v42 = want & (OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS | OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION) != 0 || matches!(claim, DelegClaim4::Previous(OpenDelegationType4::ReadAttrsDeleg | OpenDelegationType4::WriteAttrsDeleg));
+        self.require(if needs_v42 { MinorVersion::V42 } else { MinorVersion::V41 })?;
         let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::WantDelegation { want, claim }]).await?;
         match take(&mut res, 1) {
             ResOpData::WantDelegation(delegation) => Ok(delegation),
@@ -339,16 +344,29 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// `Nfs4Error::WrongMinorVersion` without a session;
     /// `NFS4ERR_LAYOUTUNAVAILABLE` when the file has no layout of the type
-    /// asked, and `NFS4ERR_LAYOUTTRYLATER` when it has none for now;
-    /// otherwise `Nfs4Error::Rpc`, `Nfs4Error::Status` or
-    /// `Nfs4Error::MissingResult`.
+    /// asked, and [`Nfs4Error::LayoutTryLater`] (carrying
+    /// `will_signal_layout_avail`) when it has none for now;
+    /// `NFS4ERR_BADLAYOUT` if the server returns a segment with a different
+    /// layout type than requested; otherwise `Nfs4Error::Rpc`,
+    /// `Nfs4Error::Status` or `Nfs4Error::MissingResult`.
     pub async fn layoutget(&self, fh: &[u8], request: LayoutGetRequest) -> Result<LayoutGetReply, Nfs4Error<T::Error>> {
         self.require(MinorVersion::V41)?;
         let LayoutGetRequest { signal_layout_avail, layout_type, iomode, offset, length, minlength, stateid, maxcount } = request;
-        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Layoutget { signal_layout_avail, layout_type, iomode, offset, length, minlength, stateid, maxcount }]).await?;
+        let mut res = self.compound(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Layoutget { signal_layout_avail, layout_type, iomode, offset, length, minlength, stateid, maxcount }]).await?;
         match take(&mut res, 1) {
-            ResOpData::Layoutget { return_on_close, stateid, layouts } => Ok(LayoutGetReply { return_on_close, stateid, layouts }),
-            _ => Err(Nfs4Error::MissingResult),
+            ResOpData::Layoutget { return_on_close, stateid, layouts } if res.status == 0 => {
+                // RFC 8881 sec. 18.43.3: every returned segment must match the
+                // requested layout type.
+                if layouts.iter().any(|seg| seg.layout_type != layout_type) {
+                    return Err(Nfs4Error::Status(Nfs4Status::BadLayout));
+                }
+                Ok(LayoutGetReply { return_on_close, stateid, layouts })
+            },
+            ResOpData::LayoutTryLater { will_signal_layout_avail } if res.nfs_status() == Nfs4Status::LayoutTryLater => Err(Nfs4Error::LayoutTryLater { will_signal_layout_avail }),
+            _ => {
+                check_status(res.status)?;
+                Err(Nfs4Error::MissingResult)
+            },
         }
     }
 
@@ -380,7 +398,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// A client with I/O errors to report and no layout stateid left --
     /// because the metadata server restarted -- reports them in a
-    /// `File` return with the anonymous stateid (RFC 9737 sec. 3).
+    /// `File` return with the anonymous stateid (RFC 9737 sec. 2), or via
+    /// [`layoutreturn_report_errors`](Self::layoutreturn_report_errors).
     ///
     /// # Errors
     ///
@@ -399,6 +418,22 @@ impl<T: RpcTransport> Nfs4Client<T> {
         }
     }
 
+    /// Report flexible-file data-server I/O errors after a metadata server
+    /// restart during its grace period, using `LAYOUTRETURN` with
+    /// `reclaim = true` and the anonymous stateid (RFC 9737 sec. 2).
+    ///
+    /// # Errors
+    ///
+    /// `Nfs4Error::WrongMinorVersion` below NFSv4.2; otherwise as
+    /// [`layoutreturn`](Self::layoutreturn) or `Nfs4Error::Xdr`.
+    pub async fn layoutreturn_report_errors(&self, fh: &[u8], report: &FfLayoutReturn4) -> Result<(), Nfs4Error<T::Error>> {
+        self.require(MinorVersion::V42)?;
+        let body = report.encode_body().map_err(Nfs4Error::Xdr)?;
+        let what = LayoutReturn4::File(LayoutReturnFile4 { offset: 0, length: u64::MAX, stateid: Stateid4::ANONYMOUS, body });
+        let _remaining = self.layoutreturn(Some(fh), LayoutType4::FlexFiles, LayoutIoMode4::Any, what, true).await?;
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // pNFS: devices
     // -----------------------------------------------------------------------
@@ -406,18 +441,23 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// `GETDEVICEINFO` -- the address of a device a layout names (RFC 8881
     /// sec. 18.40).
     ///
-    /// `maxcount` bounds the reply. If the server says the address needs
-    /// more room than that (`NFS4ERR_TOOSMALL`), the request is sent once
-    /// more with the size the server asked for, up to 1 MiB.
+    /// `maxcount` bounds the reply. When `maxcount > 0` and the server says
+    /// the address needs more room (`NFS4ERR_TOOSMALL`), the request is sent
+    /// once more with the size the server asked for, up to 1 MiB. When
+    /// `maxcount == 0`, the call registers or cancels device notifications
+    /// without fetching the address (see also
+    /// [`register_device_notifications`](Self::register_device_notifications)).
     /// `notify_types` is a bitmap (build it with
-    /// [`bitmap_of`](crate::attr::bitmap_of)) of the `NOTIFY_DEVICEID4_*`
+    /// [`bitmap_of`]) of the `NOTIFY_DEVICEID4_*`
     /// changes the client wants to hear of; the bitmap returned says which
     /// the server will send.
     ///
     /// # Errors
     ///
-    /// `Nfs4Error::WrongMinorVersion` without a session; otherwise
-    /// `Nfs4Error::Rpc`, `Nfs4Error::Status` or `Nfs4Error::MissingResult`.
+    /// `Nfs4Error::WrongMinorVersion` without a session; `NFS4ERR_BADLAYOUT`
+    /// if a fetched device address has a different layout type than asked;
+    /// otherwise `Nfs4Error::Rpc`, `Nfs4Error::Status` or
+    /// `Nfs4Error::MissingResult`.
     pub async fn getdeviceinfo(&self, deviceid: DeviceId4, layout_type: LayoutType4, maxcount: u32, notify_types: &[u32]) -> Result<(DeviceAddr4, Vec<u32>), Nfs4Error<T::Error>> {
         self.require(MinorVersion::V41)?;
         let mut maxcount = maxcount;
@@ -425,8 +465,13 @@ impl<T: RpcTransport> Nfs4Client<T> {
         loop {
             let mut res = self.compound(vec![ArgOp::Getdeviceinfo { deviceid, layout_type, maxcount, notify_types: notify_types.to_vec() }]).await?;
             match take(&mut res, 0) {
-                ResOpData::GetDeviceInfo { device_addr, notification } if res.status == 0 => return Ok((device_addr, notification)),
-                ResOpData::DeviceInfoTooSmall { mincount } if !asked_again && mincount > maxcount && mincount <= MAX_DEVICE_ADDR_BYTES => {
+                ResOpData::GetDeviceInfo { device_addr, notification } if res.status == 0 => {
+                    if maxcount > 0 && device_addr.layout_type != layout_type {
+                        return Err(Nfs4Error::Status(Nfs4Status::BadLayout));
+                    }
+                    return Ok((device_addr, notification));
+                },
+                ResOpData::DeviceInfoTooSmall { mincount } if maxcount > 0 && !asked_again && mincount > maxcount && mincount <= MAX_DEVICE_ADDR_BYTES => {
                     maxcount = mincount;
                     asked_again = true;
                 },
@@ -436,6 +481,21 @@ impl<T: RpcTransport> Nfs4Client<T> {
                 },
             }
         }
+    }
+
+    /// Register or cancel device-ID notifications for `deviceid` without
+    /// fetching the device address (`GETDEVICEINFO` with `gdia_maxcount = 0`,
+    /// RFC 8881 sec. 18.40.3).
+    ///
+    /// `notify_bits` are `NOTIFY_DEVICEID4_*` bit numbers (pass `&[]` to
+    /// cancel all notifications). Returns the bit numbers the server accepted.
+    ///
+    /// # Errors
+    ///
+    /// As [`getdeviceinfo`](Self::getdeviceinfo).
+    pub async fn register_device_notifications(&self, deviceid: DeviceId4, layout_type: LayoutType4, notify_bits: &[u32]) -> Result<Vec<u32>, Nfs4Error<T::Error>> {
+        let (_addr, granted) = self.getdeviceinfo(deviceid, layout_type, 0, &bitmap_of(notify_bits)).await?;
+        Ok(bitmap_bits(&granted).collect())
     }
 
     /// The device `deviceid` names, decoded for its layout type.
@@ -453,11 +513,12 @@ impl<T: RpcTransport> Nfs4Client<T> {
     }
 
     /// `GETDEVICELIST` -- one page of the device IDs in use on the file
-    /// system holding `fh` (RFC 5661 sec. 18.41).
+    /// system holding `fh` (RFC 8881 sec. 18.41, optional in v4.1; removed in
+    /// NFSv4.2 per RFC 7862 sec. 14.2).
     ///
     /// Returns `(device_ids, cookie, cookieverf, eof)`; pass the cookie and
-    /// verifier back for the next page. RFC 8881 dropped the operation, and
-    /// servers that follow it answer `NFS4ERR_NOTSUPP`.
+    /// verifier back for the next page. Servers that do not implement it
+    /// (including all NFSv4.2 servers) answer `NFS4ERR_NOTSUPP`.
     ///
     /// # Errors
     ///
@@ -512,7 +573,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// - a recalled delegation is returned (DELEGRETURN);
     /// - a recalled layout is returned (LAYOUTRETURN), whether for one
     ///   file's range or for every layout the client holds;
-    /// - a recalled slot is retired from the session's slot table.
+    /// - a recalled slot is retired from the session's slot table and
+    ///   acknowledged with a lone `SEQUENCE` (RFC 8881 sec. 20.8.3).
     ///
     /// Returns whether the event was one of those. The rest need nothing
     /// sent -- or need something only the caller can decide, as with a
@@ -535,7 +597,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
             },
             CbEvent::LayoutRecall { layout_type, iomode, recall, .. } => match recall {
                 LayoutRecall4::File { fh, offset, length, stateid } => {
-                    let what = LayoutReturn4::File(LayoutReturnFile4 { offset: *offset, length: *length, stateid: *stateid, body: Vec::new() });
+                    let body = LayoutReturnBody::empty_for(*layout_type);
+                    let what = LayoutReturn4::File(LayoutReturnFile4 { offset: *offset, length: *length, stateid: *stateid, body });
                     let _remaining = self.layoutreturn(Some(fh), *layout_type, *iomode, what, false).await?;
                     Ok(true)
                 },
@@ -550,6 +613,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
                     return Ok(false);
                 };
                 session.set_target_highest_slotid(*target_highest_slotid);
+                // RFC 8881 sec. 20.8.3: acknowledge the reduced highest slot
+                // with a lone SEQUENCE.
+                let _res = self.run(Vec::new()).await?;
                 Ok(true)
             },
             _ => Ok(false),

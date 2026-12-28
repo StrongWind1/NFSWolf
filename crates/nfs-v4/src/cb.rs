@@ -3,7 +3,7 @@
 //! An NFSv4 server calls its clients back -- to recall a delegation or a
 //! layout, to report a finished copy, to say a lock is free. In NFSv4.0 it
 //! opens a connection to an address the client gave in SETCLIENTID
-//! ([RFC 7530] sec. 15); from NFSv4.1 on the calls ride a session's
+//! ([RFC 7530] sec. 17-18); from NFSv4.1 on the calls ride a session's
 //! backchannel, usually the client's own connection ([RFC 8881] sec. 19-20,
 //! [RFC 7862] sec. 16).
 //!
@@ -23,6 +23,7 @@
 //! [RFC 8881]: https://www.rfc-editor.org/rfc/rfc8881
 //! [RFC 7862]: https://www.rfc-editor.org/rfc/rfc7862
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,8 +32,8 @@ use onc_xdr::{Pack, Unpack};
 
 use crate::attr::Fsid4;
 use crate::session41::Nfs41Session;
-use crate::wire::{AttrRequest, Fattr4, LockOwner4, Nfs4Status, OpenDelegation4, Stateid4, Verifier4};
-use crate::wire_v41::{DeviceId4, LayoutIoMode4, LayoutType4, SessionId4};
+use crate::wire::{AttrRequest, Fattr4, LockOwner4, Nfs4Status, NfsTime4, OpenDelegation4, Stateid4, Verifier4};
+use crate::wire_v41::{ChannelAttrs4, DeviceId4, LayoutIoMode4, LayoutType4, SessionId4};
 use crate::wire_v42::WriteResponse4;
 use crate::xdr::{Dec, Enc, XdrDecode, counted_size, decode_exact};
 
@@ -51,9 +52,9 @@ pub const CB_PROC_COMPOUND: u32 = 1;
 /// of the transient range (RFC 5531 sec. 8.3).
 pub const NFS4_CALLBACK_PROGRAM: u32 = 0x4000_0000;
 
-/// `CB_GETATTR` (RFC 7530 sec. 15.5).
+/// `CB_GETATTR` (RFC 7530 sec. 18.1).
 pub const OP_CB_GETATTR: u32 = 3;
-/// `CB_RECALL` (RFC 7530 sec. 15.6).
+/// `CB_RECALL` (RFC 7530 sec. 18.2).
 pub const OP_CB_RECALL: u32 = 4;
 /// `CB_LAYOUTRECALL` (RFC 8881 sec. 20.3).
 pub const OP_CB_LAYOUTRECALL: u32 = 5;
@@ -77,7 +78,7 @@ pub const OP_CB_NOTIFY_LOCK: u32 = 13;
 pub const OP_CB_NOTIFY_DEVICEID: u32 = 14;
 /// `CB_OFFLOAD` (RFC 7862 sec. 16.1).
 pub const OP_CB_OFFLOAD: u32 = 15;
-/// `CB_ILLEGAL` (RFC 7530 sec. 15.7): the operation number a client answers
+/// `CB_ILLEGAL` (RFC 7530 sec. 18.3): the operation number a client answers
 /// an unknown callback operation with.
 pub const OP_CB_ILLEGAL: u32 = 10044;
 
@@ -258,11 +259,12 @@ fn decode_remove<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<NotifyRemove4> 
 }
 
 fn decode_add<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<NotifyAdd4> {
-    // The three <1> arrays are counted arrays of at most one element.
-    let old_entry = d.list(decode_remove)?.into_iter().next();
+    // The three <1> arrays are counted arrays of at most one element
+    // (RFC 8881 sec. 20.4.1).
+    let old_entry = d.at_most_one(decode_remove)?;
     let new_entry = decode_entry(d)?;
-    let new_entry_cookie = d.list(Dec::u64)?.first().copied();
-    let prev_entry = d.list(|d| Ok(PrevEntry4 { prev_entry: decode_entry(d)?, prev_entry_cookie: d.u64()? }))?.into_iter().next();
+    let new_entry_cookie = d.at_most_one(Dec::u64)?;
+    let prev_entry = d.at_most_one(|d| Ok(PrevEntry4 { prev_entry: decode_entry(d)?, prev_entry_cookie: d.u64()? }))?;
     let last_entry = d.bool()?;
     Ok(NotifyAdd4 { old_entry, new_entry, new_entry_cookie, prev_entry, last_entry })
 }
@@ -314,23 +316,30 @@ impl Notify4 {
         let decode_delete = |d: &mut Dec<'_, &[u8]>| Ok(DeviceNotification::Delete { layout_type: LayoutType4::from_u32(d.u32()?), deviceid: d.fixed()? });
 
         let bits: Vec<u32> = crate::attr::bitmap_bits(&self.mask).collect();
-        let by_rfc: usize = bits
-            .iter()
-            .map(|bit| match bit {
+        let by_rfc: Option<usize> = bits.iter().try_fold(0usize, |acc, bit| {
+            let item_len = match bit {
                 1 => CHANGE_LEN,
                 2 => DELETE_LEN,
-                // No such notification: no length can match.
-                _ => usize::MAX / 8,
-            })
-            .sum();
-        if !bits.is_empty() && by_rfc == self.vals.len() {
+                _ => return None,
+            };
+            acc.checked_add(item_len)
+        });
+        if !bits.is_empty() && by_rfc == Some(self.vals.len()) {
             return decode_exact(&self.vals, |d| bits.iter().map(|bit| if *bit == 1 { decode_change(d) } else { decode_delete(d) }).collect());
         }
-        match self.vals.len() {
-            CHANGE_LEN => decode_exact(&self.vals, |d| Ok(vec![decode_change(d)?])),
-            DELETE_LEN => decode_exact(&self.vals, |d| Ok(vec![decode_delete(d)?])),
-            other => Err(onc_xdr::Error::ObjectTooLarge(other)),
+        // Linux quirk: first word holds the type (1 = CHANGE, 2 = DELETE) or
+        // the shifted bitmask (3 = CHANGE | DELETE).
+        let word0 = self.mask.first().copied().unwrap_or(0);
+        let tail_zero = self.mask.iter().skip(1).all(|w| *w == 0);
+        if tail_zero {
+            match (word0, self.vals.len()) {
+                (1, CHANGE_LEN) => return decode_exact(&self.vals, |d| Ok(vec![decode_change(d)?])),
+                (2, DELETE_LEN) => return decode_exact(&self.vals, |d| Ok(vec![decode_delete(d)?])),
+                (3, len) if len == CHANGE_LEN + DELETE_LEN => return decode_exact(&self.vals, |d| Ok(vec![decode_change(d)?, decode_delete(d)?])),
+                _ => {},
+            }
         }
+        Err(onc_xdr::Error::ObjectTooLarge(self.vals.len()))
     }
 }
 
@@ -376,8 +385,11 @@ pub enum CbArgOp {
         layout_type: LayoutType4,
         /// The I/O mode recalled; `Any` for both.
         iomode: LayoutIoMode4,
-        /// The layout changed, so the client should fetch a new one rather
-        /// than do its I/O through the metadata server.
+        /// Whether the file's layout changed (RFC 8881 sec. 20.3.3). When
+        /// true, the client MUST NOT flush dirty data through the data
+        /// servers before returning (flush through the metadata server or
+        /// fetch a new layout); when false, it may finish writing through
+        /// the data servers first.
         changed: bool,
         /// What is recalled.
         recall: LayoutRecall4,
@@ -925,24 +937,95 @@ pub enum CbEvent {
     },
 }
 
-/// The size and change attribute a client reports for a file it holds a
-/// write delegation on (RFC 7530 sec. 15.5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Attributes a client reports to `CB_GETATTR` for a file it holds a
+/// delegation on (RFC 7530 sec. 18.1.4, RFC 9754 sec. 5).
+///
+/// For a classic write delegation, `size` and `change` are set; under
+/// RFC 9754 delegated timestamps, `time_deleg_access` and/or
+/// `time_deleg_modify` may also be reported (including on a read
+/// delegation with `OPEN_DELEGATE_READ_ATTRS_DELEG`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DelegatedAttrs {
-    /// The file's size as the client has it.
-    pub size: u64,
-    /// The change attribute as the client has it: the server's value,
-    /// advanced if the client has modified the file.
-    pub change: u64,
+    /// The file's size as the client has it (`FATTR4_SIZE`).
+    pub size: Option<u64>,
+    /// The change attribute as the client has it (`FATTR4_CHANGE`): the
+    /// server's value, advanced if the client has modified the file.
+    pub change: Option<u64>,
+    /// Delegated access time (`FATTR4_TIME_DELEG_ACCESS`, RFC 9754 sec. 5).
+    pub time_deleg_access: Option<NfsTime4>,
+    /// Delegated modify time (`FATTR4_TIME_DELEG_MODIFY`, RFC 9754 sec. 5).
+    pub time_deleg_modify: Option<NfsTime4>,
+}
+
+impl DelegatedAttrs {
+    /// Attributes for a write delegation (`size` and `change`).
+    #[must_use]
+    pub const fn write(size: u64, change: u64) -> Self {
+        Self { size: Some(size), change: Some(change), time_deleg_access: None, time_deleg_modify: None }
+    }
+
+    /// Attributes for a read delegation with delegated access time
+    /// (`OPEN_DELEGATE_READ_ATTRS_DELEG`, RFC 9754 sec. 5).
+    #[must_use]
+    pub const fn read_access_time(time_deleg_access: NfsTime4) -> Self {
+        Self { size: None, change: None, time_deleg_access: Some(time_deleg_access), time_deleg_modify: None }
+    }
+
+    /// Attach RFC 9754 delegated timestamps.
+    #[must_use]
+    pub const fn with_deleg_times(mut self, access: Option<NfsTime4>, modify: Option<NfsTime4>) -> Self {
+        self.time_deleg_access = access;
+        self.time_deleg_modify = modify;
+        self
+    }
+}
+
+/// A layout segment tracked by [`CbState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldLayout {
+    /// `LayoutType4::Unknown(0)` is a wildcard registered by [`CbState::hold_layout`].
+    layout_type: LayoutType4,
+    iomode: LayoutIoMode4,
+    stateid: Option<Stateid4>,
+    offset: u64,
+    length: u64,
+}
+
+impl HeldLayout {
+    fn matches_type_and_mode(&self, layout_type: LayoutType4, iomode: LayoutIoMode4) -> bool {
+        let type_ok = self.layout_type == LayoutType4::Unknown(0) || self.layout_type == layout_type;
+        let mode_ok = iomode == LayoutIoMode4::Any || self.iomode == LayoutIoMode4::Any || self.iomode == iomode;
+        type_ok && mode_ok
+    }
+}
+
+const fn is_valid_rca4_bit(bit: u32) -> bool {
+    // RFC 8881 sec. 20.6.1 (0..=4, 12..=15), RFC 5664 sec. 11 (8..=9),
+    // RFC 8435 sec. 9 (16..=17).
+    matches!(bit, 0..=4 | 8..=9 | 12..=17)
+}
+
+const fn ranges_overlap(a_off: u64, a_len: u64, b_off: u64, b_len: u64) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let a_start = a_off as u128;
+    let a_end = a_start + (a_len as u128);
+    let b_start = b_off as u128;
+    let b_end = b_start + (b_len as u128);
+    a_start < b_end && b_start < a_end
 }
 
 #[derive(Debug, Default)]
 struct CbStateInner {
     events: VecDeque<CbEvent>,
-    /// The `other` field of each delegation stateid held.
-    delegations: HashSet<[u8; 12]>,
-    /// Filehandles with a layout held, and how many segments' worth.
-    layouts: HashMap<Vec<u8>, u32>,
+    /// The `other` field of each delegation stateid held, mapped to its
+    /// optional filehandle when registered via `hold_delegation_for`.
+    delegations: HashMap<[u8; 12], Option<Vec<u8>>>,
+    /// Held layouts by filehandle.
+    layouts: HashMap<Vec<u8>, Vec<HeldLayout>>,
+    /// Known pNFS device IDs.
+    devices: HashSet<DeviceId4>,
     /// What `CB_GETATTR` reports, by filehandle.
     write_delegated: HashMap<Vec<u8>, DelegatedAttrs>,
     /// The sessions whose requests a callback may refer to.
@@ -1017,7 +1100,14 @@ impl CbState {
 
     /// Record a delegation the client now holds.
     pub fn hold_delegation(&self, stateid: &Stateid4) {
-        let _new = self.lock().delegations.insert(stateid.other);
+        let _old = self.lock().delegations.insert(stateid.other, None);
+    }
+
+    /// Record a delegation bound to filehandle `fh`, so `CB_RECALL` and
+    /// `CB_NOTIFY` can return `NFS4ERR_BADHANDLE` if a recall names the
+    /// wrong filehandle (RFC 7530 sec. 18.2.4, RFC 8881 sec. 20.2.3).
+    pub fn hold_delegation_for(&self, stateid: &Stateid4, fh: &[u8]) {
+        let _old = self.lock().delegations.insert(stateid.other, Some(fh.to_vec()));
     }
 
     /// Forget a delegation, once it has been returned.
@@ -1030,11 +1120,11 @@ impl CbState {
     /// Whether the client holds this delegation.
     #[must_use]
     pub fn holds_delegation(&self, stateid: &Stateid4) -> bool {
-        self.lock().delegations.contains(&stateid.other)
+        self.lock().delegations.contains_key(&stateid.other)
     }
 
     /// Record what `CB_GETATTR` should report for a file the client holds a
-    /// write delegation on. Call again whenever the client's view changes.
+    /// delegation on. Call again whenever the client's view changes.
     pub fn set_delegated_attrs(&self, fh: &[u8], attrs: DelegatedAttrs) {
         let _old = self.lock().write_delegated.insert(fh.to_vec(), attrs);
     }
@@ -1044,18 +1134,42 @@ impl CbState {
         let _old = self.lock().write_delegated.remove(fh);
     }
 
-    /// Record a layout the client now holds for a file.
+    /// Record a layout the client now holds for a file (matching any layout
+    /// type, I/O mode, range, and stateid).
     pub fn hold_layout(&self, fh: &[u8]) {
-        *self.lock().layouts.entry(fh.to_vec()).or_insert(0) += 1;
+        self.lock().layouts.entry(fh.to_vec()).or_default().push(HeldLayout { layout_type: LayoutType4::Unknown(0), iomode: LayoutIoMode4::Any, stateid: None, offset: 0, length: u64::MAX });
+    }
+
+    /// Record a specific layout segment with its type, I/O mode, stateid,
+    /// and byte range so `CB_LAYOUTRECALL` validates layout type, I/O mode,
+    /// range overlap, and RFC 8881 sec. 12.5.5.2.1.2 `seqid` ordering.
+    pub fn hold_layout_state(&self, fh: &[u8], layout_type: LayoutType4, iomode: LayoutIoMode4, stateid: Stateid4, offset: u64, length: u64) {
+        let mut inner = self.lock();
+        let entries = inner.layouts.entry(fh.to_vec()).or_default();
+        // Update stored seqid on existing segments sharing the same layout stateid.
+        for existing in entries.iter_mut() {
+            if let Some(sid) = &mut existing.stateid
+                && sid.other == stateid.other
+                && Stateid4::cmp_seqid(stateid.seqid, sid.seqid) == Ordering::Greater
+            {
+                sid.seqid = stateid.seqid;
+            }
+        }
+        entries.push(HeldLayout { layout_type, iomode, stateid: Some(stateid), offset, length });
     }
 
     /// Forget a file's layouts, once they have been returned.
     pub fn release_layout(&self, fh: &[u8]) {
         let mut inner = self.lock();
         let _old = inner.layouts.remove(fh);
-        // The file's own recalls are answered, and so, as far as can be
-        // told here, is any recall of more than one file.
-        inner.unanswered.retain(|event| !matches!(event, CbEvent::LayoutRecall { recall, .. } if !matches!(recall, LayoutRecall4::File { fh: recalled, .. } if recalled != fh)));
+        let all_gone = inner.layouts.is_empty();
+        // Remove file-specific recalls for `fh`, and only retire Fsid/All
+        // recalls once no layouts remain held.
+        inner.unanswered.retain(|event| match event {
+            CbEvent::LayoutRecall { recall: LayoutRecall4::File { fh: recalled, .. }, .. } => recalled != fh,
+            CbEvent::LayoutRecall { recall: LayoutRecall4::Fsid(_) | LayoutRecall4::All, .. } => !all_gone,
+            _ => true,
+        });
     }
 
     /// Forget every layout, after returning them all.
@@ -1063,6 +1177,22 @@ impl CbState {
         let mut inner = self.lock();
         inner.layouts.clear();
         inner.unanswered.retain(|event| !matches!(event, CbEvent::LayoutRecall { .. }));
+    }
+
+    /// Record a pNFS device ID whose mapping the client caches.
+    pub fn hold_device(&self, deviceid: DeviceId4) {
+        let _new = self.lock().devices.insert(deviceid);
+    }
+
+    /// Forget a cached pNFS device ID.
+    pub fn release_device(&self, deviceid: &DeviceId4) {
+        let _was = self.lock().devices.remove(deviceid);
+    }
+
+    /// Whether `deviceid` is recorded as cached.
+    #[must_use]
+    pub fn holds_device(&self, deviceid: &DeviceId4) -> bool {
+        self.lock().devices.contains(deviceid)
     }
 
     /// Check callbacks' referring calls against the requests outstanding
@@ -1096,61 +1226,133 @@ impl CbState {
         }
         Nfs4Status::Ok
     }
+    fn check_delegation(inner: &CbStateInner, stateid: &Stateid4, fh: &[u8]) -> Result<(), Nfs4Status> {
+        let Some(bound_fh) = inner.delegations.get(&stateid.other) else {
+            return Err(Nfs4Status::BadStateid);
+        };
+        if let Some(expected_fh) = bound_fh
+            && expected_fh.as_slice() != fh
+        {
+            return Err(Nfs4Status::BadHandle);
+        }
+        Ok(())
+    }
+
+    fn check_file_layout_recall(inner: &CbStateInner, layout_type: LayoutType4, iomode: LayoutIoMode4, fh: &[u8], offset: u64, length: u64, stateid: &Stateid4) -> Result<(), Nfs4Status> {
+        if length == 0 {
+            return Err(Nfs4Status::Inval);
+        }
+        if stateid.seqid == 0 {
+            return Err(Nfs4Status::BadStateid);
+        }
+        let Some(segments) = inner.layouts.get(fh) else {
+            return Err(Nfs4Status::NoMatchingLayout);
+        };
+        let mut saw_delay = false;
+        for seg in segments {
+            if !seg.matches_type_and_mode(layout_type, iomode) || !ranges_overlap(offset, length, seg.offset, seg.length) {
+                continue;
+            }
+            let Some(held_sid) = seg.stateid else {
+                return Ok(());
+            };
+            if held_sid.other != stateid.other {
+                continue;
+            }
+            // RFC 8881 sec. 12.5.5.2.1.2: a recall whose seqid is more than
+            // one ahead of the client's last observed layout stateid overtook
+            // an in-flight LAYOUTGET reply.
+            if Stateid4::cmp_seqid(stateid.seqid, Stateid4::next_seqid(held_sid.seqid)) == Ordering::Greater {
+                saw_delay = true;
+                continue;
+            }
+            return Ok(());
+        }
+        Err(if saw_delay { Nfs4Status::Delay } else { Nfs4Status::NoMatchingLayout })
+    }
 }
 
 impl CbHandler for CbState {
     fn getattr(&self, fh: &[u8], attr_request: &AttrRequest) -> Result<Fattr4, Nfs4Status> {
-        use crate::attr::{Attr4, FATTR4_CHANGE, FATTR4_SIZE};
+        use crate::attr::{Attr4, FATTR4_CHANGE, FATTR4_SIZE, FATTR4_TIME_DELEG_ACCESS, FATTR4_TIME_DELEG_MODIFY};
         let attrs = self.lock().write_delegated.get(fh).copied().ok_or(Nfs4Status::BadHandle)?;
-        // Only size and change are the client's to report (RFC 7530
-        // sec. 15.5.4); anything else asked for is left out.
+        // Only change, size (RFC 7530 sec. 18.1.4), and delegated timestamps
+        // (RFC 9754 sec. 5) are the client's to report; anything else asked
+        // for is left out.
         let mut out = Vec::new();
-        if attr_request.contains(FATTR4_CHANGE) {
-            out.push(Attr4::Change(attrs.change));
+        if let Some(change) = attrs.change
+            && attr_request.contains(FATTR4_CHANGE)
+        {
+            out.push(Attr4::Change(change));
         }
-        if attr_request.contains(FATTR4_SIZE) {
-            out.push(Attr4::Size(attrs.size));
+        if let Some(size) = attrs.size
+            && attr_request.contains(FATTR4_SIZE)
+        {
+            out.push(Attr4::Size(size));
+        }
+        if let Some(atime) = attrs.time_deleg_access
+            && attr_request.contains(FATTR4_TIME_DELEG_ACCESS)
+        {
+            out.push(Attr4::TimeDelegAccess(atime));
+        }
+        if let Some(mtime) = attrs.time_deleg_modify
+            && attr_request.contains(FATTR4_TIME_DELEG_MODIFY)
+        {
+            out.push(Attr4::TimeDelegModify(mtime));
         }
         Fattr4::from_attrs(out).map_err(|_| Nfs4Status::ServerFault)
     }
 
     fn recall(&self, stateid: &Stateid4, truncate: bool, fh: &[u8]) -> Nfs4Status {
         let mut inner = self.lock();
-        if !inner.delegations.contains(&stateid.other) {
-            return Nfs4Status::BadStateid;
+        if let Err(status) = Self::check_delegation(&inner, stateid, fh) {
+            return status;
         }
         Self::push_recall(&mut inner, CbEvent::Recall { stateid: *stateid, fh: fh.to_vec(), truncate })
     }
 
     fn layout_recall(&self, layout_type: LayoutType4, iomode: LayoutIoMode4, changed: bool, recall: &LayoutRecall4) -> Nfs4Status {
+        if matches!(iomode, LayoutIoMode4::Unknown(_)) {
+            return Nfs4Status::BadIoMode;
+        }
         let mut inner = self.lock();
-        let held = match recall {
-            LayoutRecall4::File { fh, .. } => inner.layouts.contains_key(fh),
+        let check = match recall {
+            LayoutRecall4::File { fh, offset, length, stateid } => Self::check_file_layout_recall(&inner, layout_type, iomode, fh, *offset, *length, stateid),
             // Which file system a filehandle is on is not known here, so
-            // any layout might match.
-            LayoutRecall4::Fsid(_) | LayoutRecall4::All => !inner.layouts.is_empty(),
+            // any layout matching layout_type and iomode might match.
+            LayoutRecall4::Fsid(_) | LayoutRecall4::All => {
+                let any = inner.layouts.values().any(|segs| segs.iter().any(|s| s.matches_type_and_mode(layout_type, iomode)));
+                if any { Ok(()) } else { Err(Nfs4Status::NoMatchingLayout) }
+            },
         };
-        if !held {
-            return Nfs4Status::NoMatchingLayout;
+        if let Err(status) = check {
+            return status;
         }
         Self::push_recall(&mut inner, CbEvent::LayoutRecall { layout_type, iomode, changed, recall: recall.clone() })
     }
 
     fn notify(&self, stateid: &Stateid4, fh: &[u8], changes: &[Notify4]) -> Nfs4Status {
-        if !self.holds_delegation(stateid) {
-            return Nfs4Status::BadStateid;
+        let mut inner = self.lock();
+        if let Err(status) = Self::check_delegation(&inner, stateid, fh) {
+            return status;
         }
-        self.push(CbEvent::Notify { stateid: *stateid, fh: fh.to_vec(), changes: changes.to_vec() })
+        inner.events.push_back(CbEvent::Notify { stateid: *stateid, fh: fh.to_vec(), changes: changes.to_vec() });
+        Nfs4Status::Ok
     }
 
     fn push_deleg(&self, fh: &[u8], delegation: &OpenDelegation4) -> Nfs4Status {
         if let Some(stateid) = delegation.stateid() {
-            self.hold_delegation(&stateid);
+            self.hold_delegation_for(&stateid, fh);
         }
         self.push(CbEvent::PushDeleg { fh: fh.to_vec(), delegation: delegation.clone() })
     }
 
     fn recall_any(&self, objects_to_keep: u32, type_mask: &[u32]) -> Nfs4Status {
+        // RFC 8881 sec. 20.6.3: client MUST return NFS4ERR_INVAL if any
+        // undefined bit is set in craa_type_mask.
+        if crate::attr::bitmap_bits(type_mask).any(|bit| !is_valid_rca4_bit(bit)) {
+            return Nfs4Status::Inval;
+        }
         self.push(CbEvent::RecallAny { objects_to_keep, type_mask: type_mask.to_vec() })
     }
 
@@ -1196,15 +1398,102 @@ impl CbHandler for CbState {
 /// One slot of a backchannel's reply cache.
 #[derive(Debug, Default)]
 struct BackSlot {
-    /// The sequence ID of the last request executed; 0 before the first.
+    /// Whether any request has ever been accepted on this slot. Distinguishes
+    /// an unused slot from one whose `sequenceid` wrapped around `u32::MAX` to 0.
+    initialized: bool,
+    /// The sequence ID of the last request accepted on this slot.
     sequenceid: u32,
-    /// The encoded reply to it.
+    /// True while a request on this slot is currently executing.
+    in_progress: bool,
+    /// The `CB_SEQUENCE` success result for the last request, used to build
+    /// `NFS4ERR_RETRY_UNCACHED_REP` on op 2 when the reply was not cached
+    /// (RFC 8881 sec. 2.10.6.1.3).
+    last_sequence_ok: Option<CbResOp>,
+    /// The encoded reply to it, when `cachethis` was true and it fit.
     cached_reply: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
 struct BackChannel {
     slots: Vec<BackSlot>,
+    /// Target highest slot advertised in `CB_SEQUENCE` replies.
+    target_highest_slotid: u32,
+    /// Minor version bound to this session, if configured (RFC 8178 sec. 8.1).
+    minorversion: Option<u32>,
+    /// Negotiated backchannel limits, if supplied.
+    attrs: Option<ChannelAttrs4>,
+}
+
+/// Drops `in_progress` back to `false` if execution returns early or panics.
+struct SlotInProgressGuard<'a> {
+    sessions: &'a Mutex<HashMap<SessionId4, BackChannel>>,
+    sessionid: SessionId4,
+    slotid: u32,
+    active: bool,
+}
+
+impl SlotInProgressGuard<'_> {
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for SlotInProgressGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = sessions.get_mut(&self.sessionid).and_then(|s| s.slots.get_mut(self.slotid as usize)) {
+            slot.in_progress = false;
+        }
+    }
+}
+
+fn decode_compound_header(input: &mut impl Read) -> onc_xdr::Result<(String, u32, u32)> {
+    let mut d = Dec::new(input);
+    let tag = d.string()?;
+    let minorversion = d.u32()?;
+    let callback_ident = d.u32()?;
+    Ok((tag, minorversion, callback_ident))
+}
+
+fn decode_compound_ops(input: &mut impl Read) -> onc_xdr::Result<Vec<CbArgOp>> {
+    let mut d = Dec::new(input);
+    let count = d.u32()? as usize;
+    let mut ops = onc_xdr::vec_with_capacity::<CbArgOp>(count);
+    for _ in 0..count {
+        let op = CbArgOp::decode(&mut d)?;
+        let stop = matches!(op, CbArgOp::Illegal(_));
+        ops.push(op);
+        if stop {
+            break;
+        }
+    }
+    Ok(ops)
+}
+
+fn pack_cb_res(res: &CbCompoundRes) -> onc_xdr::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(res.packed_size());
+    let _n = res.pack(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn build_retry_uncached(tag: &str, minorversion: u32, seq_ok: CbResOp, ops: &[CbArgOp]) -> CbCompoundRes {
+    let Some(second) = ops.get(1) else {
+        return CbCompoundRes { status: Nfs4Status::Ok, tag: tag.to_owned(), results: vec![seq_ok] };
+    };
+    // RFC 8881 sec. 2.10.6.1.3: never return RETRY_UNCACHED_REP on an
+    // illegal op or a misplaced CB_SEQUENCE.
+    let second_res = if cb_min_minor_version(second.opnum()).is_none_or(|min| min > minorversion) {
+        CbResOp::status(OP_CB_ILLEGAL, Nfs4Status::OpIllegal)
+    } else if matches!(second, CbArgOp::Sequence { .. }) {
+        CbResOp::status(OP_CB_SEQUENCE, Nfs4Status::SequencePos)
+    } else {
+        CbResOp::status(second.opnum(), Nfs4Status::RetryUncachedRep)
+    };
+    let status = second_res.status;
+    CbCompoundRes { status, tag: tag.to_owned(), results: vec![seq_ok, second_res] }
 }
 
 /// How an RPC call to the callback program is answered.
@@ -1274,14 +1563,41 @@ impl<H: CbHandler> CallbackDispatcher<H> {
         let _new = self.idents.lock().unwrap_or_else(PoisonError::into_inner).insert(ident);
     }
 
+    /// Stop accepting NFSv4.0 callbacks carrying `ident`.
+    pub fn remove_callback_ident(&self, ident: u32) {
+        let _was = self.idents.lock().unwrap_or_else(PoisonError::into_inner).remove(&ident);
+    }
+
     /// Accept callbacks on a session, with `slots` backchannel slots (the
     /// `maxrequests` the session's backchannel was created with).
     pub fn add_session(&self, sessionid: SessionId4, slots: u32) {
         // A slot table is a few bytes per slot, but its size is the
         // server's choice; keep it bounded.
-        let slots = slots.clamp(1, 1024) as usize;
-        let table = BackChannel { slots: std::iter::repeat_with(BackSlot::default).take(slots).collect() };
+        let count = slots.clamp(1, 1024) as usize;
+        let highest = u32::try_from(count - 1).unwrap_or(u32::MAX);
+        let table = BackChannel { slots: std::iter::repeat_with(BackSlot::default).take(count).collect(), target_highest_slotid: highest, minorversion: None, attrs: None };
         let _old = self.sessions.lock().unwrap_or_else(PoisonError::into_inner).insert(sessionid, table);
+    }
+
+    /// Accept callbacks on a session bound to `minorversion` (RFC 8178
+    /// sec. 8.1) and enforcing the negotiated `back_chan` limits
+    /// (`maxrequests`, `maxoperations`, `maxresponsesize`,
+    /// `maxresponsesize_cached`).
+    pub fn add_session_with_attrs(&self, sessionid: SessionId4, minorversion: u32, back_chan: ChannelAttrs4) {
+        let count = back_chan.maxrequests.clamp(1, 1024) as usize;
+        let highest = u32::try_from(count - 1).unwrap_or(u32::MAX);
+        let table = BackChannel { slots: std::iter::repeat_with(BackSlot::default).take(count).collect(), target_highest_slotid: highest, minorversion: Some(minorversion), attrs: Some(back_chan) };
+        let _old = self.sessions.lock().unwrap_or_else(PoisonError::into_inner).insert(sessionid, table);
+    }
+
+    /// Adjust the `csr_target_highest_slotid` advertised in subsequent
+    /// `CB_SEQUENCE` replies for `sessionid`.
+    pub fn set_target_highest_slotid(&self, sessionid: &SessionId4, target: u32) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(chan) = sessions.get_mut(sessionid) {
+            let max = u32::try_from(chan.slots.len().saturating_sub(1)).unwrap_or(u32::MAX);
+            chan.target_highest_slotid = target.min(max);
+        }
     }
 
     /// Stop accepting callbacks on a session, once it is destroyed.
@@ -1304,13 +1620,25 @@ impl<H: CbHandler> CallbackDispatcher<H> {
         match procedure {
             CB_PROC_NULL => CbRpcReply::Success(Vec::new()),
             CB_PROC_COMPOUND => {
-                let Ok((args, _)) = CbCompoundArgs::unpack(&mut &args[..]) else {
+                // Decode header first so an unknown minorversion yields
+                // NFS4ERR_MINOR_VERS_MISMATCH before attempting to decode
+                // future operations (RFC 7530 sec. 17.2.4, RFC 8178 sec. 8.2).
+                let mut slice = args;
+                let Ok((tag, minorversion, callback_ident)) = decode_compound_header(&mut slice) else {
                     return CbRpcReply::GarbageArgs;
                 };
-                if !self.knows_client(&args) {
+                if minorversion > self.max_minorversion {
+                    let mismatch = CbCompoundRes { status: Nfs4Status::MinorVersMismatch, tag, results: Vec::new() };
+                    return pack_cb_res(&mismatch).map_or(CbRpcReply::GarbageArgs, CbRpcReply::Success);
+                }
+                let Ok(ops) = decode_compound_ops(&mut slice) else {
+                    return CbRpcReply::GarbageArgs;
+                };
+                let compound = CbCompoundArgs { tag, minorversion, callback_ident, ops };
+                if !self.knows_client(&compound) {
                     return CbRpcReply::BadCred;
                 }
-                match self.run(&args) {
+                match self.run(&compound) {
                     Ok(reply) => CbRpcReply::Success(reply),
                     // The reply could not be encoded: a length over 32 bits,
                     // which no handler here produces.
@@ -1327,23 +1655,27 @@ impl<H: CbHandler> CallbackDispatcher<H> {
     ///
     /// Returns an error when the arguments are not well-formed XDR.
     pub fn handle_compound_bytes(&self, args: &[u8]) -> onc_xdr::Result<Vec<u8>> {
-        let (args, _) = CbCompoundArgs::unpack(&mut &args[..])?;
-        self.run(&args)
+        let mut slice = args;
+        let (tag, minorversion, callback_ident) = decode_compound_header(&mut slice)?;
+        if minorversion > self.max_minorversion {
+            let mismatch = CbCompoundRes { status: Nfs4Status::MinorVersMismatch, tag, results: Vec::new() };
+            return pack_cb_res(&mismatch);
+        }
+        let ops = decode_compound_ops(&mut slice)?;
+        let compound = CbCompoundArgs { tag, minorversion, callback_ident, ops };
+        self.run(&compound)
     }
 
     /// Run a decoded `CB_COMPOUND` and return the decoded reply.
     ///
-    /// A replayed request yields the reply cached the first time. The
-    /// reply cache is filled by [`handle_compound_bytes`](Self::handle_compound_bytes)
-    /// and [`handle_rpc`](Self::handle_rpc), which are what a transport
-    /// calls; a request that went through this method alone and is then
-    /// repeated gets `NFS4ERR_RETRY_UNCACHED_REP`.
+    /// Requests with `cachethis = true` populate the backchannel reply
+    /// cache; retries of uncached requests return `NFS4_OK` for
+    /// `CB_SEQUENCE` and `NFS4ERR_RETRY_UNCACHED_REP` on the second
+    /// operation (RFC 8881 sec. 2.10.6.1.3).
     pub fn handle_compound(&self, args: &CbCompoundArgs) -> CbCompoundRes {
         match self.execute(args) {
             Executed::Fresh { res, .. } | Executed::Replayed { res: Some(res), .. } => res,
-            // Cached bytes that do not decode: nothing this dispatcher
-            // writes, so answer as for a reply that was not kept.
-            Executed::Replayed { res: None, .. } => CbCompoundRes { status: Nfs4Status::RetryUncachedRep, tag: args.tag.clone(), results: vec![CbResOp::status(OP_CB_SEQUENCE, Nfs4Status::RetryUncachedRep)] },
+            Executed::Replayed { res: None, .. } => CbCompoundRes { status: Nfs4Status::ServerFault, tag: args.tag.clone(), results: Vec::new() },
         }
     }
 
@@ -1361,114 +1693,191 @@ impl<H: CbHandler> CallbackDispatcher<H> {
     fn run(&self, args: &CbCompoundArgs) -> onc_xdr::Result<Vec<u8>> {
         match self.execute(args) {
             Executed::Replayed { bytes, .. } => Ok(bytes),
-            Executed::Fresh { res, cache_in } => {
-                let mut bytes = Vec::with_capacity(res.packed_size());
-                let _n = res.pack(&mut bytes)?;
-                if let Some((sessionid, slotid)) = cache_in {
-                    let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(slot) = sessions.get_mut(&sessionid).and_then(|s| s.slots.get_mut(slotid as usize)) {
-                        slot.cached_reply = Some(bytes.clone());
-                    }
-                }
-                Ok(bytes)
+            Executed::Fresh { res, packed } => match packed {
+                Some(bytes) => Ok(bytes),
+                None => pack_cb_res(&res),
             },
         }
     }
 
     fn execute(&self, args: &CbCompoundArgs) -> Executed {
-        let fail = |opnum: Option<u32>, status: Nfs4Status| Executed::Fresh { res: CbCompoundRes { status, tag: args.tag.clone(), results: opnum.map(|op| CbResOp::status(op, status)).into_iter().collect() }, cache_in: None };
+        let fail = |opnum: Option<u32>, status: Nfs4Status| Executed::Fresh { res: CbCompoundRes { status, tag: args.tag.clone(), results: opnum.map(|op| CbResOp::status(op, status)).into_iter().collect() }, packed: None };
 
-        // RFC 7530 sec. 15.2.4: an unsupported minor version fails the
+        // RFC 7530 sec. 17.2.4: an unsupported minor version fails the
         // whole compound, with no results.
         if args.minorversion > self.max_minorversion {
             return fail(None, Nfs4Status::MinorVersMismatch);
         }
 
-        let mut results = Vec::with_capacity(args.ops.len());
-        let mut cache_in = None;
-        let mut rest = args.ops.as_slice();
-
         if args.minorversion == 0 {
-            // NFSv4.0 names the client by callback_ident. One this client
-            // never registered is a callback meant for someone else, which
-            // handle_rpc rejects before it gets here; reached directly, it
-            // is an argument the client cannot act on.
             if !self.knows_client(args) {
                 return fail(None, Nfs4Status::Inval);
             }
-        } else {
-            // RFC 8881 sec. 20.9.3: CB_SEQUENCE first, and only first.
-            let Some((first, others)) = args.ops.split_first() else {
-                // An empty compound does nothing, successfully.
-                return Executed::Fresh { res: CbCompoundRes { status: Nfs4Status::Ok, tag: args.tag.clone(), results }, cache_in: None };
-            };
-            let CbArgOp::Sequence { sessionid, sequenceid, slotid, referring_call_lists, .. } = first else {
-                let opnum = if matches!(first, CbArgOp::Illegal(_)) { OP_CB_ILLEGAL } else { first.opnum() };
-                return fail(Some(opnum), Nfs4Status::OpNotInSession);
-            };
-            match self.sequence(sessionid, *sequenceid, *slotid) {
-                SlotCheck::Replay(bytes) => {
-                    let res = CbCompoundRes::unpack_cached(&bytes);
-                    return Executed::Replayed { bytes, res };
-                },
-                SlotCheck::Reject(status) => return fail(Some(OP_CB_SEQUENCE), status),
-                SlotCheck::New { table_size } => {
-                    if self.handler.referring_calls_pending(referring_call_lists) {
-                        // The slot was not consumed: the server retries
-                        // with the same sequence ID.
-                        return fail(Some(OP_CB_SEQUENCE), Nfs4Status::Delay);
-                    }
-                    self.advance(sessionid, *slotid, *sequenceid);
-                    cache_in = Some((*sessionid, *slotid));
-                    let highest = table_size.saturating_sub(1);
-                    results.push(CbResOp { opnum: OP_CB_SEQUENCE, status: Nfs4Status::Ok, data: CbResData::Sequence { sessionid: *sessionid, sequenceid: *sequenceid, slotid: *slotid, highest_slotid: highest, target_highest_slotid: highest } });
-                },
-            }
-            rest = others;
+            let (status, results) = self.run_ops(&args.ops, 0, Vec::with_capacity(args.ops.len()));
+            return Executed::Fresh { res: CbCompoundRes { status, tag: args.tag.clone(), results }, packed: None };
         }
 
+        self.execute_sessioned(args)
+    }
+
+    fn execute_sessioned(&self, args: &CbCompoundArgs) -> Executed {
+        let fail = |opnum: Option<u32>, status: Nfs4Status| Executed::Fresh { res: CbCompoundRes { status, tag: args.tag.clone(), results: opnum.map(|op| CbResOp::status(op, status)).into_iter().collect() }, packed: None };
+
+        // RFC 8881 sec. 20.9.3: CB_SEQUENCE first, and only first.
+        let Some((first, others)) = args.ops.split_first() else {
+            return Executed::Fresh { res: CbCompoundRes { status: Nfs4Status::Ok, tag: args.tag.clone(), results: Vec::new() }, packed: None };
+        };
+        let CbArgOp::Sequence { sessionid, sequenceid, slotid, highest_slotid, cachethis, referring_call_lists } = first else {
+            if cb_min_minor_version(first.opnum()).is_none_or(|min| min > args.minorversion) {
+                return fail(Some(OP_CB_ILLEGAL), Nfs4Status::OpIllegal);
+            }
+            return fail(Some(first.opnum()), Nfs4Status::OpNotInSession);
+        };
+
+        let reserved = match self.reserve_slot(sessionid, args.minorversion, *sequenceid, *slotid, *highest_slotid) {
+            SlotCheck::Replay(bytes) => {
+                let res = CbCompoundRes::unpack_cached(&bytes);
+                return Executed::Replayed { bytes, res };
+            },
+            SlotCheck::RetryUncached(seq_ok) => {
+                let res = build_retry_uncached(&args.tag, args.minorversion, seq_ok, &args.ops);
+                return Executed::Fresh { res, packed: None };
+            },
+            SlotCheck::Reject(status) => return fail(Some(OP_CB_SEQUENCE), status),
+            SlotCheck::Reserved(info) => info,
+        };
+        let mut guard = SlotInProgressGuard { sessions: &self.sessions, sessionid: *sessionid, slotid: *slotid, active: true };
+
+        if reserved.maxoperations.is_some_and(|max| max > 0 && args.ops.len() > max as usize) {
+            return fail(Some(OP_CB_SEQUENCE), Nfs4Status::TooManyOps);
+        }
+        if self.handler.referring_calls_pending(referring_call_lists) {
+            // The slot was not consumed: the server retries with the same
+            // sequence ID.
+            return fail(Some(OP_CB_SEQUENCE), Nfs4Status::Delay);
+        }
+
+        let highest = reserved.table_size.saturating_sub(1);
+        let seq_ok = CbResOp { opnum: OP_CB_SEQUENCE, status: Nfs4Status::Ok, data: CbResData::Sequence { sessionid: *sessionid, sequenceid: *sequenceid, slotid: *slotid, highest_slotid: highest, target_highest_slotid: reserved.target_highest_slotid } };
+        self.commit_slot(sessionid, *slotid, *sequenceid, seq_ok.clone());
+
+        let mut initial = Vec::with_capacity(args.ops.len());
+        initial.push(seq_ok);
+        let (status, results) = self.run_ops(others, args.minorversion, initial);
+        let mut res = CbCompoundRes { status, tag: args.tag.clone(), results };
+        let (packed, cache_bytes) = Self::apply_size_limits(&mut res, *cachethis, reserved.maxresponsesize, reserved.maxresponsesize_cached);
+        self.finish_slot(sessionid, *slotid, cache_bytes);
+        guard.disarm();
+        Executed::Fresh { res, packed }
+    }
+
+    /// Enforce `maxresponsesize` and `maxresponsesize_cached` and decide what
+    /// to keep in the reply cache (RFC 8881 sec. 2.10.6.1.3 & 15.1.1.3-4).
+    ///
+    /// Returns `(wire_bytes, cached_reply)`. Even when `cachethis` is false,
+    /// caching a reply that fits is permitted by RFC 8881 sec. 2.10.6.1.3;
+    /// when `cachethis` is false and the reply exceeds `maxresponsesize_cached`,
+    /// it is sent uncached so a retry yields `CB_SEQUENCE(OK)` +
+    /// `op2(NFS4ERR_RETRY_UNCACHED_REP)`.
+    fn apply_size_limits(res: &mut CbCompoundRes, cachethis: bool, max_rep: Option<u32>, max_cached: Option<u32>) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let Ok(bytes) = pack_cb_res(res) else {
+            return (None, None);
+        };
+        if max_rep.is_some_and(|max| max > 0 && bytes.len() > max as usize) {
+            if let Some(last) = res.results.last_mut() {
+                last.status = Nfs4Status::RepTooBig;
+                last.data = CbResData::None;
+            }
+            res.status = Nfs4Status::RepTooBig;
+            let err_bytes = pack_cb_res(res).ok();
+            let cache = if cachethis { err_bytes.clone() } else { None };
+            return (err_bytes, cache);
+        }
+        let exceeds_cache = max_cached.is_some_and(|max| max > 0 && bytes.len() > max as usize);
+        if exceeds_cache {
+            if cachethis {
+                if let Some(last) = res.results.last_mut() {
+                    last.status = Nfs4Status::RepTooBigToCache;
+                    last.data = CbResData::None;
+                }
+                res.status = Nfs4Status::RepTooBigToCache;
+                let err_bytes = pack_cb_res(res).ok();
+                return (err_bytes.clone(), err_bytes);
+            }
+            return (Some(bytes), None);
+        }
+        (Some(bytes.clone()), Some(bytes))
+    }
+
+    fn run_ops(&self, ops: &[CbArgOp], minorversion: u32, mut results: Vec<CbResOp>) -> (Nfs4Status, Vec<CbResOp>) {
         let mut status = Nfs4Status::Ok;
-        for op in rest {
-            let res = self.run_op(op, args.minorversion);
+        for op in ops {
+            let res = self.run_op(op, minorversion);
             status = res.status;
             results.push(res);
             if status != Nfs4Status::Ok {
                 break;
             }
         }
-        Executed::Fresh { res: CbCompoundRes { status, tag: args.tag.clone(), results }, cache_in }
+        (status, results)
     }
 
-    fn sequence(&self, sessionid: &SessionId4, sequenceid: u32, slotid: u32) -> SlotCheck {
-        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(chan) = sessions.get(sessionid) else {
+    fn reserve_slot(&self, sessionid: &SessionId4, minorversion: u32, sequenceid: u32, slotid: u32, highest_slotid: u32) -> SlotCheck {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(chan) = sessions.get_mut(sessionid) else {
             return SlotCheck::Reject(Nfs4Status::BadSession);
         };
-        let Some(slot) = chan.slots.get(slotid as usize) else {
+        if chan.minorversion.is_some_and(|bound| bound != minorversion) {
+            return SlotCheck::Reject(Nfs4Status::BadSession);
+        }
+        let table_size = u32::try_from(chan.slots.len()).unwrap_or(u32::MAX);
+        let target_highest_slotid = chan.target_highest_slotid;
+        let attrs = chan.attrs;
+        let Some(slot) = chan.slots.get_mut(slotid as usize) else {
             return SlotCheck::Reject(Nfs4Status::BadSlot);
         };
-        // RFC 8881 sec. 20.9.3: the same sequence ID is a retry, one more
-        // is a new request, anything else is out of order.
-        if sequenceid == slot.sequenceid {
-            return match &slot.cached_reply {
-                Some(bytes) => SlotCheck::Replay(bytes.clone()),
-                // Sequence ID 0 on a slot never used, or a reply that could
-                // not be kept.
-                None => SlotCheck::Reject(if slot.sequenceid == 0 { Nfs4Status::SeqMisordered } else { Nfs4Status::RetryUncachedRep }),
-            };
+        if highest_slotid >= table_size {
+            return SlotCheck::Reject(Nfs4Status::BadHighSlot);
         }
-        if sequenceid == slot.sequenceid.wrapping_add(1) {
-            let table_size = u32::try_from(chan.slots.len()).unwrap_or(u32::MAX);
-            return SlotCheck::New { table_size };
+        // RFC 8881 sec. 2.10.6.2: a concurrent request on a slot already in
+        // flight is answered with NFS4ERR_DELAY without altering the slot.
+        if slot.in_progress {
+            return SlotCheck::Reject(Nfs4Status::Delay);
+        }
+        // RFC 8881 sec. 20.9.3: the same sequence ID on an initialized slot
+        // is a retry; one more (or 1 on an unused slot) is a new request.
+        if slot.initialized && sequenceid == slot.sequenceid {
+            if let Some(bytes) = &slot.cached_reply {
+                return SlotCheck::Replay(bytes.clone());
+            }
+            if let Some(seq_ok) = &slot.last_sequence_ok {
+                return SlotCheck::RetryUncached(seq_ok.clone());
+            }
+            return SlotCheck::Reject(Nfs4Status::SeqMisordered);
+        }
+        let expected_next = if slot.initialized { slot.sequenceid.wrapping_add(1) } else { 1 };
+        if sequenceid == expected_next {
+            slot.in_progress = true;
+            return SlotCheck::Reserved(ReservedSlot { table_size, target_highest_slotid, maxoperations: attrs.map(|a| a.maxoperations), maxresponsesize: attrs.map(|a| a.maxresponsesize), maxresponsesize_cached: attrs.map(|a| a.maxresponsesize_cached) });
         }
         SlotCheck::Reject(Nfs4Status::SeqMisordered)
     }
 
-    fn advance(&self, sessionid: &SessionId4, slotid: u32, sequenceid: u32) {
+    fn commit_slot(&self, sessionid: &SessionId4, slotid: u32, sequenceid: u32, seq_ok: CbResOp) {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = sessions.get_mut(sessionid).and_then(|s| s.slots.get_mut(slotid as usize)) {
+            slot.initialized = true;
             slot.sequenceid = sequenceid;
+            slot.last_sequence_ok = Some(seq_ok);
             slot.cached_reply = None;
+        }
+    }
+
+    fn finish_slot(&self, sessionid: &SessionId4, slotid: u32, cached_reply: Option<Vec<u8>>) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = sessions.get_mut(sessionid).and_then(|s| s.slots.get_mut(slotid as usize)) {
+            slot.cached_reply = cached_reply;
+            slot.in_progress = false;
         }
     }
 
@@ -1506,16 +1915,25 @@ impl<H: CbHandler> CallbackDispatcher<H> {
     }
 }
 
+struct ReservedSlot {
+    table_size: u32,
+    target_highest_slotid: u32,
+    maxoperations: Option<u32>,
+    maxresponsesize: Option<u32>,
+    maxresponsesize_cached: Option<u32>,
+}
+
 enum SlotCheck {
-    New { table_size: u32 },
+    Reserved(ReservedSlot),
     Replay(Vec<u8>),
+    RetryUncached(CbResOp),
     Reject(Nfs4Status),
 }
 
 enum Executed {
-    /// A request that ran now. `cache_in` names the slot to keep its reply
-    /// in.
-    Fresh { res: CbCompoundRes, cache_in: Option<(SessionId4, u32)> },
+    /// A request that ran now. `packed` is its encoded wire bytes when
+    /// already serialized.
+    Fresh { res: CbCompoundRes, packed: Option<Vec<u8>> },
     /// A retry, answered with the bytes cached the first time.
     Replayed { bytes: Vec<u8>, res: Option<CbCompoundRes> },
 }
@@ -1777,7 +2195,7 @@ mod tests {
         let getattr = |fh: &[u8]| CbArgOp::Getattr { fh: fh.to_vec(), attr_request: AttrRequest::of(&[FATTR4_CHANGE, FATTR4_SIZE, FATTR4_MODE]) };
         assert_eq!(d.handle_compound(&compound(vec![seq(1, 0), getattr(&[1])])).status, Nfs4Status::BadHandle);
 
-        d.handler().set_delegated_attrs(&[1], DelegatedAttrs { size: 4096, change: 77 });
+        d.handler().set_delegated_attrs(&[1], DelegatedAttrs::write(4096, 77));
         let res = d.handle_compound(&compound(vec![seq(2, 0), getattr(&[1])]));
         assert_eq!(res.status, Nfs4Status::Ok);
         let CbResData::Getattr(attrs) = &res.results[1].data else { panic!("{:?}", res.results[1]) };
@@ -1884,9 +2302,118 @@ mod tests {
         assert_eq!(Notify4 { mask: vec![0b110], vals: [change.clone(), delete.clone()].concat() }.device_changes().unwrap(), [want_change, want_delete]);
         // Linux: the word is the type. A word of 2 means DELETE there but
         // is bit 1 (CHANGE) by the RFC; the length settles it.
-        assert_eq!(Notify4 { mask: vec![1], vals: change }.device_changes().unwrap(), [want_change]);
-        assert_eq!(Notify4 { mask: vec![2], vals: delete }.device_changes().unwrap(), [want_delete]);
+        assert_eq!(Notify4 { mask: vec![1], vals: change.clone() }.device_changes().unwrap(), [want_change]);
+        assert_eq!(Notify4 { mask: vec![2], vals: delete.clone() }.device_changes().unwrap(), [want_delete]);
         // Neither reading fits.
         assert!(Notify4 { mask: vec![2], vals: vec![0; 7] }.device_changes().is_err());
+        // Linux bitmask 3 = CHANGE | DELETE (44 bytes).
+        assert_eq!(Notify4 { mask: vec![3], vals: [change.clone(), delete.clone()].concat() }.device_changes().unwrap(), [want_change, want_delete]);
+        // Many unknown bits in mask must not overflow/panic and must reject
+        // even when vals.len() happens to be 20 or 24.
+        assert!(Notify4 { mask: vec![0xFFFF_FFF8, 0xFFFF_FFFF], vals: change }.device_changes().is_err());
+        assert!(Notify4 { mask: vec![0x0000_00F0], vals: delete }.device_changes().is_err());
+    }
+
+    #[test]
+    fn minor_version_mismatch_is_checked_before_decoding_ops() {
+        let d = dispatcher();
+        // tag "hi", minorversion 99, ident 0, followed by garbage op bytes.
+        let wire = [0, 0, 0, 2, b'h', b'i', 0, 0, 0, 0, 0, 99, 0, 0, 0, 0, 0xFF, 0xFF];
+        let CbRpcReply::Success(reply) = d.handle_rpc(NFS4_CALLBACK_PROGRAM, 1, CB_PROC_COMPOUND, &wire) else { panic!("expected CB_COMPOUND4res with MINOR_VERS_MISMATCH") };
+        let decoded = CbCompoundRes::unpack_cached(&reply).unwrap();
+        assert_eq!((decoded.status, decoded.tag.as_str(), decoded.results.len()), (Nfs4Status::MinorVersMismatch, "hi", 0));
+    }
+
+    #[test]
+    fn first_op_illegal_and_bad_high_slot_and_wraparound() {
+        let d = dispatcher();
+        // First op is illegal in v4.1: must return OP_CB_ILLEGAL / OpIllegal, not OpNotInSession.
+        let res = d.handle_compound(&compound(vec![CbArgOp::Illegal(999)]));
+        assert_eq!((res.status, res.results[0].opnum), (Nfs4Status::OpIllegal, OP_CB_ILLEGAL));
+        let res = d.handle_compound(&compound(vec![CbArgOp::Offload { fh: vec![1], stateid: sid(1), info: OffloadInfo4::Failed { status: Nfs4Status::Io, bytes_copied: 0 } }]));
+        assert_eq!((res.status, res.results[0].opnum), (Nfs4Status::OpIllegal, OP_CB_ILLEGAL));
+
+        // highest_slotid >= table_size returns BadHighSlot.
+        let bad_high = CbArgOp::Sequence { sessionid: SESSION, sequenceid: 1, slotid: 0, highest_slotid: 2, cachethis: false, referring_call_lists: vec![] };
+        assert_eq!(d.handle_compound(&compound(vec![bad_high])).status, Nfs4Status::BadHighSlot);
+
+        // Sequence ID wraparound: u32::MAX -> 0 works on an initialized slot.
+        {
+            let mut sessions = d.sessions.lock().unwrap();
+            let slot = &mut sessions.get_mut(&SESSION).unwrap().slots[0];
+            slot.initialized = true;
+            slot.sequenceid = u32::MAX;
+        }
+        assert_eq!(d.handle_compound(&compound(vec![seq(0, 0)])).status, Nfs4Status::Ok);
+        assert_eq!(d.handle_compound(&compound(vec![seq(1, 0)])).status, Nfs4Status::Ok);
+    }
+
+    #[test]
+    fn backchannel_attrs_limits_and_retry_uncached_rep() {
+        let d = CallbackDispatcher::new(NFS4_CALLBACK_PROGRAM, CbState::new());
+        let attrs = ChannelAttrs4 { headerpadsize: 0, maxrequestsize: 4096, maxresponsesize: 1024, maxresponsesize_cached: 16, maxoperations: 2, maxrequests: 2, rdma_ird: None };
+        d.add_session_with_attrs(SESSION, 1, attrs);
+        d.set_target_highest_slotid(&SESSION, 0);
+
+        // Wrong minor version on bound session is rejected.
+        let mut wrong_minor = compound(vec![seq(1, 0)]);
+        wrong_minor.minorversion = 2;
+        assert_eq!(d.handle_compound(&wrong_minor).status, Nfs4Status::BadSession);
+
+        // Too many ops (> maxoperations = 2).
+        let too_many = compound(vec![seq(1, 0), CbArgOp::RecallSlot { target_highest_slotid: 0 }, CbArgOp::RecallSlot { target_highest_slotid: 0 }]);
+        assert_eq!(d.handle_compound(&too_many).status, Nfs4Status::TooManyOps);
+
+        // cachethis = false with reply > maxresponsesize_cached (16): succeeds uncached,
+        // and retry returns [CB_SEQUENCE(Ok), op2(RetryUncachedRep)] per RFC 8881 sec. 2.10.6.1.3!
+        let uncached = CbArgOp::Sequence { sessionid: SESSION, sequenceid: 1, slotid: 0, highest_slotid: 0, cachethis: false, referring_call_lists: vec![] };
+        let req = compound(vec![uncached.clone(), CbArgOp::RecallSlot { target_highest_slotid: 0 }]);
+        let first = d.handle_compound(&req);
+        assert_eq!(first.status, Nfs4Status::Ok);
+        assert!(matches!(first.results[0].data, CbResData::Sequence { target_highest_slotid: 0, .. }));
+        let retry = d.handle_compound(&req);
+        assert_eq!(retry.status, Nfs4Status::RetryUncachedRep);
+        assert_eq!((retry.results[0].opnum, retry.results[0].status), (OP_CB_SEQUENCE, Nfs4Status::Ok));
+        assert_eq!((retry.results[1].opnum, retry.results[1].status), (OP_CB_RECALL_SLOT, Nfs4Status::RetryUncachedRep));
+
+        // cachethis = true with reply > maxresponsesize_cached returns RepTooBigToCache.
+        let req2 = compound(vec![seq(2, 0), CbArgOp::RecallSlot { target_highest_slotid: 0 }]);
+        assert_eq!(d.handle_compound(&req2).status, Nfs4Status::RepTooBigToCache);
+    }
+
+    #[test]
+    fn cb_state_delegated_timestamps_fh_binding_layout_seqid_and_recall_any_mask() {
+        use crate::attr::{Attr4, FATTR4_CHANGE, FATTR4_SIZE, FATTR4_TIME_DELEG_ACCESS, FATTR4_TIME_DELEG_MODIFY};
+
+        let d = dispatcher();
+        let t_acc = NfsTime4 { seconds: 1000, nseconds: 5 };
+        let t_mod = NfsTime4 { seconds: 2000, nseconds: 9 };
+        d.handler().set_delegated_attrs(&[1], DelegatedAttrs::write(512, 10).with_deleg_times(Some(t_acc), Some(t_mod)));
+        let req = AttrRequest::of(&[FATTR4_CHANGE, FATTR4_SIZE, FATTR4_TIME_DELEG_ACCESS, FATTR4_TIME_DELEG_MODIFY]);
+        let res = d.handle_compound(&compound(vec![seq(1, 0), CbArgOp::Getattr { fh: vec![1], attr_request: req }]));
+        assert_eq!(res.status, Nfs4Status::Ok);
+        let CbResData::Getattr(attrs) = &res.results[1].data else { panic!("{:?}", res.results[1]) };
+        assert_eq!(attrs.attrs().unwrap(), [Attr4::Change(10), Attr4::Size(512), Attr4::TimeDelegAccess(t_acc), Attr4::TimeDelegModify(t_mod)]);
+
+        // hold_delegation_for catches mismatched filehandles with BadHandle.
+        d.handler().hold_delegation_for(&sid(7), &[1, 2]);
+        assert_eq!(d.handle_compound(&compound(vec![seq(2, 0), CbArgOp::Recall { stateid: sid(7), truncate: false, fh: vec![9, 9] }])).status, Nfs4Status::BadHandle);
+        assert_eq!(d.handle_compound(&compound(vec![seq(3, 0), CbArgOp::Recall { stateid: sid(7), truncate: false, fh: vec![1, 2] }])).status, Nfs4Status::Ok);
+
+        // hold_layout_state validates iomode, length, seqid==0, and RFC 8881 sec. 12.5.5.2.1.2 Delay.
+        let lsid = Stateid4 { seqid: 2, other: [0xAA; 12] };
+        d.handler().hold_layout_state(&[5], LayoutType4::NfsV41Files, LayoutIoMode4::Rw, lsid, 0, 4096);
+        let mk_recall = |iomode, len, seqid| CbArgOp::LayoutRecall { layout_type: LayoutType4::NfsV41Files, iomode, changed: false, recall: LayoutRecall4::File { fh: vec![5], offset: 0, length: len, stateid: Stateid4 { seqid, other: lsid.other } } };
+        assert_eq!(d.handle_compound(&compound(vec![seq(4, 0), mk_recall(LayoutIoMode4::Unknown(99), 4096, 3)])).status, Nfs4Status::BadIoMode);
+        assert_eq!(d.handle_compound(&compound(vec![seq(5, 0), mk_recall(LayoutIoMode4::Rw, 0, 3)])).status, Nfs4Status::Inval);
+        assert_eq!(d.handle_compound(&compound(vec![seq(6, 0), mk_recall(LayoutIoMode4::Rw, 4096, 0)])).status, Nfs4Status::BadStateid);
+        // seqid 4 is > next_seqid(2) == 3 -> overtook an in-flight LAYOUTGET -> Delay.
+        assert_eq!(d.handle_compound(&compound(vec![seq(7, 0), mk_recall(LayoutIoMode4::Rw, 4096, 4)])).status, Nfs4Status::Delay);
+        // seqid 3 == next_seqid(2) -> accepted.
+        assert_eq!(d.handle_compound(&compound(vec![seq(8, 0), mk_recall(LayoutIoMode4::Rw, 4096, 3)])).status, Nfs4Status::Ok);
+
+        // CB_RECALL_ANY rejects undefined bits in type_mask with Inval (RFC 8881 sec. 20.6.3).
+        assert_eq!(d.handle_compound(&compound(vec![seq(9, 0), CbArgOp::RecallAny { objects_to_keep: 1, type_mask: vec![1 << 7] }])).status, Nfs4Status::Inval);
+        assert_eq!(d.handle_compound(&compound(vec![seq(10, 0), CbArgOp::RecallAny { objects_to_keep: 1, type_mask: vec![(1 << 0) | (1 << 16)] }])).status, Nfs4Status::Ok);
     }
 }

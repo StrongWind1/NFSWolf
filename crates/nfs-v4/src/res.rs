@@ -15,7 +15,7 @@ use crate::ops::{
     OP_NVERIFY, OP_OFFLOAD_CANCEL, OP_OFFLOAD_STATUS, OP_OPEN, OP_OPEN_CONFIRM, OP_OPEN_DOWNGRADE, OP_OPENATTR, OP_PUTFH, OP_PUTPUBFH, OP_PUTROOTFH, OP_READ, OP_READ_PLUS, OP_READDIR, OP_READLINK, OP_RECLAIM_COMPLETE, OP_RELEASE_LOCKOWNER, OP_REMOVE, OP_REMOVEXATTR, OP_RENAME, OP_RENEW,
     OP_RESTOREFH, OP_SAVEFH, OP_SECINFO, OP_SECINFO_NO_NAME, OP_SEEK, OP_SEQUENCE, OP_SET_SSV, OP_SETATTR, OP_SETCLIENTID, OP_SETCLIENTID_CONFIRM, OP_SETXATTR, OP_TEST_STATEID, OP_VERIFY, OP_WANT_DELEGATION, OP_WRITE, OP_WRITE_SAME,
 };
-use crate::wire::{ChangeInfo4, Fattr4, LockDenied4, Netaddr4, Nfs4Status, NfsTime4, OpenDelegation4, SecInfoEntry, StableHow4, Stateid4, Verifier4};
+use crate::wire::{ChangeInfo4, Fattr4, LockDenied4, Netaddr4, Nfs4Status, NfsTime4, OpenDelegation4, RPCSEC_GSS, SecInfoEntry, StableHow4, Stateid4, Verifier4};
 use crate::wire_v41::{ChannelAttrs4, ChannelDirFromServer4, DeviceAddr4, DeviceId4, GetDirDelegation4, Layout4, NfsImplId4, ServerOwner4, SessionId4, StateProtect4R};
 use crate::wire_v42::{CopyRequirements4, Netloc4, ReadPlusContent, WriteResponse4};
 use crate::xdr::Dec;
@@ -336,7 +336,7 @@ impl ResOp {
     }
 }
 
-/// A COMPOUND reply (`COMPOUND4res`, RFC 7530 sec. 16.2).
+/// A COMPOUND reply (`COMPOUND4res`, RFC 7530 sec. 15.2).
 #[derive(Debug, Clone)]
 pub struct CompoundRes {
     /// The status of the last operation that ran: 0 when all succeeded.
@@ -466,7 +466,7 @@ pub(crate) fn decode_ok<R: Read>(op_code: u32, d: &mut Dec<'_, R>) -> onc_xdr::R
             let flavor = d.u32()?;
             // RPCSEC_GSS (flavor 6) carries rpcsec_gss_info; every other
             // flavor's arm is void.
-            if flavor == 6 { Ok(SecInfoEntry { flavor, gss_oid: Some(d.opaque()?), gss_qop: Some(d.u32()?), gss_service: Some(d.u32()?) }) } else { Ok(SecInfoEntry { flavor, gss_oid: None, gss_qop: None, gss_service: None }) }
+            if flavor == RPCSEC_GSS { Ok(SecInfoEntry { flavor, gss_oid: Some(d.opaque()?), gss_qop: Some(d.u32()?), gss_service: Some(d.u32()?) }) } else { Ok(SecInfoEntry { flavor, gss_oid: None, gss_qop: None, gss_service: None }) }
         })?),
         OP_SETATTR => ResOpData::Bitmap(d.bitmap()?),
         OP_SETCLIENTID => ResOpData::Setclientid { clientid: d.u64()?, confirm_verifier: d.fixed()? },
@@ -482,7 +482,7 @@ pub(crate) fn decode_ok<R: Read>(op_code: u32, d: &mut Dec<'_, R>) -> onc_xdr::R
             let server_owner = d.dec()?;
             let server_scope = d.opaque()?;
             // eir_server_impl_id<1>: a counted array of at most one.
-            let impl_id = d.dec_list::<NfsImplId4>()?.into_iter().next();
+            let impl_id = d.at_most_one(Dec::dec)?;
             ResOpData::ExchangeId { clientid, sequenceid, flags, state_protect, server_owner, server_scope, impl_id }
         },
         OP_CREATE_SESSION => ResOpData::CreateSession { sessionid: d.fixed()?, sequence: d.u32()?, flags: d.u32()?, fore_chan: d.dec()?, back_chan: d.dec()? },
@@ -504,7 +504,7 @@ pub(crate) fn decode_ok<R: Read>(op_code: u32, d: &mut Dec<'_, R>) -> onc_xdr::R
         OP_COPY_NOTIFY => ResOpData::CopyNotify { lease_time: d.dec()?, stateid: d.stateid()?, source_server: d.dec_list()? },
         OP_IO_ADVISE => ResOpData::IoAdvise { hints: d.bitmap()? },
         // osr_complete<1>: a counted array of at most one status.
-        OP_OFFLOAD_STATUS => ResOpData::OffloadStatus { count: d.u64()?, complete: d.list(Dec::u32)?.first().copied() },
+        OP_OFFLOAD_STATUS => ResOpData::OffloadStatus { count: d.u64()?, complete: d.at_most_one(Dec::u32)? },
         OP_READ_PLUS => ResOpData::ReadPlus { eof: d.bool()?, contents: d.dec_list()? },
         OP_SEEK => ResOpData::SeekRes { eof: d.bool()?, offset: d.u64()? },
         OP_WRITE_SAME => ResOpData::WriteSameRes { response: d.dec()? },

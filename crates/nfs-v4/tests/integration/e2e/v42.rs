@@ -120,7 +120,7 @@ async fn files_are_copied_and_cloned_on_the_server() {
 
     // The whole file.
     let outcome = client.copy(CopyRequest::whole_file(&src.fh, src.stateid, &dst.fh, dst.stateid)).await.unwrap();
-    assert_eq!(outcome, CopyOutcome::Done { count: 200_000, committed: StableHow4::FileSync, writeverf: *b"wrverf01" });
+    assert_eq!(outcome, CopyOutcome::Done { count: 200_000, committed: StableHow4::FileSync, writeverf: *b"wrverf01", requirements: CopyRequirements4 { consecutive: true, synchronous: true } });
     assert_eq!(server.file(&["data", "copy"]), pattern(200_000));
 
     // A range, to an offset.
@@ -162,7 +162,7 @@ async fn a_background_copy_is_followed_to_its_end() {
     assert!(server.file(&["data", "copy"]).is_empty(), "nothing was copied");
 
     request.synchronous = false;
-    let CopyOutcome::Started { copy_stateid } = client.copy(request.clone()).await.unwrap() else { panic!("expected a background copy") };
+    let CopyOutcome::Started { copy_stateid, .. } = client.copy(request.clone()).await.unwrap() else { panic!("expected a background copy") };
     assert_eq!(client.offload_status(&dst.fh, copy_stateid).await.unwrap(), (0, None));
 
     // The server finishes and calls back with CB_OFFLOAD.
@@ -187,7 +187,7 @@ async fn a_background_copy_is_followed_to_its_end() {
     assert_eq!(told.other, [0x42; 12]);
 
     // A second copy, cancelled before it is done.
-    let CopyOutcome::Started { copy_stateid: second } = client.copy(request).await.unwrap() else { panic!("expected a background copy") };
+    let CopyOutcome::Started { copy_stateid: second, .. } = client.copy(request).await.unwrap() else { panic!("expected a background copy") };
     client.offload_cancel(&dst.fh, second).await.unwrap();
     assert_eq!(client.offload_status(&dst.fh, second).await.expect_err("cancelled").nfs_status(), Some(Nfs4Status::BadStateid));
     assert_eq!(server.state().count_states(|kind| matches!(kind, StateKind::Copy { done: false, .. })), 0);

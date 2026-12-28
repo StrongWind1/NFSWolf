@@ -30,6 +30,15 @@ pub const PS_DESIGNATOR_NAA: u32 = 3;
 /// A SCSI name string (`PS_DESIGNATOR_NAME`).
 pub const PS_DESIGNATOR_NAME: u32 = 8;
 
+/// Volume type: slice of another volume (`PNFS_SCSI_VOLUME_SLICE`, RFC 8154 sec. 2.3.2).
+pub const PNFS_SCSI_VOLUME_SLICE: u32 = 1;
+/// Volume type: concatenation of volumes (`PNFS_SCSI_VOLUME_CONCAT`, RFC 8154 sec. 2.3.2).
+pub const PNFS_SCSI_VOLUME_CONCAT: u32 = 2;
+/// Volume type: striped across volumes (`PNFS_SCSI_VOLUME_STRIPE`, RFC 8154 sec. 2.3.2).
+pub const PNFS_SCSI_VOLUME_STRIPE: u32 = 3;
+/// Volume type: base SCSI logical unit (`PNFS_SCSI_VOLUME_BASE`, RFC 8154 sec. 2.3.2).
+pub const PNFS_SCSI_VOLUME_BASE: u32 = 4;
+
 /// How an NVMe namespace is named in a SCSI layout (RFC 9561 sec. 2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NvmeNamespaceId {
@@ -41,7 +50,7 @@ pub enum NvmeNamespaceId {
 
 /// One volume of a device's topology (`pnfs_scsi_volume4`). Volumes that
 /// build on others name them by index in the device's volume array, and may
-/// only name earlier entries (RFC 8154 sec. 2.3.1).
+/// only name earlier entries (RFC 8154 sec. 2.3.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScsiVolume4 {
     /// Part of another volume (`PNFS_SCSI_VOLUME_SLICE`, 1).
@@ -80,6 +89,18 @@ pub enum ScsiVolume4 {
 }
 
 impl ScsiVolume4 {
+    /// Construct a base volume referencing an NVMe namespace per RFC 9561
+    /// sec. 2.1 (binary EUI-64 designator carrying either an 8-byte EUI-64 or
+    /// 16-byte NGUID).
+    #[must_use]
+    pub fn from_nvme(id: NvmeNamespaceId, pr_key: u64) -> Self {
+        let designator = match id {
+            NvmeNamespaceId::Nguid(bytes) => bytes.to_vec(),
+            NvmeNamespaceId::Eui64(bytes) => bytes.to_vec(),
+        };
+        Self::Base { code_set: PS_CODE_SET_BINARY, designator_type: PS_DESIGNATOR_EUI64, designator, pr_key }
+    }
+
     /// The NVMe namespace a base volume names, when it is one.
     ///
     /// RFC 9561 sec. 2.1: an NVMe namespace is a base volume with a binary
@@ -111,18 +132,169 @@ pub struct ScsiDeviceAddr4 {
     pub volumes: Vec<ScsiVolume4>,
 }
 
+/// A physical LUN offset produced by [`ScsiDeviceAddr4::resolve_offset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScsiPhysicalLocation {
+    /// Index of the leaf `ScsiVolume4::Base` entry in `volumes`.
+    pub volume_index: usize,
+    /// Byte offset on that logical unit.
+    pub lun_offset: u64,
+    /// Contiguous bytes remaining on this logical unit from `lun_offset`
+    /// before a slice/concat/stripe boundary.
+    pub remaining: u64,
+}
+
+/// Why a SCSI volume topology offset could not be resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScsiVolumeError {
+    /// The volume topology is empty or not well-formed (RFC 8154 sec. 2.3.2).
+    MalformedTopology,
+    /// A `Base` volume's size was not provided in `base_sizes`.
+    MissingVolumeSize,
+    /// `volume_offset` lies past the end of the volume.
+    OutOfRange,
+    /// An arithmetic computation overflowed `u64`.
+    Overflow,
+}
+
+impl std::fmt::Display for ScsiVolumeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MalformedTopology => "SCSI volume topology is malformed",
+            Self::MissingVolumeSize => "missing size for a base SCSI volume",
+            Self::OutOfRange => "offset is beyond the end of the SCSI volume",
+            Self::Overflow => "SCSI volume offset calculation overflowed",
+        })
+    }
+}
+
+impl std::error::Error for ScsiVolumeError {}
+
 impl ScsiDeviceAddr4 {
-    /// Whether every volume that names others names only earlier entries.
+    /// Whether the volume topology is non-empty, acyclic (references only
+    /// earlier entries), has valid base designator encodings, non-empty
+    /// composite volumes, non-zero stripe units, and non-overflowing slices
+    /// (RFC 8154 sec. 2.3.1–2.3.2).
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
-        self.volumes.iter().enumerate().all(|(i, vol)| {
-            let earlier = |idx: &u32| (*idx as usize) < i;
-            match vol {
-                ScsiVolume4::Base { .. } => true,
-                ScsiVolume4::Slice { volume, .. } => earlier(volume),
-                ScsiVolume4::Concat { volumes } | ScsiVolume4::Stripe { volumes, .. } => volumes.iter().all(earlier),
+        !self.volumes.is_empty()
+            && self.volumes.iter().enumerate().all(|(i, vol)| {
+                let earlier = |idx: &u32| (*idx as usize) < i;
+                match vol {
+                    ScsiVolume4::Base { code_set, designator_type, designator, .. } => {
+                        matches!(*code_set, PS_CODE_SET_BINARY | PS_CODE_SET_ASCII | PS_CODE_SET_UTF8) && matches!(*designator_type, PS_DESIGNATOR_T10 | PS_DESIGNATOR_EUI64 | PS_DESIGNATOR_NAA | PS_DESIGNATOR_NAME) && !designator.is_empty()
+                    },
+                    ScsiVolume4::Slice { start, length, volume } => earlier(volume) && start.checked_add(*length).is_some(),
+                    ScsiVolume4::Concat { volumes } => !volumes.is_empty() && volumes.iter().all(earlier),
+                    ScsiVolume4::Stripe { stripe_unit, volumes } => *stripe_unit > 0 && !volumes.is_empty() && volumes.iter().all(earlier),
+                }
+            })
+    }
+
+    /// Resolve `volume_offset` on the top-level (last) volume down to a leaf
+    /// [`ScsiVolume4::Base`] LUN and byte offset (RFC 8154 sec. 2.3.2).
+    ///
+    /// `base_sizes` supplies the byte size of each volume in `self.volumes`
+    /// indexed by position (only entries corresponding to `Base` volumes are
+    /// read; composite volume sizes are computed recursively).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScsiVolumeError`] when the topology is invalid, a LUN size is
+    /// missing, or `volume_offset` is out of range.
+    pub fn resolve_offset(&self, volume_offset: u64, base_sizes: &[u64]) -> Result<ScsiPhysicalLocation, ScsiVolumeError> {
+        if !self.is_well_formed() {
+            return Err(ScsiVolumeError::MalformedTopology);
+        }
+        let sizes = self.compute_sizes(base_sizes)?;
+        let root = self.volumes.len() - 1;
+        self.resolve_at(root, volume_offset, &sizes)
+    }
+
+    fn compute_sizes(&self, base_sizes: &[u64]) -> Result<Vec<u64>, ScsiVolumeError> {
+        let mut sizes = Vec::with_capacity(self.volumes.len());
+        for (i, vol) in self.volumes.iter().enumerate() {
+            let size = match vol {
+                ScsiVolume4::Base { .. } => *base_sizes.get(i).ok_or(ScsiVolumeError::MissingVolumeSize)?,
+                ScsiVolume4::Slice { start, length, volume } => {
+                    let base = *sizes.get(*volume as usize).ok_or(ScsiVolumeError::MalformedTopology)?;
+                    let end = start.checked_add(*length).ok_or(ScsiVolumeError::Overflow)?;
+                    if end > base {
+                        return Err(ScsiVolumeError::MalformedTopology);
+                    }
+                    *length
+                },
+                ScsiVolume4::Concat { volumes } => {
+                    let mut total = 0u64;
+                    for &v in volumes {
+                        let part = *sizes.get(v as usize).ok_or(ScsiVolumeError::MalformedTopology)?;
+                        total = total.checked_add(part).ok_or(ScsiVolumeError::Overflow)?;
+                    }
+                    total
+                },
+                ScsiVolume4::Stripe { volumes, .. } => {
+                    let mut min_size = u64::MAX;
+                    for &v in volumes {
+                        let part = *sizes.get(v as usize).ok_or(ScsiVolumeError::MalformedTopology)?;
+                        min_size = min_size.min(part);
+                    }
+                    min_size.checked_mul(volumes.len() as u64).ok_or(ScsiVolumeError::Overflow)?
+                },
+            };
+            sizes.push(size);
+        }
+        Ok(sizes)
+    }
+
+    fn resolve_at(&self, mut idx: usize, mut offset: u64, sizes: &[u64]) -> Result<ScsiPhysicalLocation, ScsiVolumeError> {
+        let mut bound = u64::MAX;
+        loop {
+            let vol_size = *sizes.get(idx).ok_or(ScsiVolumeError::MalformedTopology)?;
+            if offset >= vol_size {
+                return Err(ScsiVolumeError::OutOfRange);
             }
-        })
+            bound = bound.min(vol_size - offset);
+            match self.volumes.get(idx).ok_or(ScsiVolumeError::MalformedTopology)? {
+                ScsiVolume4::Base { .. } => {
+                    return Ok(ScsiPhysicalLocation { volume_index: idx, lun_offset: offset, remaining: bound });
+                },
+                ScsiVolume4::Slice { start, length, volume } => {
+                    bound = bound.min(length - offset);
+                    offset = start.checked_add(offset).ok_or(ScsiVolumeError::Overflow)?;
+                    idx = *volume as usize;
+                },
+                ScsiVolume4::Concat { volumes } => {
+                    let mut acc = 0u64;
+                    let mut found = None;
+                    for &child in volumes {
+                        let part = *sizes.get(child as usize).ok_or(ScsiVolumeError::MalformedTopology)?;
+                        if offset - acc < part {
+                            found = Some((child as usize, offset - acc, part - (offset - acc)));
+                            break;
+                        }
+                        acc += part;
+                    }
+                    let (next_idx, next_off, part_rem) = found.ok_or(ScsiVolumeError::OutOfRange)?;
+                    bound = bound.min(part_rem);
+                    idx = next_idx;
+                    offset = next_off;
+                },
+                ScsiVolume4::Stripe { stripe_unit, volumes } => {
+                    let su = *stripe_unit;
+                    let width = volumes.len() as u64;
+                    let unit_num = offset / su;
+                    let within = offset % su;
+                    let child_pos = usize::try_from(unit_num % width).map_err(|_| ScsiVolumeError::Overflow)?;
+                    let child = *volumes.get(child_pos).ok_or(ScsiVolumeError::MalformedTopology)?;
+                    let stripe_row = unit_num / width;
+                    let child_off = stripe_row.checked_mul(su).and_then(|v| v.checked_add(within)).ok_or(ScsiVolumeError::Overflow)?;
+                    bound = bound.min(su - within);
+                    idx = child as usize;
+                    offset = child_off;
+                },
+            }
+        }
     }
 }
 
@@ -192,6 +364,16 @@ impl ScsiExtent4 {
         file_offset >= self.file_offset && file_offset - self.file_offset < self.length
     }
 
+    /// Bytes remaining in this extent starting at `file_offset`, or `None` if
+    /// `file_offset` is outside the extent.
+    #[must_use]
+    pub const fn remaining_from(&self, file_offset: u64) -> Option<u64> {
+        if !self.contains(file_offset) {
+            return None;
+        }
+        Some(self.length - (file_offset - self.file_offset))
+    }
+
     /// Where the byte at `file_offset` is on the volume, when the extent
     /// covers it and has storage.
     #[must_use]
@@ -200,6 +382,26 @@ impl ScsiExtent4 {
             return None;
         }
         self.storage_offset.checked_add(file_offset - self.file_offset)
+    }
+
+    /// Volume offset for a **read** at `file_offset` (`ReadWriteData` or
+    /// `ReadData` only; RFC 8154 sec. 2.4.1).
+    #[must_use]
+    pub fn readable_storage_offset_of(&self, file_offset: u64) -> Option<u64> {
+        if !matches!(self.state, ScsiExtentState4::ReadWriteData | ScsiExtentState4::ReadData) {
+            return None;
+        }
+        self.storage_offset_of(file_offset)
+    }
+
+    /// Volume offset for a **write** at `file_offset` (`ReadWriteData` or
+    /// `InvalidData` only; RFC 8154 sec. 2.4.1).
+    #[must_use]
+    pub fn writable_storage_offset_of(&self, file_offset: u64) -> Option<u64> {
+        if !matches!(self.state, ScsiExtentState4::ReadWriteData | ScsiExtentState4::InvalidData) {
+            return None;
+        }
+        self.storage_offset_of(file_offset)
     }
 }
 
@@ -212,10 +414,31 @@ pub struct ScsiLayout4 {
 }
 
 impl ScsiLayout4 {
-    /// The extent covering the byte at `file_offset`, if the layout has one.
+    /// The first extent covering the byte at `file_offset`, if any.
     #[must_use]
     pub fn extent_at(&self, file_offset: u64) -> Option<&ScsiExtent4> {
         self.extents.iter().find(|e| e.contains(file_offset))
+    }
+
+    /// Every extent covering `file_offset` (handling copy-on-write overlapping
+    /// `ReadData` and `InvalidData` extents, RFC 8154 sec. 2.4.1).
+    pub fn extents_at(&self, file_offset: u64) -> impl Iterator<Item = &ScsiExtent4> {
+        self.extents.iter().filter(move |e| e.contains(file_offset))
+    }
+
+    /// The extent to consult for a **read** at `file_offset`, preferring
+    /// readable extents (`ReadWriteData` / `ReadData`) over overlapping
+    /// `InvalidData`.
+    #[must_use]
+    pub fn read_extent_at(&self, file_offset: u64) -> Option<&ScsiExtent4> {
+        self.extents_at(file_offset).find(|e| matches!(e.state, ScsiExtentState4::ReadWriteData | ScsiExtentState4::ReadData)).or_else(|| self.extent_at(file_offset))
+    }
+
+    /// The extent to target for a **write** at `file_offset` (`ReadWriteData`
+    /// or `InvalidData`).
+    #[must_use]
+    pub fn write_extent_at(&self, file_offset: u64) -> Option<&ScsiExtent4> {
+        self.extents_at(file_offset).find(|e| matches!(e.state, ScsiExtentState4::ReadWriteData | ScsiExtentState4::InvalidData))
     }
 }
 
@@ -234,6 +457,19 @@ pub struct ScsiRange4 {
 pub struct ScsiLayoutUpdate4 {
     /// The ranges that now hold valid data.
     pub commit_list: Vec<ScsiRange4>,
+}
+
+impl ScsiLayoutUpdate4 {
+    /// Validate that every committed range has non-zero length and is aligned
+    /// to `blksize` (RFC 8154 sec. 2.4.7).
+    #[must_use]
+    pub fn validate(&self, blksize: u32) -> bool {
+        if blksize == 0 {
+            return false;
+        }
+        let b = u64::from(blksize);
+        self.commit_list.iter().all(|r| r.length > 0 && r.file_offset % b == 0 && r.length % b == 0)
+    }
 }
 
 impl XdrEncode for ScsiVolume4 {
@@ -393,5 +629,29 @@ mod tests {
         assert_eq!(ScsiLayoutUpdate4::decode_body(&update.encode_body().unwrap()).unwrap(), update);
         // Volume type 0 is the block layout's SIMPLE, which SCSI does not have.
         assert!(ScsiDeviceAddr4::decode_body(&[0, 0, 0, 1, 0, 0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn nvme_builder_cow_extents_and_topology_resolution() {
+        let nguid = NvmeNamespaceId::Nguid([0x42; 16]);
+        let v_nvme = ScsiVolume4::from_nvme(nguid, 0x1234);
+        assert_eq!(v_nvme.nvme_namespace_id(), Some(nguid));
+
+        // Bad code_set / designator_type / empty volumes rejected by is_well_formed().
+        assert!(!ScsiDeviceAddr4 { volumes: vec![] }.is_well_formed());
+        assert!(!ScsiDeviceAddr4 { volumes: vec![ScsiVolume4::Base { code_set: 99, designator_type: PS_DESIGNATOR_EUI64, designator: vec![1; 8], pr_key: 0 }] }.is_well_formed());
+
+        // CoW overlapping ReadData + InvalidData extents.
+        let cow = ScsiLayout4 { extents: vec![ScsiExtent4 { vol_id: [1; 16], file_offset: 0, length: 4096, storage_offset: 10_000, state: ScsiExtentState4::InvalidData }, ScsiExtent4 { vol_id: [1; 16], file_offset: 0, length: 4096, storage_offset: 20_000, state: ScsiExtentState4::ReadData }] };
+        assert_eq!(cow.read_extent_at(64).unwrap().readable_storage_offset_of(64), Some(20_064));
+        assert_eq!(cow.write_extent_at(64).unwrap().writable_storage_offset_of(64), Some(10_064));
+
+        // Topology resolution: Stripe of two base LUNs.
+        let topo = ScsiDeviceAddr4 { volumes: vec![base(vec![1; 8]), base(vec![2; 8]), ScsiVolume4::Stripe { stripe_unit: 4096, volumes: vec![0, 1] }] };
+        let loc = topo.resolve_offset(4096 * 3 + 20, &[65_536, 65_536]).unwrap();
+        assert_eq!(loc, ScsiPhysicalLocation { volume_index: 1, lun_offset: 4096 + 20, remaining: 4076 });
+
+        assert!(ScsiLayoutUpdate4 { commit_list: vec![ScsiRange4 { file_offset: 0, length: 4096 }] }.validate(4096));
+        assert!(!ScsiLayoutUpdate4 { commit_list: vec![ScsiRange4 { file_offset: 0, length: 0 }] }.validate(4096));
     }
 }

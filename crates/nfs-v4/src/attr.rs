@@ -22,10 +22,143 @@
 
 use std::io::{Read, Write};
 
-use crate::wire::{AttrRequest, Fattr4, Fs4Location, Fs4Locations, Fs4Pathname, NfsAce4, NfsFtype4, NfsTime4, SecLabel4};
+use crate::wire::{AttrRequest, Fattr4, Fs4Location, Fs4Locations, Fs4Pathname, Nfs4Status, NfsAce4, NfsFtype4, NfsTime4, SecLabel4};
 use crate::wire_v41::{LayoutHint4, LayoutType4};
 use crate::wire_v42::ChangeAttrType4;
 use crate::xdr::{Dec, Enc, decode_exact, encode_to_vec};
+
+// ---------------------------------------------------------------------------
+// Attribute value constants (RFC 8881, RFC 9754)
+// ---------------------------------------------------------------------------
+
+// `fs4_status_type` (RFC 8881 sec. 11.18).
+/// Fixed file system (`STATUS4_FIXED`, 1).
+pub const STATUS4_FIXED: u32 = 1;
+/// Updated read-only replica (`STATUS4_UPDATED`, 2).
+pub const STATUS4_UPDATED: u32 = 2;
+/// Versioned snapshot (`STATUS4_VERSIONED`, 3).
+pub const STATUS4_VERSIONED: u32 = 3;
+/// Writable file system (`STATUS4_WRITABLE`, 4).
+pub const STATUS4_WRITABLE: u32 = 4;
+/// Referral (`STATUS4_REFERRAL`, 5).
+pub const STATUS4_REFERRAL: u32 = 5;
+
+// `fs_locations_info4` flags and `fls_info` byte indices (RFC 8881 sec. 11.17).
+/// Variable substitution applies to pathnames (`FSLI4IF_VAR_SUB`).
+pub const FSLI4IF_VAR_SUB: u32 = 0x0000_0001;
+/// Index of general flags in `FsLocationsServer4::info` (`FSLI4BX_GFLAGS`).
+pub const FSLI4BX_GFLAGS: usize = 0;
+/// Index of transport flags in `FsLocationsServer4::info` (`FSLI4BX_TFLAGS`).
+pub const FSLI4BX_TFLAGS: usize = 1;
+/// Index of simultaneous-use class (`FSLI4BX_CLSIMUL`).
+pub const FSLI4BX_CLSIMUL: usize = 2;
+/// Index of filehandle-equivalence class (`FSLI4BX_CLHANDLE`).
+pub const FSLI4BX_CLHANDLE: usize = 3;
+/// Index of fileid-equivalence class (`FSLI4BX_CLFILEID`).
+pub const FSLI4BX_CLFILEID: usize = 4;
+/// Index of write-verifier-equivalence class (`FSLI4BX_CLWRITEVER`).
+pub const FSLI4BX_CLWRITEVER: usize = 5;
+/// Index of change-attribute-equivalence class (`FSLI4BX_CLCHANGE`).
+pub const FSLI4BX_CLCHANGE: usize = 6;
+/// Index of readdir-cookie-equivalence class (`FSLI4BX_CLREADDIR`).
+pub const FSLI4BX_CLREADDIR: usize = 7;
+/// Index of read preference rank (`FSLI4BX_READRANK`).
+pub const FSLI4BX_READRANK: usize = 8;
+/// Index of write preference rank (`FSLI4BX_WRITERANK`).
+pub const FSLI4BX_WRITERANK: usize = 9;
+/// Index of read preference order (`FSLI4BX_READORDER`).
+pub const FSLI4BX_READORDER: usize = 10;
+/// Index of write preference order (`FSLI4BX_WRITEORDER`).
+pub const FSLI4BX_WRITEORDER: usize = 11;
+
+/// General flag: replica is writable (`FSLI4GF_WRITABLE`).
+pub const FSLI4GF_WRITABLE: u8 = 0x01;
+/// General flag: this entry is the server answering the request (`FSLI4GF_CUR_REQ`).
+pub const FSLI4GF_CUR_REQ: u8 = 0x02;
+/// General flag: file system is absent at this server (`FSLI4GF_ABSENT`).
+pub const FSLI4GF_ABSENT: u8 = 0x04;
+/// General flag: file system is being migrated away (`FSLI4GF_GOING`).
+pub const FSLI4GF_GOING: u8 = 0x08;
+/// General flag: file system is split across entries (`FSLI4GF_SPLIT`).
+pub const FSLI4GF_SPLIT: u8 = 0x10;
+
+/// Transport flag: RDMA is supported (`FSLI4TF_RDMA`).
+pub const FSLI4TF_RDMA: u8 = 0x01;
+
+// `mdsthreshold` hint bit numbers (RFC 8881 sec. 3.3.22).
+/// Files smaller than this are read through the MDS (`TH4_READ_SIZE`, bit 0).
+pub const TH4_READ_SIZE: u32 = 0;
+/// Files smaller than this are written through the MDS (`TH4_WRITE_SIZE`, bit 1).
+pub const TH4_WRITE_SIZE: u32 = 1;
+/// Reads smaller than this go through the MDS (`TH4_READ_IOSIZE`, bit 2).
+pub const TH4_READ_IOSIZE: u32 = 2;
+/// Writes smaller than this go through the MDS (`TH4_WRITE_IOSIZE`, bit 3).
+pub const TH4_WRITE_IOSIZE: u32 = 3;
+
+/// Infinite retention duration (`RET4_DURATION_INFINITE`, RFC 8881 sec. 5.13.1).
+pub const RET4_DURATION_INFINITE: u64 = 0xffff_ffff_ffff_ffff;
+
+// `fs_charset_cap` bits (RFC 8881 sec. 14.4).
+/// File system may contain non-UTF-8 names (`FSCHARSET_CAP4_CONTAINS_NON_UTF8`).
+pub const FSCHARSET_CAP4_CONTAINS_NON_UTF8: u32 = 0x0000_0001;
+/// File system allows only UTF-8 names (`FSCHARSET_CAP4_ALLOWS_ONLY_UTF8`).
+pub const FSCHARSET_CAP4_ALLOWS_ONLY_UTF8: u32 = 0x0000_0002;
+
+// `open_arguments4` bitmap bit numbers (RFC 9754 sec. 3.1).
+/// `oa_share_access` bit: `OPEN4_SHARE_ACCESS_READ` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_READ: u32 = 1;
+/// `oa_share_access` bit: `OPEN4_SHARE_ACCESS_WRITE` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WRITE: u32 = 2;
+/// `oa_share_access` bit: `OPEN4_SHARE_ACCESS_BOTH` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_BOTH: u32 = 3;
+
+/// `oa_share_deny` bit: `OPEN4_SHARE_DENY_NONE` supported.
+pub const OPEN_ARGS_SHARE_DENY_NONE: u32 = 0;
+/// `oa_share_deny` bit: `OPEN4_SHARE_DENY_READ` supported.
+pub const OPEN_ARGS_SHARE_DENY_READ: u32 = 1;
+/// `oa_share_deny` bit: `OPEN4_SHARE_DENY_WRITE` supported.
+pub const OPEN_ARGS_SHARE_DENY_WRITE: u32 = 2;
+/// `oa_share_deny` bit: `OPEN4_SHARE_DENY_BOTH` supported.
+pub const OPEN_ARGS_SHARE_DENY_BOTH: u32 = 3;
+
+/// `oa_share_access_want` bit: `OPEN4_SHARE_ACCESS_WANT_ANY_DELEG` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WANT_ANY_DELEG: u32 = 3;
+/// `oa_share_access_want` bit: `OPEN4_SHARE_ACCESS_WANT_NO_DELEG` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WANT_NO_DELEG: u32 = 4;
+/// `oa_share_access_want` bit: `OPEN4_SHARE_ACCESS_WANT_CANCEL` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WANT_CANCEL: u32 = 5;
+/// `oa_share_access_want` bit: `OPEN4_SHARE_ACCESS_WANT_SIGNAL_DELEG_WHEN_RESRC_AVAIL` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WANT_SIGNAL_DELEG_WHEN_RESRC_AVAIL: u32 = 17;
+/// `oa_share_access_want` bit: `OPEN4_SHARE_ACCESS_WANT_PUSH_DELEG_WHEN_UNCONTENDED` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WANT_PUSH_DELEG_WHEN_UNCONTENDED: u32 = 18;
+/// `oa_share_access_want` bit: `OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS: u32 = 20;
+/// `oa_share_access_want` bit: `OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION` supported.
+pub const OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION: u32 = 21;
+
+/// `oa_open_claim` bit: `CLAIM_NULL` supported.
+pub const OPEN_ARGS_OPEN_CLAIM_NULL: u32 = 0;
+/// `oa_open_claim` bit: `CLAIM_PREVIOUS` supported.
+pub const OPEN_ARGS_OPEN_CLAIM_PREVIOUS: u32 = 1;
+/// `oa_open_claim` bit: `CLAIM_DELEGATE_CUR` supported.
+pub const OPEN_ARGS_OPEN_CLAIM_DELEGATE_CUR: u32 = 2;
+/// `oa_open_claim` bit: `CLAIM_DELEGATE_PREV` supported.
+pub const OPEN_ARGS_OPEN_CLAIM_DELEGATE_PREV: u32 = 3;
+/// `oa_open_claim` bit: `CLAIM_FH` supported.
+pub const OPEN_ARGS_OPEN_CLAIM_FH: u32 = 4;
+/// `oa_open_claim` bit: `CLAIM_DELEG_CUR_FH` supported.
+pub const OPEN_ARGS_OPEN_CLAIM_DELEG_CUR_FH: u32 = 5;
+/// `oa_open_claim` bit: `CLAIM_DELEG_PREV_FH` supported.
+pub const OPEN_ARGS_OPEN_CLAIM_DELEG_PREV_FH: u32 = 6;
+
+/// `oa_create_mode` bit: `UNCHECKED4` supported.
+pub const OPEN_ARGS_CREATEMODE_UNCHECKED4: u32 = 0;
+/// `oa_create_mode` bit: `GUARDED4` supported.
+pub const OPEN_ARGS_CREATE_MODE_GUARDED: u32 = 1;
+/// `oa_create_mode` bit: `EXCLUSIVE4` supported.
+pub const OPEN_ARGS_CREATEMODE_EXCLUSIVE4: u32 = 2;
+/// `oa_create_mode` bit: `EXCLUSIVE4_1` supported.
+pub const OPEN_ARGS_CREATE_MODE_EXCLUSIVE4_1: u32 = 3;
 
 // ---------------------------------------------------------------------------
 // Bitmaps
@@ -105,9 +238,10 @@ pub struct NfsAcl41 {
     pub aces: Vec<NfsAce4>,
 }
 
-/// What defines a server's change attribute (`change_policy4`,
-/// RFC 8881 sec. 5.12.6). A change in either part means cached data from
-/// before it may be stale.
+/// Server file-system policy version (`change_policy4`, RFC 8881 sec. 3.3.6 &
+/// sec. 5.8.2.5). A change in either part indicates that server file-system
+/// policy (such as `fs_locations`, read-only/read-write mode, or security
+/// flavors) has changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChangePolicy4 {
     /// Major part.
@@ -117,7 +251,7 @@ pub struct ChangePolicy4 {
 }
 
 /// Where a file system's contents come from (`fs4_status`, RFC 8881
-/// sec. 11.11).
+/// sec. 11.18).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fs4Status {
     /// The file system is not present on this server.
@@ -136,7 +270,7 @@ pub struct Fs4Status {
 }
 
 /// One server holding a replica (`fs_locations_server4`, RFC 8881
-/// sec. 11.10.1).
+/// sec. 11.17.1).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FsLocationsServer4 {
     /// How current the replica is, in seconds behind; negative when unknown.
@@ -157,7 +291,7 @@ pub struct FsLocationsItem4 {
 }
 
 /// Where a file system can be found, in detail (`fs_locations_info4`,
-/// RFC 8881 sec. 11.10): the value of the `fs_locations_info` attribute.
+/// RFC 8881 sec. 11.17): the value of the `fs_locations_info` attribute.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FsLocationsInfo4 {
     /// `FSLI4IF_*` flags.
@@ -171,13 +305,13 @@ pub struct FsLocationsInfo4 {
 }
 
 /// When a client should use a layout instead of the metadata server
-/// (`threshold_item4`, RFC 8881 sec. 3.3.21).
+/// (`threshold_item4`, RFC 8881 sec. 3.3.22).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThresholdItem4 {
     /// The layout type the thresholds apply to.
     pub layout_type: LayoutType4,
-    /// Which thresholds follow: `TH4_READ_SIZE` (0), `TH4_WRITE_SIZE` (1),
-    /// `TH4_READ_IOSIZE` (2), `TH4_WRITE_IOSIZE` (3).
+    /// Which thresholds follow: [`TH4_READ_SIZE`] (0), [`TH4_WRITE_SIZE`] (1),
+    /// [`TH4_READ_IOSIZE`] (2), [`TH4_WRITE_IOSIZE`] (3).
     pub hintset: Vec<u32>,
     /// The thresholds, encoded like attribute values: one `length4` per bit
     /// of `hintset`, in bit order. See [`thresholds`](Self::thresholds).
@@ -199,21 +333,35 @@ pub struct Thresholds4 {
 }
 
 impl ThresholdItem4 {
+    /// Encode `thresholds` for `layout_type` into a [`ThresholdItem4`].
+    #[must_use]
+    pub fn from_thresholds(layout_type: LayoutType4, thresholds: Thresholds4) -> Self {
+        let mut bits = Vec::new();
+        let mut hintlist = Vec::new();
+        for (bit, value) in [(TH4_READ_SIZE, thresholds.read_size), (TH4_WRITE_SIZE, thresholds.write_size), (TH4_READ_IOSIZE, thresholds.read_iosize), (TH4_WRITE_IOSIZE, thresholds.write_iosize)] {
+            if let Some(v) = value {
+                bits.push(bit);
+                hintlist.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        Self { layout_type, hintset: bitmap_of(&bits), hintlist }
+    }
+
     /// Decode `hintlist` according to `hintset`.
     ///
     /// # Errors
     ///
     /// Returns an error when the list is shorter or longer than the bits
-    /// call for, or when a bit above `TH4_WRITE_IOSIZE` is set.
+    /// call for, or when a bit above [`TH4_WRITE_IOSIZE`] is set.
     pub fn thresholds(&self) -> onc_xdr::Result<Thresholds4> {
         decode_exact(&self.hintlist, |d| {
             let mut t = Thresholds4::default();
             for bit in bitmap_bits(&self.hintset) {
                 let slot = match bit {
-                    0 => &mut t.read_size,
-                    1 => &mut t.write_size,
-                    2 => &mut t.read_iosize,
-                    3 => &mut t.write_iosize,
+                    TH4_READ_SIZE => &mut t.read_size,
+                    TH4_WRITE_SIZE => &mut t.write_size,
+                    TH4_READ_IOSIZE => &mut t.read_iosize,
+                    TH4_WRITE_IOSIZE => &mut t.write_iosize,
                     other => return Err(onc_xdr::Error::InvalidEnumValue(other)),
                 };
                 *slot = Some(d.u64()?);
@@ -266,16 +414,62 @@ pub struct ModeUmask4 {
 /// bitmap per OPEN argument, a bit set for each value the server accepts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenArguments4 {
-    /// Supported `share_access` values.
+    /// Supported `share_access` values (`OPEN_ARGS_SHARE_ACCESS_*`).
     pub share_access: Vec<u32>,
-    /// Supported `share_deny` values.
+    /// Supported `share_deny` values (`OPEN_ARGS_SHARE_DENY_*`).
     pub share_deny: Vec<u32>,
     /// Supported delegation wants (`OPEN_ARGS_SHARE_ACCESS_WANT_*`).
     pub share_access_want: Vec<u32>,
-    /// Supported claim types.
+    /// Supported claim types (`OPEN_ARGS_OPEN_CLAIM_*`).
     pub open_claim: Vec<u32>,
-    /// Supported create modes.
+    /// Supported create modes (`OPEN_ARGS_CREATEMODE_*` / `OPEN_ARGS_CREATE_MODE_*`).
     pub create_mode: Vec<u32>,
+}
+
+impl OpenArguments4 {
+    /// True when the server supports the given `OPEN_ARGS_SHARE_ACCESS_*` bit.
+    #[must_use]
+    pub fn supports_share_access(&self, bit: u32) -> bool {
+        bitmap_has(&self.share_access, bit)
+    }
+
+    /// True when the server supports the given `OPEN_ARGS_SHARE_DENY_*` bit.
+    #[must_use]
+    pub fn supports_share_deny(&self, bit: u32) -> bool {
+        bitmap_has(&self.share_deny, bit)
+    }
+
+    /// True when the server supports the given `OPEN_ARGS_SHARE_ACCESS_WANT_*` bit.
+    #[must_use]
+    pub fn supports_want(&self, bit: u32) -> bool {
+        bitmap_has(&self.share_access_want, bit)
+    }
+
+    /// True when the server supports the given `OPEN_ARGS_OPEN_CLAIM_*` bit.
+    #[must_use]
+    pub fn supports_claim(&self, bit: u32) -> bool {
+        bitmap_has(&self.open_claim, bit)
+    }
+
+    /// True when the server supports the given `OPEN_ARGS_CREATE*` bit.
+    #[must_use]
+    pub fn supports_create_mode(&self, bit: u32) -> bool {
+        bitmap_has(&self.create_mode, bit)
+    }
+
+    /// True when the server supports delegated timestamps
+    /// (`OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS`, RFC 9754 sec. 5).
+    #[must_use]
+    pub fn supports_deleg_timestamps(&self) -> bool {
+        self.supports_want(OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)
+    }
+
+    /// True when the server supports `OPEN_XOR_DELEGATION`
+    /// (`OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION`, RFC 9754 sec. 4).
+    #[must_use]
+    pub fn supports_open_xor_delegation(&self) -> bool {
+        self.supports_want(OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION)
+    }
 }
 
 /// A value that can be one attribute's contents.
@@ -574,7 +768,7 @@ impl AttrVal for RetentionGet4 {
     }
 
     fn dec<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
-        Ok(Self { duration: d.u64()?, begin_time: d.dec_list::<NfsTime4>()?.first().copied() })
+        Ok(Self { duration: d.u64()?, begin_time: d.at_most_one(Dec::dec)? })
     }
 }
 
@@ -586,7 +780,7 @@ impl AttrVal for RetentionSet4 {
     }
 
     fn dec<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
-        Ok(Self { enable: d.bool()?, duration: d.list(Dec::u64)?.first().copied() })
+        Ok(Self { enable: d.bool()?, duration: d.at_most_one(Dec::u64)? })
     }
 }
 
@@ -1084,7 +1278,57 @@ impl Fattr4Decoded {
         self.other.iter().find(|a| a.number() == number)
     }
 
-    /// True when the reply carried no attribute that decoded.
+    /// Per-entry attribute error (`FATTR4_RDATTR_ERROR`, attr 11; RFC 7530
+    /// sec. 16.24.4), when present in [`other`](Self::other).
+    #[must_use]
+    pub fn rdattr_error(&self) -> Option<Nfs4Status> {
+        match self.other_attr(FATTR4_RDATTR_ERROR) {
+            Some(Attr4::RdattrError(code)) => Some(Nfs4Status::from_u32(*code)),
+            _ => None,
+        }
+    }
+
+    /// The `mounted_on_fileid` attribute (attr 55), when present in
+    /// [`other`](Self::other).
+    #[must_use]
+    pub fn mounted_on_fileid(&self) -> Option<u64> {
+        match self.other_attr(FATTR4_MOUNTED_ON_FILEID) {
+            Some(Attr4::MountedOnFileid(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Whether the object has named attributes (`FATTR4_NAMED_ATTR`, attr 7),
+    /// when present in [`other`](Self::other).
+    #[must_use]
+    pub fn named_attr(&self) -> Option<bool> {
+        match self.other_attr(FATTR4_NAMED_ATTR) {
+            Some(Attr4::NamedAttr(has)) => Some(*has),
+            _ => None,
+        }
+    }
+
+    /// Whether the file system supports extended attributes
+    /// (`FATTR4_XATTR_SUPPORT`, attr 82, RFC 8276), when present.
+    #[must_use]
+    pub fn xattr_support(&self) -> Option<bool> {
+        match self.other_attr(FATTR4_XATTR_SUPPORT) {
+            Some(Attr4::XattrSupport(sup)) => Some(*sup),
+            _ => None,
+        }
+    }
+
+    /// The `open_arguments` attribute (attr 86, RFC 9754), when present.
+    #[must_use]
+    pub fn open_arguments(&self) -> Option<&OpenArguments4> {
+        match self.other_attr(FATTR4_OPEN_ARGUMENTS) {
+            Some(Attr4::OpenArguments(args)) => Some(args),
+            _ => None,
+        }
+    }
+
+    /// True when the reply carried no attribute that decoded and hit no
+    /// decode error.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ftype.is_none()
@@ -1111,6 +1355,7 @@ impl Fattr4Decoded {
             && self.space_total.is_none()
             && self.sec_label.is_none()
             && self.other.is_empty()
+            && self.undecoded_from.is_none()
     }
 }
 
