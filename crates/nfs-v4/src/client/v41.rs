@@ -67,6 +67,12 @@ pub struct LayoutGetRequest {
 
 impl LayoutGetRequest {
     /// A request for a layout covering the whole file.
+    ///
+    /// Right for file and flexible-files layouts. For a block or SCSI
+    /// layout set `offset` and `length` to the range about to be read or
+    /// written, as those layouts are granted an extent at a time; the Linux
+    /// server answers `NFS4ERR_IO` to a block layout asked for to the end
+    /// of the file.
     #[must_use]
     pub const fn whole_file(layout_type: LayoutType4, iomode: LayoutIoMode4, stateid: Stateid4) -> Self {
         Self { signal_layout_avail: false, layout_type, iomode, offset: 0, length: u64::MAX, minlength: 0, stateid, maxcount: 65_536 }

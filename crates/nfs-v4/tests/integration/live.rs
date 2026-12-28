@@ -39,6 +39,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use nfs_v4::attr::{Attr4, FATTR4_FS_LAYOUT_TYPES, FATTR4_FSID};
 use nfs_v4::cb::{CallbackDispatcher, CbEvent, CbState, OffloadInfo4};
 use nfs_v4::client::DirDelegationRequest;
+use nfs_v4::client::LayoutCommitRequest;
+use nfs_v4::pnfs::block::{BlockExtentState4, BlockLayoutUpdate4};
 use nfs_v4::pnfs::flexfiles::FfDataServer4;
 use nfs_v4::pnfs::{DeviceAddrBody, LayoutBody};
 use nfs_v4::ssv::{Ssv, SsvCipher, SsvHash};
@@ -1194,4 +1196,79 @@ async fn live_layout_recall_in_a_scratch_directory() {
     holder.close_file(&holding, &file).await.expect("CLOSE");
     let _cinfo = holder.remove(&dir, &name).await.expect("REMOVE of the test file");
     close(&holder, minor).await;
+}
+
+/// pNFS block layouts (RFC 5663), where the scratch directory's file
+/// system offers them: the extents of a file and the volume they are on
+/// are fetched and decoded, for reading and for writing, and a
+/// LAYOUTCOMMIT carries a block layout update.
+///
+/// The blocks themselves are neither read nor written: that takes the
+/// storage device, which a client shares with the server over a SAN.
+#[tokio::test]
+#[ignore = "needs NFS_TEST_HOST and NFS_TEST_WRITE_DIR on a file system with block layouts"]
+async fn live_pnfs_block_layouts_in_a_scratch_directory() {
+    const LAYOUT: LayoutType4 = LayoutType4::BlockVolume;
+    let target = target();
+    let Some(path) = &target.write_dir else {
+        println!("NFS_TEST_WRITE_DIR is not set; nothing is written");
+        return;
+    };
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    let minor = MinorVersion::V41;
+    let client = direct(&target).await;
+    if open(&client, minor, "pnfs-block").await.is_none() {
+        return;
+    }
+    let dir = client.lookup_fh(&path).await.expect("the scratch directory");
+    let state_owner = client.state_owner("pnfs").await.expect("a session owner");
+    let name = format!("nfs-v4-live-block-{}", std::process::id());
+    // Whole blocks, written and committed, so that they are on the volume.
+    let mut file = create_with(&client, &state_owner, &dir, &name, &[0x77; 65_536]).await;
+    give_back(&client, &file).await;
+    file.delegation = nfs_v4::OpenDelegation4::None;
+
+    let offered = match client.getattr_request(&file.fh, AttrRequest::of(&[FATTR4_FS_LAYOUT_TYPES])).await.expect("GETATTR").other_attr(FATTR4_FS_LAYOUT_TYPES) {
+        Some(Attr4::FsLayoutTypes(types)) => types.clone(),
+        _ => Vec::new(),
+    };
+    if offered.contains(&LAYOUT) {
+        for (iomode, state) in [(LayoutIoMode4::Read, BlockExtentState4::ReadData), (LayoutIoMode4::Rw, BlockExtentState4::ReadWriteData)] {
+            // The range to be read or written, not the whole file: asked
+            // for a block layout to the end of the file (a length of all
+            // ones), the Linux server answers NFS4ERR_IO.
+            let request = LayoutGetRequest { length: 65_536, minlength: 4096, ..LayoutGetRequest::whole_file(LAYOUT, iomode, file.stateid) };
+            let reply = client.layoutget(&file.fh, request).await.expect("LAYOUTGET");
+            let segment = reply.layouts.first().expect("a layout segment");
+            let LayoutBody::Block(layout) = segment.decode_body().unwrap_or_else(|e| panic!("the block layout body does not decode ({e}): {}", crate::oracle::hex(&segment.body))) else { panic!("not a block layout") };
+            let extent = layout.extents.first().expect("an extent").clone();
+            assert_eq!((extent.file_offset, &extent.state), (0, &state), "written data, from the start of the file: {extent:?}");
+            assert!(extent.length >= 4096 && extent.length.is_multiple_of(512) && extent.storage_offset.is_multiple_of(512), "whole blocks of the volume: {extent:?}");
+            assert_eq!(layout.extent_at(100).map(|e| e.storage_offset), Some(extent.storage_offset));
+            println!("{minor}: {iomode:?} block layout: {} extent(s); the first is {} bytes of the file at byte {} of the volume, {:?}", layout.extents.len(), extent.length, extent.storage_offset, extent.state);
+
+            let DeviceAddrBody::Block(device) = client.device(extent.vol_id, LAYOUT).await.expect("GETDEVICEINFO") else { panic!("not a block device address") };
+            assert!(!device.volumes.is_empty(), "a volume to find the blocks on");
+            println!("{minor}: its volume: {:?}", device.volumes);
+
+            let stateid = reply.stateid;
+            if iomode == LayoutIoMode4::Rw {
+                // Tell the server which extents were written, as a client
+                // does after writing to the volume: here none were, and
+                // committing blocks that are already written changes nothing.
+                let update = BlockLayoutUpdate4 { commit_list: vec![extent.clone()] }.encode_body().expect("a layout update");
+                let request = LayoutCommitRequest { offset: 0, length: extent.length, reclaim: false, stateid, last_write_offset: None, time_modify: None, layoutupdate: nfs_v4::LayoutUpdate4 { layout_type: LAYOUT, body: update } };
+                let new_size = client.layoutcommit(&file.fh, request).await.expect("LAYOUTCOMMIT with a block layout update");
+                println!("{minor}: LAYOUTCOMMIT of that extent accepted (new size: {new_size:?})");
+            }
+            return_layout(&client, &file.fh, LAYOUT, stateid).await;
+        }
+        assert_eq!(read_all(&client, &file).await, [0x77; 65_536], "the file is as it was written");
+    } else {
+        println!("{minor}: the scratch directory's file system offers {offered:?}, not block layouts");
+    }
+
+    client.close_file(&state_owner, &file).await.expect("CLOSE");
+    let _cinfo = client.remove(&dir, &name).await.expect("REMOVE of the test file");
+    close(&client, minor).await;
 }
