@@ -324,7 +324,25 @@ pub(crate) fn decode_exact<T>(bytes: &[u8], decode: impl FnOnce(&mut Dec<'_, &[u
     let mut input = bytes;
     let mut dec = Dec::new(&mut input);
     let value = decode(&mut dec)?;
-    if dec.consumed() == bytes.len() { Ok(value) } else { Err(onc_xdr::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "bytes left over after the value"))) }
+    if dec.consumed() == bytes.len() { Ok(value) } else { Err(bytes_left_over()) }
+}
+
+/// Decode a value from the front of a byte slice, and return it with the
+/// bytes after it.
+///
+/// For the few bodies a real server is known to send with something other
+/// than exactly the value in them; the caller decides what may follow.
+pub(crate) fn decode_prefix<T>(bytes: &[u8], decode: impl FnOnce(&mut Dec<'_, &[u8]>) -> onc_xdr::Result<T>) -> onc_xdr::Result<(T, &[u8])> {
+    let mut input = bytes;
+    let mut dec = Dec::new(&mut input);
+    let value = decode(&mut dec)?;
+    let consumed = dec.consumed();
+    Ok((value, bytes.get(consumed..).unwrap_or_default()))
+}
+
+/// The error for a body that holds more than the value it should.
+pub(crate) fn bytes_left_over() -> onc_xdr::Error {
+    onc_xdr::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "bytes left over after the value"))
 }
 
 /// Encode a value into a fresh buffer.

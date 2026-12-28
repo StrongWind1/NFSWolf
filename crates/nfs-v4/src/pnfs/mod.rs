@@ -29,7 +29,7 @@ pub mod scsi;
 
 use crate::wire::Netaddr4;
 use crate::wire_v41::{DeviceAddr4, Layout4, LayoutType4};
-use crate::xdr::{XdrDecode, XdrEncode, decode_exact, encode_to_vec};
+use crate::xdr::{XdrDecode, XdrEncode, decode_exact, decode_prefix, encode_to_vec};
 
 /// The addresses of one data server (`multipath_list4`, RFC 8881
 /// sec. 13.5): any of them reaches the same server.
@@ -38,6 +38,12 @@ pub type MultipathList4 = Vec<Netaddr4>;
 /// Decode a layout-type-specific body that must hold exactly one `T`.
 pub(crate) fn from_body<T: XdrDecode>(body: &[u8]) -> onc_xdr::Result<T> {
     decode_exact(body, |d| T::decode(d))
+}
+
+/// Decode a layout-type-specific body that begins with one `T`, and return
+/// the bytes after it: for the bodies a real server pads.
+pub(crate) fn from_body_prefix<T: XdrDecode>(body: &[u8]) -> onc_xdr::Result<(T, &[u8])> {
+    decode_prefix(body, |d| T::decode(d))
 }
 
 /// Encode a layout-type-specific body.
@@ -100,7 +106,7 @@ impl LayoutBody {
     pub fn decode(layout_type: LayoutType4, body: &[u8]) -> onc_xdr::Result<Self> {
         Ok(match layout_type {
             LayoutType4::NfsV41Files => Self::Files(from_body(body)?),
-            LayoutType4::FlexFiles => Self::FlexFiles(from_body(body)?),
+            LayoutType4::FlexFiles => Self::FlexFiles(flexfiles::FfLayout4::decode_body(body)?),
             LayoutType4::BlockVolume => Self::Block(from_body(body)?),
             LayoutType4::Scsi => Self::Scsi(from_body(body)?),
             LayoutType4::Osd2Objects => Self::Objects(from_body(body)?),
@@ -145,7 +151,7 @@ impl DeviceAddrBody {
     pub fn decode(layout_type: LayoutType4, body: &[u8]) -> onc_xdr::Result<Self> {
         Ok(match layout_type {
             LayoutType4::NfsV41Files => Self::Files(from_body(body)?),
-            LayoutType4::FlexFiles => Self::FlexFiles(from_body(body)?),
+            LayoutType4::FlexFiles => Self::FlexFiles(flexfiles::FfDeviceAddr4::decode_body(body)?),
             LayoutType4::BlockVolume => Self::Block(from_body(body)?),
             LayoutType4::Scsi => Self::Scsi(from_body(body)?),
             LayoutType4::Osd2Objects => Self::Objects(from_body(body)?),

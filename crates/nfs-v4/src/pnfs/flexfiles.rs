@@ -15,11 +15,11 @@
 
 use std::io::{Read, Write};
 
-use crate::pnfs::{MultipathList4, body_codec};
+use crate::pnfs::{MultipathList4, body_codec, from_body_prefix, to_body};
 use crate::wire::{Fattr4, Netaddr4, NfsTime4, Stateid4};
 use crate::wire_v41::DeviceId4;
 use crate::wire_v42::{DeviceError4, IoInfo4};
-use crate::xdr::{Dec, Enc, XdrDecode, XdrEncode};
+use crate::xdr::{Dec, Enc, XdrDecode, XdrEncode, bytes_left_over, decode_prefix};
 
 /// The client need not send LAYOUTCOMMIT (`FF_FLAGS_NO_LAYOUTCOMMIT`).
 pub const FF_FLAGS_NO_LAYOUTCOMMIT: u32 = 0x0000_0001;
@@ -295,12 +295,6 @@ impl XdrEncode for FfLayout4 {
     }
 }
 
-impl XdrDecode for FfLayout4 {
-    fn decode<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<Self> {
-        Ok(Self { stripe_unit: d.u64()?, mirrors: d.dec_list()?, flags: d.u32()?, stats_collect_hint: d.u32()? })
-    }
-}
-
 impl XdrEncode for FfIoErr4 {
     fn encode<W: Write>(&self, e: &mut Enc<'_, W>) {
         e.u64(self.offset);
@@ -435,7 +429,90 @@ impl XdrDecode for FfLayoutWcc4 {
     }
 }
 
-body_codec!(FfDeviceAddr4, FfLayout4, FfLayoutUpdate4, FfLayoutReturn4, FfLayoutHint4, FfLayoutWcc4);
+body_codec!(FfLayoutUpdate4, FfLayoutReturn4, FfLayoutHint4, FfLayoutWcc4);
+
+// The Linux server reckons the length of the two bodies it sends loosely:
+// for each string in them it counts eight bytes plus the string's own
+// length, whatever the padding, where XDR takes four plus the length
+// rounded up (`nfsd4_ff_encode_layoutget` and `nfsd4_ff_encode_getdeviceinfo`
+// in fs/nfsd/flexfilelayoutxdr.c). The length it declares is therefore a
+// few bytes more than what it wrote, or in a layout, where it also leaves
+// four bytes out of the count, up to two bytes less. The Linux client
+// reads past both; the two decoders below do too, and are strict about
+// everything else.
+
+/// The most bytes that may follow an `ff_layout4` in its body: two strings
+/// overcounted by at most four each, less the four left out.
+const FF_LAYOUT_SLACK: usize = 4;
+/// The most bytes that may follow an `ff_device_addr4` in its body: two
+/// strings overcounted by at most four each.
+const FF_DEVICE_ADDR_SLACK: usize = 8;
+
+impl FfLayout4 {
+    /// Decode from the opaque body the protocol carries it in.
+    ///
+    /// Accepts what the Linux server sends where it departs from
+    /// `ff_layout4`: a body that stops up to two bytes short, inside its
+    /// last field, or runs up to four bytes past it. A
+    /// `ffl_stats_collect_hint` that is not all there reads as 0, no
+    /// preference.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the body is not otherwise a well-formed value
+    /// of this type.
+    pub fn decode_body(body: &[u8]) -> onc_xdr::Result<Self> {
+        let ((stripe_unit, mirrors, flags), rest) = decode_prefix(body, |d| Ok((d.u64()?, d.dec_list()?, d.u32()?)))?;
+        let (stats_collect_hint, after) = match rest.split_first_chunk::<4>() {
+            Some((hint, after)) => (u32::from_be_bytes(*hint), after),
+            // Cut short: there is no hint, and nothing after it.
+            None => (0, [].as_slice()),
+        };
+        if after.len() > FF_LAYOUT_SLACK {
+            return Err(bytes_left_over());
+        }
+        Ok(Self { stripe_unit, mirrors, flags, stats_collect_hint })
+    }
+
+    /// Encode as the opaque body the protocol carries it in.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::ObjectTooLarge` when a length does not fit XDR's
+    /// 32-bit count.
+    pub fn encode_body(&self) -> onc_xdr::Result<Vec<u8>> {
+        to_body(self)
+    }
+}
+
+impl FfDeviceAddr4 {
+    /// Decode from the opaque body the protocol carries it in.
+    ///
+    /// Accepts up to eight bytes after the value, which the Linux server
+    /// leaves there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the body is not otherwise a well-formed value
+    /// of this type.
+    pub fn decode_body(body: &[u8]) -> onc_xdr::Result<Self> {
+        let (addr, after) = from_body_prefix::<Self>(body)?;
+        if after.len() > FF_DEVICE_ADDR_SLACK {
+            return Err(bytes_left_over());
+        }
+        Ok(addr)
+    }
+
+    /// Encode as the opaque body the protocol carries it in.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::ObjectTooLarge` when a length does not fit XDR's
+    /// 32-bit count.
+    pub fn encode_body(&self) -> onc_xdr::Result<Vec<u8>> {
+        to_body(self)
+    }
+}
 
 /// Where one stripe unit lives within a mirror (RFC 8435 sec. 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -558,5 +635,53 @@ mod tests {
 
         let wcc = FfLayoutWcc4 { mirrors: vec![FfMirrorWcc4 { data_servers: vec![FfDataServerWcc4 { deviceid: [1; 16], stateid: Stateid4::ANONYMOUS, fh_vers: vec![vec![9]], attributes: Fattr4::from_attrs([Attr4::Size(4096), Attr4::Change(7)]).unwrap() }] }] };
         assert_eq!(FfLayoutWcc4::decode_body(&wcc.encode_body().unwrap()).unwrap(), wcc);
+    }
+
+    /// A layout as the Linux server sends it for a file owned by root: the
+    /// body's declared length stops two bytes into the last field.
+    #[test]
+    fn a_layout_from_the_linux_server_decodes_though_cut_short() {
+        let fh = [0xfa; 36];
+        let mut body = Vec::new();
+        body.extend_from_slice(&[0; 8]); // stripe unit
+        body.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1]); // one mirror, one data server
+        body.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // device ID
+        body.extend_from_slice(&[0, 0, 0, 1]); // efficiency
+        body.extend_from_slice(&[0; 16]); // stateid
+        body.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 36]); // one filehandle, of 36 bytes
+        body.extend_from_slice(&fh);
+        body.extend_from_slice(&[0, 0, 0, 1, b'1', 0, 0, 0]); // user "1"
+        body.extend_from_slice(&[0, 0, 0, 1, b'0', 0, 0, 0]); // group "0"
+        body.extend_from_slice(&[0, 0, 0, 7]); // flags
+        let whole = [body.as_slice(), &[0, 0, 0, 30]].concat(); // and a hint of 30 seconds
+
+        let data_server = FfDataServer4 { deviceid: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], efficiency: 1, stateid: Stateid4::ANONYMOUS, fh_vers: vec![fh.to_vec()], user: "1".to_owned(), group: "0".to_owned() };
+        let expected = |stats_collect_hint| FfLayout4 { stripe_unit: 0, mirrors: vec![FfMirror4 { data_servers: vec![data_server.clone()] }], flags: 7, stats_collect_hint };
+        assert_eq!(FfLayout4::decode_body(&whole).unwrap(), expected(30), "as RFC 8435 has it");
+        // Two bytes into the hint, as captured; one byte in; none of it.
+        for cut in [2, 1, 0] {
+            assert_eq!(FfLayout4::decode_body(&[body.as_slice(), &[0, 0][..cut]].concat()).unwrap(), expected(0), "{cut} bytes of the hint");
+        }
+        // Up to four bytes past the end, which the same miscount leaves
+        // when the strings are longer; no more than that.
+        assert_eq!(FfLayout4::decode_body(&[whole.as_slice(), &[0xee; 4]].concat()).unwrap(), expected(30));
+        assert!(FfLayout4::decode_body(&[whole.as_slice(), &[0xee; 5]].concat()).is_err());
+        // Anything missing before the hint is still an error.
+        assert!(FfLayout4::decode_body(&body[..body.len() - 1]).is_err(), "cut inside the flags");
+        assert!(FfLayout4::decode_body(&body[..40]).is_err());
+    }
+
+    /// A device address as the Linux server sends it: a few bytes follow
+    /// the value.
+    #[test]
+    fn a_device_address_from_the_linux_server_decodes_with_bytes_after_it() {
+        let device = FfDeviceAddr4 { netaddrs: vec![Netaddr4 { netid: "tcp".to_owned(), addr: "192.0.2.10.8.1".to_owned() }], versions: vec![FfDeviceVersions4 { version: 3, minorversion: 0, rsize: 1 << 20, wsize: 1 << 20, tightly_coupled: false }] };
+        let body = device.encode_body().unwrap();
+        // The server counts 16 bytes and both strings, 33; XDR takes 28.
+        for slack in [0, 5, 8] {
+            assert_eq!(FfDeviceAddr4::decode_body(&[body.as_slice(), &[0xee; 8][..slack]].concat()).unwrap(), device, "{slack} bytes after");
+        }
+        assert!(FfDeviceAddr4::decode_body(&[body.as_slice(), &[0xee; 9]].concat()).is_err());
+        assert!(FfDeviceAddr4::decode_body(&body[..body.len() - 4]).is_err(), "cut short");
     }
 }
