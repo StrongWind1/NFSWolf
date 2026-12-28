@@ -16,7 +16,10 @@
 //! | `NFS_TEST_WRITE_DIR` | A directory on the server, as a path from the root of its namespace, that the tests may create and remove files in. Without it nothing is written. | unset |
 //!
 //! The NFSv4.0 callback test also needs the server to be able to open a
-//! connection to this host: that is how NFSv4.0 calls a client back.
+//! connection to this host: that is how NFSv4.0 calls a client back. The
+//! pNFS input and output test needs `NFS_TEST_WRITE_DIR` to be on a file
+//! system the server hands out flexible-files layouts for, with data
+//! servers that speak NFSv3 (the Linux server's `pnfs` export option).
 //!
 //! The tests that only read walk the namespace from the root and change no
 //! file: what they create on the server is a client ID, a session, and for
@@ -36,7 +39,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use nfs_v4::attr::{Attr4, FATTR4_FS_LAYOUT_TYPES, FATTR4_FSID};
 use nfs_v4::cb::{CallbackDispatcher, CbEvent, CbState, OffloadInfo4};
 use nfs_v4::client::DirDelegationRequest;
-use nfs_v4::pnfs::LayoutBody;
+use nfs_v4::pnfs::flexfiles::FfDataServer4;
+use nfs_v4::pnfs::{DeviceAddrBody, LayoutBody};
 use nfs_v4::ssv::{Ssv, SsvCipher, SsvHash};
 use nfs_v4::wire::{AttrRequest, OPEN4_SHARE_ACCESS_READ, OpenFlag4, Stateid4};
 use nfs_v4::wire_v41::{GetDirDelegation4, LayoutIoMode4, LayoutReturnFile4, LayoutType4, OPEN4_SHARE_ACCESS_WANT_READ_DELEG, SECINFO_STYLE4_CURRENT_FH, SsvSpParms4, StateProtect4A, StateProtect4R, StateProtectOps4};
@@ -46,6 +50,8 @@ use onc_rpc_client::rpc::opaque_auth;
 use onc_rpc_client::transport::tokio::TokioIo;
 use onc_rpc_client::{AuthSys, DirectTransport, MuxTransport, RpcError, RpcTransport};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
+
+use crate::mock::{R, W};
 
 /// Where the tests go and who they go as.
 struct Target {
@@ -74,13 +80,17 @@ fn target() -> Target {
 /// Connect, from a privileged port when this process may bind one: servers
 /// commonly refuse NFS from any other (RFC 2623 sec. 2.1).
 async fn connect(target: &Target) -> TcpStream {
+    connect_to(target.addr).await
+}
+
+async fn connect_to(addr: SocketAddr) -> TcpStream {
     for port in (800..1024).rev() {
-        let socket = if target.addr.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }.expect("a socket");
+        let socket = if addr.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }.expect("a socket");
         socket.set_reuseaddr(true).expect("SO_REUSEADDR");
-        let local = SocketAddr::new(if target.addr.is_ipv4() { IpAddr::from([0, 0, 0, 0]) } else { IpAddr::from([0u16; 8]) }, port);
+        let local = SocketAddr::new(if addr.is_ipv4() { IpAddr::from([0, 0, 0, 0]) } else { IpAddr::from([0u16; 8]) }, port);
         match socket.bind(local) {
             Ok(()) => {
-                if let Ok(stream) = socket.connect(target.addr).await {
+                if let Ok(stream) = socket.connect(addr).await {
                     return stream;
                 }
             },
@@ -89,7 +99,7 @@ async fn connect(target: &Target) -> TcpStream {
             Err(_) => {},
         }
     }
-    TcpStream::connect(target.addr).await.expect("connect to the server")
+    TcpStream::connect(addr).await.expect("connect to the server")
 }
 
 fn credential(target: &Target) -> opaque_auth<'static> {
@@ -162,6 +172,12 @@ async fn give_back<T: RpcTransport<Error = RpcError>>(client: &Nfs4Client<T>, op
     if let Some(stateid) = open.delegation.stateid() {
         client.delegreturn(&open.fh, stateid).await.expect("DELEGRETURN");
     }
+}
+
+/// Give back a layout held on the whole of a file.
+async fn return_layout<T: RpcTransport<Error = RpcError>>(client: &Nfs4Client<T>, fh: &[u8], layout_type: LayoutType4, stateid: Stateid4) {
+    let whole = LayoutReturnFile4 { offset: 0, length: u64::MAX, stateid, body: Vec::new() };
+    let _stateid = client.layoutreturn(Some(fh), layout_type, LayoutIoMode4::Any, nfs_v4::LayoutReturn4::File(whole), false).await.expect("LAYOUTRETURN");
 }
 
 /// Read an open file from its start to end-of-file.
@@ -531,8 +547,16 @@ async fn live_state_and_v42_in_a_scratch_directory() {
         }
         note(minor, "layout types of the file system", client.getattr_request(&file.fh, AttrRequest::of(&[FATTR4_FS_LAYOUT_TYPES])).await.map(|attrs| format!("{:?}", attrs.other)));
         if in_session {
-            let request = LayoutGetRequest::whole_file(LayoutType4::FlexFiles, LayoutIoMode4::Read, file.stateid);
-            note(minor, "LAYOUTGET", client.layoutget(&file.fh, request).await.map(|layout| format!("{} segments", layout.layouts.len())));
+            // What a server says of a layout here; the pNFS tests proper
+            // are further down.
+            match client.layoutget(&file.fh, LayoutGetRequest::whole_file(LayoutType4::FlexFiles, LayoutIoMode4::Read, file.stateid)).await {
+                Ok(layout) => {
+                    println!("{minor}: LAYOUTGET: {} segment(s)", layout.layouts.len());
+                    return_layout(&client, &file.fh, LayoutType4::FlexFiles, layout.stateid).await;
+                },
+                Err(Nfs4Error::Status(status)) => println!("{minor}: LAYOUTGET: the server answered {status}"),
+                Err(e) => panic!("LAYOUTGET: {e}"),
+            }
         }
 
         give_back(&client, &file).await;
@@ -848,8 +872,10 @@ async fn live_v40_callbacks_in_a_scratch_directory() {
     accepting.abort();
 }
 
-/// pNFS, where a server has it. Every file system reachable from the root
-/// is asked for its layout types; on the first that names any, a layout of
+/// pNFS, where a server has it. Every directory found from the root, a
+/// few levels down, is asked for its file system's layout types -- every
+/// directory, because a server may offer layouts on one export of a file
+/// system and not on the next. On the first that names any, a layout of
 /// each type is fetched for a file, decoded, its NFS data servers looked
 /// up, and returned.
 #[tokio::test]
@@ -863,7 +889,7 @@ async fn live_pnfs_layouts() {
     }
     let root = client.get_root_fh().await.expect("PUTROOTFH");
 
-    // Breadth first, one question per file system.
+    // Breadth first.
     let mut queue = std::collections::VecDeque::from([(root, 0u8)]);
     let mut file_systems = std::collections::HashSet::new();
     let mut offering = None;
@@ -874,8 +900,10 @@ async fn live_pnfs_layouts() {
             break;
         }
         let Ok(attrs) = client.getattr_request(&dir, AttrRequest::of(&[FATTR4_FSID, FATTR4_FS_LAYOUT_TYPES])).await else { continue };
-        if attrs.fsid.is_some_and(|fsid| file_systems.insert(fsid))
-            && let Some(Attr4::FsLayoutTypes(types)) = attrs.other_attr(FATTR4_FS_LAYOUT_TYPES)
+        if let Some(fsid) = attrs.fsid {
+            let _new = file_systems.insert(fsid);
+        }
+        if let Some(Attr4::FsLayoutTypes(types)) = attrs.other_attr(FATTR4_FS_LAYOUT_TYPES)
             && !types.is_empty()
         {
             offering = Some((dir, types.clone()));
@@ -888,7 +916,7 @@ async fn live_pnfs_layouts() {
         }
     }
     let Some((dir, types)) = offering else {
-        println!("{minor}: none of the {} file systems found under the root offers pNFS layouts", file_systems.len());
+        println!("{minor}: none of the {visited} directories found under the root, on {} file systems, offers pNFS layouts", file_systems.len());
         close(&client, minor).await;
         return;
     };
@@ -910,7 +938,7 @@ async fn live_pnfs_layouts() {
             Err(e) => panic!("LAYOUTGET: {e}"),
         };
         for segment in &reply.layouts {
-            let body = segment.decode_body().expect("a layout body of its type");
+            let body = segment.decode_body().unwrap_or_else(|e| panic!("the {layout_type:?} layout body does not decode ({e}): {}", crate::oracle::hex(&segment.body)));
             println!("{minor}: {layout_type:?} layout for {name:?}, bytes {}+{}: {body:?}", segment.offset, segment.length);
             // The layouts that name NFS data servers: where are they?
             let devices = match &body {
@@ -922,10 +950,171 @@ async fn live_pnfs_layouts() {
                 println!("{minor}: its device: {:?}", client.device(deviceid, layout_type).await.expect("GETDEVICEINFO"));
             }
         }
-        let whole = LayoutReturnFile4 { offset: 0, length: u64::MAX, stateid: reply.stateid, body: Vec::new() };
-        let _stateid = client.layoutreturn(Some(&file.fh), layout_type, LayoutIoMode4::Any, nfs_v4::LayoutReturn4::File(whole), false).await.expect("LAYOUTRETURN");
+        return_layout(&client, &file.fh, layout_type, reply.stateid).await;
     }
     give_back(&client, &file).await;
     client.close_file(&state_owner, &file).await.expect("CLOSE");
+    close(&client, minor).await;
+}
+
+/// The arguments or results of an NFSv3 call, already or still in XDR.
+///
+/// A flexible-files data server speaks NFSv3 here, which this crate does
+/// not; the two calls the test makes there are written out by hand.
+struct Xdr3(Vec<u8>);
+
+impl onc_xdr::Pack for Xdr3 {
+    fn packed_size(&self) -> usize {
+        self.0.len()
+    }
+
+    fn pack(&self, out: &mut impl std::io::Write) -> onc_xdr::Result<usize> {
+        out.write_all(&self.0)?;
+        Ok(self.0.len())
+    }
+}
+
+impl onc_xdr::Unpack for Xdr3 {
+    fn unpack(input: &mut impl std::io::Read) -> onc_xdr::Result<(Self, usize)> {
+        let mut all = Vec::new();
+        let read = input.read_to_end(&mut all)?;
+        Ok((Self(all), read))
+    }
+}
+
+/// A connection to a flexible-files data server, as the identity the
+/// layout says to use there.
+struct DataServer {
+    nfs3: DirectTransport<TokioIo<TcpStream>>,
+    fh: Vec<u8>,
+}
+
+impl DataServer {
+    /// NFSv3's program number, and the two of its procedures used here
+    /// (RFC 1813 sec. 3.3.6 and 3.3.7).
+    const NFS3: u32 = 100_003;
+    const READ: u32 = 6;
+    const WRITE: u32 = 7;
+    /// `post_op_attr` when present: a `fattr3` of 21 words.
+    const FATTR3: usize = 84;
+
+    async fn call(&self, procedure: u32, args: Vec<u8>) -> Vec<u8> {
+        let Xdr3(reply) = self.nfs3.call::<Xdr3, Xdr3>(Self::NFS3, 3, procedure, &Xdr3(args)).await.expect("an NFSv3 call to the data server");
+        reply
+    }
+
+    /// `WRITE3`, synchronously. Returns the bytes the server took.
+    async fn write(&self, offset: u64, data: &[u8]) -> u32 {
+        const FILE_SYNC: u32 = 2;
+        let reply = self.call(Self::WRITE, W::new().opaque(&self.fh).u64(offset).u32(data.len() as u32).u32(FILE_SYNC).opaque(data).done()).await;
+        let mut r = R(&reply);
+        let status = r.u32().expect("a status");
+        assert_eq!(status, 0, "NFSv3 WRITE at the data server failed with status {status}");
+        // wcc_data: the attributes before, six words when present, and after.
+        if r.u32().expect("pre_op_attr") == 1 {
+            r.0 = &r.0[24..];
+        }
+        if r.u32().expect("post_op_attr") == 1 {
+            r.0 = &r.0[Self::FATTR3..];
+        }
+        r.u32().expect("a count")
+    }
+
+    /// `READ3`. Returns the data and whether it reached the end of the file.
+    async fn read(&self, offset: u64, count: u32) -> (Vec<u8>, bool) {
+        let reply = self.call(Self::READ, W::new().opaque(&self.fh).u64(offset).u32(count).done()).await;
+        let mut r = R(&reply);
+        let status = r.u32().expect("a status");
+        assert_eq!(status, 0, "NFSv3 READ at the data server failed with status {status}");
+        if r.u32().expect("post_op_attr") == 1 {
+            r.0 = &r.0[Self::FATTR3..];
+        }
+        let (_count, eof) = (r.u32().expect("a count"), r.u32().expect("eof") == 1);
+        (r.opaque().expect("the data"), eof)
+    }
+}
+
+/// Get a flexible-files layout for the whole of `file` and connect to the
+/// data server it names. Returns the connection and the layout stateid to
+/// return the layout with.
+async fn flexfiles_data_server(client: &Direct, file: &OpenState, iomode: LayoutIoMode4) -> (DataServer, Stateid4) {
+    let reply = client.layoutget(&file.fh, LayoutGetRequest::whole_file(LayoutType4::FlexFiles, iomode, file.stateid)).await.expect("LAYOUTGET");
+    let segment = reply.layouts.first().expect("a layout segment");
+    assert_eq!((segment.offset, segment.layout_type), (0, LayoutType4::FlexFiles));
+    let LayoutBody::FlexFiles(layout) = segment.decode_body().expect("a flexible-files layout body") else { panic!("not a flexible-files layout") };
+    let FfDataServer4 { deviceid, fh_vers, user, group, .. } = layout.mirrors.first().and_then(|m| m.data_servers.first()).expect("a mirror with a data server").clone();
+    let DeviceAddrBody::FlexFiles(device) = client.device(deviceid, LayoutType4::FlexFiles).await.expect("GETDEVICEINFO") else { panic!("not a flexible-files device") };
+    let version = device.versions.first().expect("a version the data server speaks");
+    assert_eq!((version.version, version.tightly_coupled), (3, false), "this test does its I/O over loosely coupled NFSv3: {version:?}");
+    let addr = device.netaddrs.first().and_then(nfs_v4::Netaddr4::to_socket_addr).expect("the data server's address");
+    // Loosely coupled: the layout says who to be at the data server.
+    let (uid, gid) = (user.parse().expect("a numeric user"), group.parse().expect("a numeric group"));
+    println!("{iomode:?} layout: {} mirror(s), flags {:#x}; data server speaks NFSv3 with rsize {} wsize {}; I/O there as uid {uid} gid {gid}", layout.mirrors.len(), layout.flags, version.rsize, version.wsize);
+    let credential = AuthSys::with_groups(uid, gid, &[], "nfs-v4-tests").to_opaque_auth(1);
+    let nfs3 = DirectTransport::with_auth(TokioIo::new(connect_to(addr).await), credential, opaque_auth::default());
+    (DataServer { nfs3, fh: fh_vers.first().expect("a filehandle for the data server").clone() }, reply.stateid)
+}
+
+/// pNFS input and output through flexible-files layouts (RFC 8435): the
+/// metadata server says where a file's data is and who to be there, the
+/// data goes to that data server and comes from it, and the metadata
+/// server serves the same bytes.
+#[tokio::test]
+#[ignore = "needs NFS_TEST_HOST and NFS_TEST_WRITE_DIR on a file system with flexible-files layouts"]
+async fn live_pnfs_io_through_flexfiles_layouts() {
+    let target = target();
+    let Some(path) = &target.write_dir else {
+        println!("NFS_TEST_WRITE_DIR is not set; nothing is written");
+        return;
+    };
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    let minor = MinorVersion::V41;
+    let client = direct(&target).await;
+    if open(&client, minor, "pnfs-io").await.is_none() {
+        return;
+    }
+    let dir = client.lookup_fh(&path).await.expect("the scratch directory");
+    let state_owner = client.state_owner("pnfs").await.expect("a session owner");
+    let name = format!("nfs-v4-live-pnfs-{}", std::process::id());
+    let mut expected: Vec<u8> = (0..100_000u32).map(|i| (i % 249) as u8).collect();
+    let mut file = create_with(&client, &state_owner, &dir, &name, &expected).await;
+    // A delegation would be recalled by the data server's own I/O.
+    give_back(&client, &file).await;
+    file.delegation = nfs_v4::OpenDelegation4::None;
+
+    let types = client.getattr_request(&file.fh, AttrRequest::of(&[FATTR4_FS_LAYOUT_TYPES])).await.expect("GETATTR").other;
+    if types.contains(&Attr4::FsLayoutTypes(vec![LayoutType4::FlexFiles])) {
+        // The Linux server has a reader be the owner's UID plus one at the
+        // data server, with the file's group: the group must be able to read.
+        let _set = client.setattr(&file.fh, file.stateid, Fattr4::from_attrs([Attr4::Mode(0o640)]).expect("attributes")).await.expect("SETATTR of the mode");
+
+        // Write through a read-write layout, at the data server.
+        let (data_server, layout) = flexfiles_data_server(&client, &file, LayoutIoMode4::Rw).await;
+        let patch = vec![0xd5; 8192];
+        assert_eq!(data_server.write(4096, &patch).await, 8192, "the data server took the write");
+        expected[4096..12_288].copy_from_slice(&patch);
+        return_layout(&client, &file.fh, LayoutType4::FlexFiles, layout).await;
+        assert_eq!(read_all(&client, &file).await, expected, "what went to the data server is what the metadata server serves");
+        println!("{minor}: wrote 8192 bytes at the data server under a read-write layout; the metadata server serves them");
+
+        // Read through a read layout, from the data server.
+        let (data_server, layout) = flexfiles_data_server(&client, &file, LayoutIoMode4::Read).await;
+        let mut read = Vec::new();
+        loop {
+            let (bytes, eof) = data_server.read(read.len() as u64, 32_768).await;
+            read.extend_from_slice(&bytes);
+            if eof || bytes.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(read, expected, "the data server serves the whole file");
+        return_layout(&client, &file.fh, LayoutType4::FlexFiles, layout).await;
+        println!("{minor}: read all {} bytes from the data server under a read layout; both layouts returned", read.len());
+    } else {
+        println!("{minor}: the scratch directory's file system offers {types:?}, not flexible-files layouts; no I/O through one");
+    }
+
+    client.close_file(&state_owner, &file).await.expect("CLOSE");
+    let _cinfo = client.remove(&dir, &name).await.expect("REMOVE of the test file");
     close(&client, minor).await;
 }

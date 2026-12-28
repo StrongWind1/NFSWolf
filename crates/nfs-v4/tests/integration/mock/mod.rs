@@ -32,7 +32,7 @@ use tokio::sync::oneshot;
 
 pub use fs::{Fs, Kind, ROOT};
 pub use ops::{Delegate, Role, State, StateKind};
-pub use xdr::{Args, W};
+pub use xdr::{Args, R, W};
 
 use crate::oracle::spec;
 
