@@ -1,29 +1,43 @@
-//! NFSv4.0 session state -- client identity, lease tracking, open-owner sequencing.
+//! The identity a client opens and locks files under: its client ID and
+//! open-owner, and in NFSv4.0 the open-owner's sequence.
 //!
 //! NFSv4.0 has no sessions in the v4.1 sense. "Session" here means the
 //! (clientid, verifier) pair negotiated via SETCLIENTID + `SETCLIENTID_CONFIRM`
 //! plus the bookkeeping needed to keep the lease alive and sequence open-owner
 //! operations correctly.
+//!
+//! From NFSv4.1 on the same type names the open-owner and nothing more: the
+//! client ID comes from `EXCHANGE_ID`, and the session's slots order requests,
+//! so the owner's sequence is gone (RFC 8881 sec. 8.13).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::state::next_seqid_after;
-use crate::wire::{CompoundRes, OpenOwner4};
+use crate::wire::{CompoundRes, LockOwner4, OpenOwner4, Verifier4};
 
-/// NFSv4.0 client session state.
+/// The client ID and open-owner that opens and locks are made under.
 ///
-/// Holds the clientid negotiated via SETCLIENTID + `SETCLIENTID_CONFIRM`,
-/// the confirm verifier, and the lease duration reported by the server.
+/// In NFSv4.0 it holds the clientid negotiated via SETCLIENTID +
+/// `SETCLIENTID_CONFIRM`, the confirm verifier, the lease duration reported
+/// by the server, and the open-owner's sequence.
 ///
 /// The open-owner seqid counter is atomic, but that does not make concurrent
 /// open-owner operations safe: the server processes them strictly in seqid
 /// order (RFC 7530 sec. 9.1.7), so a caller must issue them one at a time and
 /// record each outcome before sending the next.
+///
+/// One made with [`for_session`](Self::for_session) belongs to an NFSv4.1 or
+/// 4.2 session and has no sequence: its seqid is always zero, and operations
+/// under it may run concurrently.
 #[derive(Debug)]
 pub struct Nfs4Session {
     /// Server-assigned client ID.
     clientid: u64,
+    /// Client incarnation verifier sent in SETCLIENTID (`nfs_client_id4.verifier`).
+    client_verifier: Verifier4,
+    /// Client identifier string sent in SETCLIENTID (`nfs_client_id4.id`).
+    client_id: Vec<u8>,
     /// Confirm verifier from SETCLIENTID response.
     confirm_verifier: [u8; 8],
     /// Whether `SETCLIENTID_CONFIRM` has been sent.
@@ -36,6 +50,8 @@ pub struct Nfs4Session {
     /// `OPEN_DOWNGRADE`, and a LOCK that creates a lock-owner).
     /// Starts at 1; 0 is reserved.
     seqid: AtomicU32,
+    /// The owner belongs to an NFSv4.1+ session and keeps no sequence.
+    sessioned: bool,
 }
 
 impl Nfs4Session {
@@ -45,7 +61,48 @@ impl Nfs4Session {
     /// sent with every OPEN. Typically a per-process or hostname-based value.
     #[must_use]
     pub fn new(clientid: u64, confirm_verifier: [u8; 8], owner_name: &[u8]) -> Self {
-        Self { clientid, confirm_verifier, confirmed: false, lease_time: Duration::from_secs(90), open_owner: OpenOwner4 { clientid, owner: owner_name.to_vec() }, seqid: AtomicU32::new(1) }
+        Self::new_with_verifier(clientid, [0; 8], owner_name, confirm_verifier, owner_name)
+    }
+
+    /// Create a new NFSv4.0 session preserving the `client_verifier` and
+    /// `client_id` used in SETCLIENTID (needed for RFC 7530 sec. 16.33.5
+    /// callback updates without discarding open/lock state).
+    #[must_use]
+    pub fn new_with_verifier(clientid: u64, client_verifier: Verifier4, id_string: &[u8], confirm_verifier: [u8; 8], owner_name: &[u8]) -> Self {
+        Self { clientid, client_verifier, client_id: id_string.to_vec(), confirm_verifier, confirmed: false, lease_time: Duration::from_secs(90), open_owner: OpenOwner4 { clientid, owner: owner_name.to_vec() }, seqid: AtomicU32::new(1), sessioned: false }
+    }
+
+    /// An open-owner for a client ID that has an NFSv4.1 or 4.2 session.
+    ///
+    /// The seqid fields of OPEN, CLOSE, LOCK and the rest are ignored by the
+    /// server in a session, and a client sends zero in them (RFC 8881
+    /// sec. 8.13): [`current_seqid`](Self::current_seqid) is always zero and
+    /// [`record_outcome`](Self::record_outcome) does nothing.
+    #[must_use]
+    pub fn for_session(clientid: u64, owner_name: &[u8]) -> Self {
+        Self { clientid, client_verifier: [0; 8], client_id: owner_name.to_vec(), confirm_verifier: [0; 8], confirmed: true, lease_time: Duration::from_secs(90), open_owner: OpenOwner4 { clientid, owner: owner_name.to_vec() }, seqid: AtomicU32::new(0), sessioned: true }
+    }
+
+    /// Create another open-owner sharing this client ID (with an independent
+    /// NFSv4.0 open-owner sequence starting at 1, or 0 in a session).
+    #[must_use]
+    pub fn new_open_owner(&self, owner_name: &[u8]) -> Self {
+        Self {
+            clientid: self.clientid,
+            client_verifier: self.client_verifier,
+            client_id: self.client_id.clone(),
+            confirm_verifier: self.confirm_verifier,
+            confirmed: self.confirmed,
+            lease_time: self.lease_time,
+            open_owner: OpenOwner4 { clientid: self.clientid, owner: owner_name.to_vec() },
+            seqid: AtomicU32::new(u32::from(!self.sessioned)),
+            sessioned: self.sessioned,
+        }
+    }
+
+    /// Whether the owner belongs to an NFSv4.1 or 4.2 session.
+    pub const fn is_sessioned(&self) -> bool {
+        self.sessioned
     }
 
     /// Mark the session as confirmed (after `SETCLIENTID_CONFIRM` succeeds).
@@ -63,9 +120,26 @@ impl Nfs4Session {
         self.clientid
     }
 
+    /// The client incarnation verifier sent in SETCLIENTID.
+    #[must_use]
+    pub const fn client_verifier(&self) -> Verifier4 {
+        self.client_verifier
+    }
+
+    /// The opaque client identifier string sent in SETCLIENTID.
+    #[must_use]
+    pub fn client_id(&self) -> &[u8] {
+        &self.client_id
+    }
+
     /// The confirm verifier from SETCLIENTID.
     pub fn confirm_verifier(&self) -> [u8; 8] {
         self.confirm_verifier
+    }
+
+    /// Update the stored confirm verifier (e.g. after updating callback info).
+    pub const fn set_confirm_verifier(&mut self, confirm_verifier: Verifier4) {
+        self.confirm_verifier = confirm_verifier;
     }
 
     /// The lease duration.
@@ -81,6 +155,13 @@ impl Nfs4Session {
     /// The open owner for this session.
     pub fn open_owner(&self) -> &OpenOwner4 {
         &self.open_owner
+    }
+
+    /// A lock-owner of this client called `name`: who to ask as with LOCKT
+    /// when no lock is held yet (RFC 7530 sec. 16.11).
+    #[must_use]
+    pub fn lock_owner(&self, name: impl Into<Vec<u8>>) -> LockOwner4 {
+        LockOwner4 { clientid: self.clientid(), owner: name.into() }
     }
 
     /// Get the next seqid and advance the counter.
@@ -112,7 +193,7 @@ impl Nfs4Session {
     /// most likely never saw the request, and if it did, re-sending the same
     /// seqid gets its cached reply rather than an error.
     pub fn record_outcome(&self, res: &CompoundRes, op_index: usize) {
-        if res.seqid_consumed(op_index) {
+        if !self.sessioned && res.seqid_consumed(op_index) {
             _ = self.advance_seqid();
         }
     }
@@ -137,7 +218,7 @@ impl Nfs4Session {
     /// should call `Nfs4Client::establish()` again to get a new clientid.
     pub fn reset(&mut self) {
         self.confirmed = false;
-        self.seqid.store(1, Ordering::Relaxed);
+        self.seqid.store(u32::from(!self.sessioned), Ordering::Relaxed);
     }
 
     /// Whether the lease is likely expired based on elapsed time.
@@ -182,6 +263,20 @@ mod tests {
         assert_eq!(sess.current_seqid(), 3, "NFS4ERR_BAD_SEQID does not");
         sess.record_outcome(&reply(None), 1);
         assert_eq!(sess.current_seqid(), 3, "an op that never ran does not");
+    }
+
+    /// RFC 8881 sec. 8.13: in a session the owner's seqid is zero and stays
+    /// zero.
+    #[test]
+    fn a_session_owner_keeps_no_sequence() {
+        let mut owner = Nfs4Session::for_session(7, b"owner");
+        assert!(owner.is_sessioned() && owner.is_confirmed());
+        assert_eq!((owner.clientid(), owner.open_owner().clientid, owner.current_seqid()), (7, 7, 0));
+        owner.record_outcome(&reply(Some(0)), 1);
+        assert_eq!(owner.current_seqid(), 0);
+        owner.reset();
+        assert_eq!(owner.current_seqid(), 0);
+        assert!(!Nfs4Session::new(7, [0; 8], b"owner").is_sessioned());
     }
 
     #[test]
@@ -263,5 +358,17 @@ mod tests {
         assert!(!sess.needs_renewal(Duration::from_secs(29)));
         assert!(sess.needs_renewal(Duration::from_secs(30)));
         assert!(sess.needs_renewal(Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn verifier_and_additional_open_owners_share_clientid() {
+        let mut s1 = Nfs4Session::new_with_verifier(77, [1; 8], b"client-id", [2; 8], b"owner-1");
+        s1.mark_confirmed();
+        s1.record_outcome(&reply(Some(0)), 1);
+        assert_eq!((s1.client_verifier(), s1.client_id(), s1.current_seqid()), ([1; 8], b"client-id".as_slice(), 2));
+
+        let s2 = s1.new_open_owner(b"owner-2");
+        assert_eq!((s2.clientid(), s2.client_verifier(), s2.client_id(), s2.open_owner().owner.as_slice(), s2.current_seqid()), (77, [1; 8], b"client-id".as_slice(), b"owner-2".as_slice(), 1));
+        assert!(s2.is_confirmed());
     }
 }

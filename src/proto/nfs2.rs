@@ -17,9 +17,6 @@ pub(crate) const DEFAULT_MACHINENAME: &str = "nfswolf";
 /// these forward to the transport underneath. An extension trait rather than
 /// wrapper methods keeps the call sites reading the same as before the split.
 pub(crate) trait PooledNfs2 {
-    /// Server this client talks to.
-    #[expect(dead_code, reason = "API parity with PooledNfs3; no caller yet")]
-    fn host(&self) -> std::net::SocketAddr;
     /// Identity calls are issued under.
     fn uid(&self) -> u32;
     /// Primary group calls are issued under.
@@ -37,10 +34,6 @@ pub(crate) trait PooledNfs2 {
 }
 
 impl PooledNfs2 for Nfs2Client {
-    fn host(&self) -> std::net::SocketAddr {
-        self.transport().addr()
-    }
-
     fn uid(&self) -> u32 {
         self.transport().uid()
     }

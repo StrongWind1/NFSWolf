@@ -46,7 +46,7 @@ The mountpoint must already exist and be a directory.
 
 | Flag | Description |
 |------|-------------|
-| `--nfs-version VER` | NFS protocol version: `2`, `3`, or `4`. Auto-detected if omitted. |
+| `--nfs-version VER` | NFS protocol version: `2`, `3`, `4` (NFSv4.0), `4.1` or `4.2`. Auto-detected if omitted. |
 | `--allow-write` | Enable write operations (default: read-only mount) |
 | `--hide` | Immediately unmount from the server after capturing the handle (stealth). The local FUSE mount remains active. Rejected with `--handle`; no effect over NFSv4, which sends no MOUNT. |
 
@@ -54,7 +54,7 @@ The mountpoint must already exist and be a directory.
 
 ### Version-neutral operation
 
-The FUSE adapter works with NFSv2, NFSv3, and NFSv4 through the same `ShellOps` trait that powers the interactive shell. Version detection follows the same probe sequence as the shell (v3, then v2, then v4) when `--nfs-version` is omitted, with each probe bounded by `--timeout` (default 2000 ms). With `--skip-rpc`, the portmapper is never contacted: v3 and v2 are probed with an RPC NULL on the NFS port, then v4. `--skip-mountd` does not apply to `mount`; use `--handle` or `--nfs-version 4` to keep it away from MOUNT.
+The FUSE adapter works with NFSv2, NFSv3, and NFSv4 through the same `ShellOps` trait that powers the interactive shell. Version detection follows the same probe sequence as the shell (v3, then v2, then v4.0, then v4.1) when `--nfs-version` is omitted, with each probe bounded by `--timeout` (default 2000 ms). With `--skip-rpc`, the portmapper is never contacted: v3 and v2 are probed with an RPC NULL on the NFS port, then v4. `--skip-mountd` does not apply to `mount`; use `--handle` or `--nfs-version 4` to keep it away from MOUNT.
 
 ```bash
 # Auto-detect (default)

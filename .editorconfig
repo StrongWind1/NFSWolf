@@ -22,6 +22,13 @@ indent_size = unset
 indent_style = space
 indent_size = 2
 
+# XDR definitions copied verbatim from the RFCs: their indentation is the
+# RFCs' own, and reflowing it would make them no longer the published text.
+# Charset, LF, final newline and trailing whitespace are still checked.
+[crates/nfs-v4/tests/xdr/*.x]
+indent_style = unset
+indent_size = unset
+
 # Markdown embeds code samples and tables with varying indentation.
 # Trailing whitespace is sometimes meaningful (line breaks).
 [*.md]

@@ -15,7 +15,7 @@ use rustyline::history::DefaultHistory;
 
 use crate::cli::probe::{build_gid_list, make_mount_client};
 use crate::cli::target::Source as TargetSource;
-use crate::cli::{GlobalOpts, H_BEHAVIOR, H_IDENTITY, H_PERMISSIONS, H_TARGET};
+use crate::cli::{GlobalOpts, H_BEHAVIOR, H_IDENTITY, H_PERMISSIONS, H_TARGET, NfsVersion};
 use crate::proto::auth::{AuthSys, Credential};
 use crate::proto::circuit::CircuitBreaker;
 use crate::proto::conn::ReconnectStrategy;
@@ -232,7 +232,7 @@ async fn run_repl<O: crate::shell::ops::ShellOps>(shell: &mut NfsShell<O>, host:
 /// 3. Otherwise probe the server with [`detect_nfs_version`].
 ///
 /// A 32-byte handle is ambiguous (v2 or v3), so it falls through to detection.
-async fn resolve_version(args: &ShellArgs, globals: &GlobalOpts) -> anyhow::Result<u32> {
+async fn resolve_version(args: &ShellArgs, globals: &GlobalOpts) -> anyhow::Result<NfsVersion> {
     if let Some(v) = globals.nfs_version {
         return Ok(v);
     }
@@ -263,9 +263,9 @@ async fn resolve_version(args: &ShellArgs, globals: &GlobalOpts) -> anyhow::Resu
 /// returns `None` so the caller falls back to full version detection.
 ///
 /// Shared with the `mount` subcommand, which has the same `--handle` bypass.
-pub(crate) fn infer_version_from_handle(hex: &str) -> Option<u32> {
+pub(crate) fn infer_version_from_handle(hex: &str) -> Option<NfsVersion> {
     let fh = FileHandle::from_hex(hex).ok()?;
-    if fh.as_bytes().len() == 32 { None } else { Some(3) }
+    if fh.as_bytes().len() == 32 { None } else { Some(NfsVersion::V3) }
 }
 
 /// Turn a failed NFS NULL probe on the `--handle` path into an operator-facing
@@ -299,11 +299,15 @@ fn null_probe_error(version: u32, addr: SocketAddr, e: &onc_rpc_client::RpcError
 /// Per-probe timeout for version detection when `--timeout` is not given.
 const VERSION_PROBE_TIMEOUT_MS: u64 = 2000;
 
-/// Probe `host` for the NFS version to use: v3, then v2, then v4.
+/// Probe `host` for the NFS version to use: v3, then v2, then v4.0, then
+/// v4.1.
 ///
 /// v3 first because it is the most common; v2 before v4 because v2 servers
 /// tend to have weaker security (more interesting for a security tool); v4
-/// last as the fallback when the portmapper (111/tcp) is firewalled.
+/// last as the fallback when the portmapper (111/tcp) is firewalled. NFSv4.1
+/// is tried only when the server answers NFSv4 but refuses minor version 0,
+/// as a server that speaks nothing older than 4.1 does; NFSv4.2 is never
+/// chosen without being asked for.
 ///
 /// v3 and v2 are located with portmapper GETPORT on `--rpc-port`, unless
 /// `--skip-rpc` or `--nfs-port` says where NFS is. GETPORT alone is not
@@ -314,7 +318,7 @@ const VERSION_PROBE_TIMEOUT_MS: u64 = 2000;
 /// direct COMPOUND on the NFS port. Each probe is bounded by `--timeout`.
 ///
 /// Shared by `shell` and `mount`.
-pub(crate) async fn detect_nfs_version(host: std::net::IpAddr, globals: &GlobalOpts) -> anyhow::Result<u32> {
+pub(crate) async fn detect_nfs_version(host: std::net::IpAddr, globals: &GlobalOpts) -> anyhow::Result<NfsVersion> {
     if !globals.quiet {
         eprintln!("{}", crate::output::status_info("No --nfs-version specified, probing server..."));
     }
@@ -325,7 +329,7 @@ pub(crate) async fn detect_nfs_version(host: std::net::IpAddr, globals: &GlobalO
     let portmap = globals.connect_opts().portmap();
     let pmap_addr = SocketAddr::new(host, globals.rpc_port.unwrap_or(111));
 
-    for version in [3, 2] {
+    for (version, found) in [(3, NfsVersion::V3), (2, NfsVersion::V2)] {
         let port = if globals.skip_rpc || globals.nfs_port.is_some() {
             Some(nfs_port)
         } else {
@@ -341,26 +345,30 @@ pub(crate) async fn detect_nfs_version(host: std::net::IpAddr, globals: &GlobalO
             if !globals.quiet {
                 eprintln!("{}", crate::output::status_ok(&format!("Detected NFSv{version} on port {port}")));
             }
-            return Ok(version);
+            return Ok(found);
         }
     }
 
-    // NFSv4 via direct COMPOUND to the NFS port (no portmapper needed).
+    // NFSv4 via direct COMPOUND to the NFS port (no portmapper needed). The
+    // probe client asks in NFSv4.0 and, told the server has none
+    // (NFS4ERR_MINOR_VERS_MISMATCH), asks again in an NFSv4.1 session; the
+    // version it ends up speaking is the one detected.
     let v4_addr = SocketAddr::new(host, nfs_port);
-    if let Ok(Ok(_)) = tokio::time::timeout(probe_timeout, async {
+    if let Ok(Ok(minor)) = tokio::time::timeout(probe_timeout, async {
         let mut client = crate::proto::nfs4::compound::Nfs4DirectClient::connect_proxy(v4_addr, proxy).await?;
-        client.get_root_fh().await
+        client.get_root_fh().await.map(|_root| client.minor_version())
     })
     .await
     {
-        tracing::info!(version = 4u32, port = nfs_port, "NFS version detected");
+        let version = NfsVersion::V4(minor);
+        tracing::info!(%version, port = nfs_port, "NFS version detected");
         if !globals.quiet {
-            eprintln!("{}", crate::output::status_ok(&format!("Detected NFSv4 on port {nfs_port}")));
+            eprintln!("{}", crate::output::status_ok(&format!("Detected NFSv{version} on port {nfs_port}")));
         }
-        return Ok(4);
+        return Ok(version);
     }
 
-    anyhow::bail!("Could not detect NFS version on {host}. Specify --nfs-version explicitly (2, 3, or 4).")
+    anyhow::bail!("Could not detect NFS version on {host}. Specify --nfs-version explicitly (2, 3, 4, 4.1 or 4.2).")
 }
 
 /// Send an RPC NULL (procedure 0) to the NFS program at `host:port` with the
@@ -403,10 +411,9 @@ pub(crate) async fn run(args: ShellArgs, globals: &GlobalOpts) -> anyhow::Result
     let version = resolve_version(&args, globals).await?;
     let setup = ShellSetup::from_args(&args, globals)?;
     match version {
-        2 => connect_v2(&setup, globals).await,
-        3 => connect_v3(&setup, globals).await,
-        4 => connect_v4(&setup, globals).await,
-        _ => unreachable!("value_parser restricts to 2..=4, and resolve_version returns 2/3/4"),
+        NfsVersion::V2 => connect_v2(&setup, globals).await,
+        NfsVersion::V3 => connect_v3(&setup, globals).await,
+        NfsVersion::V4(minor) => connect_v4(&setup, globals, minor).await,
     }
 }
 
@@ -505,7 +512,10 @@ async fn connect_v3(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
 ///
 /// The pooled transport gives the v4 shell circuit breaking, connection reuse,
 /// stealth pacing, and zero-round-trip credential swaps -- same as v2 and v3.
-async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<()> {
+///
+/// NFSv4.1 and 4.2 run in a session, opened here and closed when the shell
+/// ends; every identity the shell switches to or escalates through shares it.
+async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts, minor: nfs_v4::MinorVersion) -> anyhow::Result<()> {
     use crate::proto::nfs4::Nfs4Client as PooledNfs4Client;
     use crate::shell::v4::V4Ops;
 
@@ -516,7 +526,7 @@ async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
     let gid = setup.gid;
 
     if !globals.quiet {
-        eprintln!("{}", crate::output::status_info(&format!("Connecting to {host}:{nfs_port} via NFSv4 (no MOUNT)")));
+        eprintln!("{}", crate::output::status_info(&format!("Connecting to {host}:{nfs_port} via {minor} (no MOUNT)")));
     }
 
     // Build the pooled transport -- same pattern as the v3 and v2 shells.
@@ -527,6 +537,9 @@ async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
     let pool_key = PoolKey { host: addr, export: format!("__nfs4__{nfs_port}"), uid, gid };
     let transport = PooledTransport::new_direct(Arc::clone(&setup.pool), pool_key, Arc::clone(&setup.circuit), setup.stealth.clone(), setup.cred.clone(), ReconnectStrategy::Persistent, nfs_port);
     let client = Arc::new(PooledNfs4Client::new(transport));
+    let version = NfsVersion::V4(minor);
+    // From NFSv4.1 on nothing but the handshake runs outside a session.
+    let session = if minor == nfs_v4::MinorVersion::V40 { None } else { Some(crate::proto::nfs4::SessionGuard::open(&client, minor).await?) };
 
     // Get root FH or use --handle for direct bypass.
     let root_fh = if let TargetSource::Handle(hex) = &setup.target.source {
@@ -546,14 +559,22 @@ async fn connect_v4(setup: &ShellSetup, globals: &GlobalOpts) -> anyhow::Result<
     };
 
     let v4ops = V4Ops::new(client);
+    let opens = v4ops.file_opens();
     let mut shell = NfsShell::new(v4ops, root_fh, setup.allow_write, setup.hostname.clone(), host.to_string(), "/".to_owned(), globals.clone());
     shell.prime_tab_cache().await;
     if !globals.quiet {
-        eprintln!("{}", crate::output::status_ok(&format!("Connected to {host} as uid={uid} gid={gid} (NFSv4 shell  --  type 'help' for commands)")));
-        eprintln!("# rerun: nfswolf shell {host} --nfs-version 4 --uid {uid} --gid {gid}");
+        eprintln!("{}", crate::output::status_ok(&format!("Connected to {host} as uid={uid} gid={gid} ({minor} shell  --  type 'help' for commands)")));
+        eprintln!("# rerun: nfswolf shell {host} --nfs-version {version} --uid {uid} --gid {gid}");
     }
 
-    run_repl(&mut shell, host, setup.command.as_deref(), " [v4]", globals).await
+    let outcome = run_repl(&mut shell, host, setup.command.as_deref(), &format!(" [v{version}]"), globals).await;
+    // Leave nothing behind on the server: the opens held for I/O, the
+    // session and its client ID all go with the shell.
+    opens.close_all().await;
+    if let Some(session) = session {
+        session.close().await;
+    }
+    outcome
 }
 
 // =============================================================================
@@ -657,13 +678,13 @@ mod tests {
     fn handle_shorter_than_32_bytes_infers_v3() {
         // The 20-byte knfsd/XFS handle from the field: not 32 bytes, so it
         // cannot be NFSv2 (RFC 1094 fixes v2 handles at 32 bytes).
-        assert_eq!(infer_version_from_handle("01000401830000000dfa3aa58000000000000000"), Some(3));
+        assert_eq!(infer_version_from_handle("01000401830000000dfa3aa58000000000000000"), Some(NfsVersion::V3));
     }
 
     #[test]
     fn handle_longer_than_32_bytes_infers_v3() {
         let hex = "ab".repeat(40); // 40 bytes
-        assert_eq!(infer_version_from_handle(&hex), Some(3));
+        assert_eq!(infer_version_from_handle(&hex), Some(NfsVersion::V3));
     }
 
     #[test]

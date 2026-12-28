@@ -22,12 +22,12 @@ The protocol specifications that define NFSv2, v3, v4.0, v4.1, and v4.2. These a
 | [2624](https://www.rfc-editor.org/rfc/rfc2624) | 1999 | NFS Version 4 Design Considerations | Informational | Historical context for why NFSv4 merged MOUNT into the protocol, added COMPOUND batching, and introduced SECINFO security negotiation. |
 | [3010](https://www.rfc-editor.org/rfc/rfc3010) | 2000 | NFS version 4 Protocol | Proposed Standard | Original NFSv4 specification. Obsoleted by RFC 3530, then RFC 7530. Historical reference only. |
 | [3530](https://www.rfc-editor.org/rfc/rfc3530) | 2003 | Network File System (NFS) version 4 Protocol | Proposed Standard | Revised NFSv4.0 specification. Obsoleted by RFC 7530. Referenced in RFC 5661's backward-compatibility notes. |
-| :material-star: [7530](https://www.rfc-editor.org/rfc/rfc7530) | 2015 | Network File System (NFS) Version 4 Protocol | Proposed Standard | Full implementation in `nfs-v4` crate: all 37 ops with typed args and response decoders, 66 named status codes, stateful infrastructure (SETCLIENTID lifecycle, OPEN/CLOSE/LOCK state), 40 public client methods. **Most-cited RFC in codebase** with 430+ references. Cited by nine findings; see the cross-reference below. |
+| :material-star: [7530](https://www.rfc-editor.org/rfc/rfc7530) | 2015 | Network File System (NFS) Version 4 Protocol | Proposed Standard | Full implementation in `nfs-v4` crate: all 37 ops with typed args and response decoders, stateful infrastructure (SETCLIENTID lifecycle, OPEN/CLOSE/LOCK state under sequenced owners), reclaim after a server restart. **Most-cited RFC in codebase** with 430+ references. Cited by nine findings; see the cross-reference below. |
 | [7531](https://www.rfc-editor.org/rfc/rfc7531) | 2015 | NFS Version 4 External Data Representation Standard (XDR) Description | Proposed Standard | XDR companion to RFC 7530. Wire types cross-referenced during `nfs-v4` crate development for COMPOUND encoding verification. |
 | [5661](https://www.rfc-editor.org/rfc/rfc5661) | 2010 | NFS Version 4 Minor Version 1 Protocol | Proposed Standard | Obsoleted by RFC 8881. Introduced sessions, directory delegations, and pNFS. Referenced 29 times in source for NFSv4.1 context. |
 | [5662](https://www.rfc-editor.org/rfc/rfc5662) | 2010 | NFS Version 4 Minor Version 1 XDR Description | Proposed Standard | XDR companion to RFC 5661. Machine-readable type definitions for NFSv4.1. |
-| :material-star: [8881](https://www.rfc-editor.org/rfc/rfc8881) | 2020 | NFS Version 4 Minor Version 1 Protocol | Proposed Standard | Current NFSv4.1 specification, obsoletes RFC 5661. Referenced 14 times in source for session semantics and multi-server namespace behavior. Substantially revises multi-server features. |
-| [7862](https://www.rfc-editor.org/rfc/rfc7862) | 2016 | NFS Version 4 Minor Version 2 Protocol | Proposed Standard | Introduces Labeled NFS (sec. 9), server-side copy, sparse files, application I/O advise. Referenced 7 times in source; Labeled NFS is context for finding F-4.5. |
+| :material-star: [8881](https://www.rfc-editor.org/rfc/rfc8881) | 2020 | NFS Version 4 Minor Version 1 Protocol | Proposed Standard | Current NFSv4.1 specification, obsoletes RFC 5661. Implemented in the `nfs-v4` crate: operations 40 to 58, sessions with slot tables and recovery, the backchannel and its callbacks, delegations without an open, directory delegations, pNFS layouts and devices. Substantially revises multi-server features. |
+| [7862](https://www.rfc-editor.org/rfc/rfc7862) | 2016 | NFS Version 4 Minor Version 2 Protocol | Proposed Standard | Introduces Labeled NFS (sec. 9), server-side copy, sparse files, application I/O advise. Implemented in the `nfs-v4` crate: operations 59 to 71 and CB_OFFLOAD. Labeled NFS is context for finding F-4.5. |
 | [7863](https://www.rfc-editor.org/rfc/rfc7863) | 2016 | NFS Version 4 Minor Version 2 XDR Description | Proposed Standard | XDR companion to RFC 7862. Machine-readable type definitions for NFSv4.2. |
 
 ---
@@ -101,7 +101,7 @@ Errata, migration specification updates, trunking clarifications, and versioning
 
 ## Parallel NFS (pNFS)
 
-Layout types and storage protocols for parallel data access in NFSv4.1 and later. pNFS allows clients to bypass the metadata server and read/write directly to storage devices. nfswolf does not implement pNFS layouts, but the scanner detects pNFS-capable servers and the RFCs provide context for understanding NFSv4.1+ deployments.
+Layout types and storage protocols for parallel data access in NFSv4.1 and later. pNFS allows clients to bypass the metadata server and read/write directly to storage devices. The `nfs-v4` crate decodes all five layout types and their device addresses and maps file-layout stripes to data servers. The nfswolf commands do not do I/O through layouts; the scanner detects pNFS-capable servers and the analyzer lists their device IDs.
 
 | RFC | Year | Title | Status | nfswolf relevance |
 |-----|------|-------|--------|-------------------|
@@ -184,7 +184,9 @@ Quick lookup from primary RFCs to the nfswolf crate that implements them.
 | 1094 App. A, 1813 App. I | `nfs-mount` | MOUNT v1/v3: NULL, MNT, UMNT, DUMP, UMNTALL, EXPORT |
 | 1094 | `nfs-v2` | NFSv2: 18 procedures, fixed 32-byte handles, domain API |
 | 1813 | `nfs-v3` | NFSv3: 22 procedures, domain types, `Nfs3Error` classification |
-| 7530 | `nfs-v4` | NFSv4.0: 37 ops, COMPOUND, stateful infrastructure, 40 public client methods |
+| 7530 | `nfs-v4` | NFSv4.0: 37 ops, COMPOUND, stateful infrastructure |
+| 8881 | `nfs-v4` | NFSv4.1: 19 ops, sessions, backchannel callbacks, delegations, pNFS layouts and devices |
+| 7862 | `nfs-v4` | NFSv4.2: 13 ops, sparse files, server-side copy and clone, I/O advice |
 | 2695 | `onc-rpc-client` | AUTH_DH cryptographic sessions (the crate's `auth-dh` feature, which nfswolf always enables) |
 
 ---

@@ -87,10 +87,9 @@ pub(crate) async fn run(args: MountArgs, globals: &crate::cli::GlobalOpts) -> an
 
     let version = resolve_mount_version(&args, host, globals).await?;
     match version {
-        2 => connect_v2_mount(&args, &target, host, globals).await,
-        3 => connect_v3_mount(&args, &target, host, globals).await,
-        4 => connect_v4_mount(&args, &target, host, globals).await,
-        _ => unreachable!("value_parser restricts to 2..=4"),
+        crate::cli::NfsVersion::V2 => connect_v2_mount(&args, &target, host, globals).await,
+        crate::cli::NfsVersion::V3 => connect_v3_mount(&args, &target, host, globals).await,
+        crate::cli::NfsVersion::V4(minor) => connect_v4_mount(&args, &target, host, globals, minor).await,
     }
 }
 
@@ -99,7 +98,7 @@ pub(crate) async fn run(args: MountArgs, globals: &crate::cli::GlobalOpts) -> an
 // =============================================================================
 
 #[cfg(target_os = "linux")]
-async fn resolve_mount_version(args: &MountArgs, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<u32> {
+async fn resolve_mount_version(args: &MountArgs, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<crate::cli::NfsVersion> {
     if let Some(v) = globals.nfs_version {
         return Ok(v);
     }
@@ -216,7 +215,7 @@ async fn connect_v2_mount(args: &MountArgs, target: &crate::cli::target::Target,
 }
 
 #[cfg(target_os = "linux")]
-async fn connect_v4_mount(args: &MountArgs, target: &crate::cli::target::Target, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts) -> anyhow::Result<()> {
+async fn connect_v4_mount(args: &MountArgs, target: &crate::cli::target::Target, host: std::net::IpAddr, globals: &crate::cli::GlobalOpts, minor: nfs_v4::MinorVersion) -> anyhow::Result<()> {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
@@ -235,7 +234,7 @@ async fn connect_v4_mount(args: &MountArgs, target: &crate::cli::target::Target,
     let addr = SocketAddr::new(host, nfs_port);
 
     if !globals.quiet {
-        eprintln!("{}", crate::output::status_info(&format!("Connecting to {host}:{nfs_port} via NFSv4 (no MOUNT)")));
+        eprintln!("{}", crate::output::status_info(&format!("Connecting to {host}:{nfs_port} via {minor} (no MOUNT)")));
     }
 
     let pool = Arc::new(ConnectionPool::with_opts(globals.connect_opts()));
@@ -246,6 +245,9 @@ async fn connect_v4_mount(args: &MountArgs, target: &crate::cli::target::Target,
     let pool_key = PoolKey { host: addr, export: format!("__nfs4__{nfs_port}"), uid: globals.uid, gid: globals.gid };
     let transport = PooledTransport::new_direct(Arc::clone(&pool), pool_key, Arc::clone(&circuit), stealth, cred, ReconnectStrategy::Persistent, nfs_port);
     let client = Arc::new(PooledNfs4Client::new(transport));
+    // From NFSv4.1 on nothing but the handshake runs outside a session. It
+    // lasts as long as the mount does.
+    let session = if minor == nfs_v4::MinorVersion::V40 { None } else { Some(crate::proto::nfs4::SessionGuard::open(&client, minor).await?) };
 
     let root_fh = if let Some(hex) = &handle_hex {
         if !globals.quiet {
@@ -269,7 +271,13 @@ async fn connect_v4_mount(args: &MountArgs, target: &crate::cli::target::Target,
     };
 
     let ops = V4Ops::new(client);
-    do_mount(ops, root_fh, args, host, &export, handle_hex.is_some()).await
+    let opens = ops.file_opens();
+    let outcome = do_mount(ops, root_fh, args, host, &export, handle_hex.is_some()).await;
+    opens.close_all().await;
+    if let Some(session) = session {
+        session.close().await;
+    }
+    outcome
 }
 
 // =============================================================================

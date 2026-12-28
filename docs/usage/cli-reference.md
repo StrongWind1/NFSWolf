@@ -139,7 +139,7 @@ nfswolf shell [OPTIONS] <TARGET>
 | `--handle` | `HEX` | -- | Raw file handle (hex) as the shell root -- skips MOUNT entirely. Obtain from `nfswolf escape` or `nfswolf brute-handle`. |
 | `--allow-write` | bool | `false` | Enable write operations (CREATE, WRITE, MKDIR, REMOVE, etc.) |
 | `-c`, `--command` | `CMD` | -- | Run a single shell command then exit (non-interactive / scripting mode) |
-| `--nfs-version` | `2\|3\|4` | auto | NFS protocol version. Auto-detected (v3 -> v2 -> v4) when omitted. |
+| `--nfs-version` | `2\|3\|4\|4.1\|4.2` | auto | NFS protocol version; `4` is NFSv4.0, and `4.1` and `4.2` run in a session. Auto-detected (v3 -> v2 -> v4.0 -> v4.1) when omitted. |
 | `--short-token` | `HEX` | -- | AUTH_SHORT session token (hex). Replays a server-issued opaque token as the RPC credential instead of AUTH_SYS. |
 | `--auth-dh-netname` | `NAME` | -- | AUTH_DH network name (e.g. `unix.0@domain`). Enables AUTH_DH authentication using 192-bit DH + 56-bit DES (RFC 1057 S9.3). Requires `--auth-dh-pubkey`. |
 | `--auth-dh-pubkey` | `HEX` | -- | Server's DH public key (48 hex chars = 192 bits). Obtain from the NIS `publickey.byname` map. |
@@ -162,7 +162,7 @@ nfswolf mount [OPTIONS] <TARGET> <MOUNTPOINT>
 | `MOUNTPOINT` | positional | required | Local mount point (must already exist and be a directory) |
 | `-e`, `--export` | `PATH` | -- | Export path to mount (mutually exclusive with `--handle`) |
 | `--handle` | `HEX` | -- | Raw file handle in hex (for escaped mounts) |
-| `--nfs-version` | `2\|3\|4` | auto | NFS protocol version. Auto-detected when omitted. |
+| `--nfs-version` | `2\|3\|4\|4.1\|4.2` | auto | NFS protocol version; `4` is NFSv4.0, and `4.1` and `4.2` run in a session. Auto-detected when omitted. |
 | `--allow-write` | bool | `false` | Allow write operations (default: read-only) |
 | `--hide` | bool | `false` | Immediately unmount from server after capturing the handle (stealth). Rejected with `--handle`; no effect over NFSv4, which sends no MOUNT. |
 

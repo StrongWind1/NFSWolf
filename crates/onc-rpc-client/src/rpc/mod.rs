@@ -18,8 +18,11 @@
 //! [RFC 5531]: https://www.rfc-editor.org/rfc/rfc5531
 //! [RFC 1057]: https://www.rfc-editor.org/rfc/rfc1057
 
+pub mod callback;
 mod client;
 mod types;
 
+pub use callback::{CallbackReply, CallbackService, IncomingCall};
 pub use client::RpcClient;
+pub(crate) use client::{encode_call, parse_reply, read_record};
 pub use types::*;

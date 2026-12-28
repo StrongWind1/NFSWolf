@@ -199,15 +199,11 @@ async fn get_owner_uid(client: &Nfs3Client, fh: &FileHandle) -> Option<((u32, u3
 
 use crate::engine::file_handle::{HandleVariant, dedup_variants, derive_handle_variants};
 
-/// Result of probing a single handle variant against NFSv3 and NFSv2.
+/// Result of probing a single handle variant against NFSv3.
 #[derive(Debug, Clone)]
 pub(crate) struct TestedHandle {
     pub variant: HandleVariant,
     pub v3_ok: bool,
-    #[expect(dead_code, reason = "set during handle probing, retained for future multi-version escape analysis")]
-    pub v3_stale: bool,
-    #[expect(dead_code, reason = "set during handle probing, retained for future multi-version escape analysis")]
-    pub v2_ok: bool,
 }
 
 /// All handle variants acquired and tested for a single export.
@@ -230,7 +226,7 @@ impl HandleProbeResult {
 }
 
 /// Acquire handles via MOUNT v3 and v1, derive all length variants, and test
-/// each against NFSv3 + NFSv2 GETATTR.
+/// each against NFSv3 GETATTR.
 ///
 /// Blocks 1-4 of the handle matrix plan: acquire -> derive -> deduplicate -> test.
 pub(crate) async fn acquire_and_test_handles(mount: &NfsMountClient, _nfs3: &Nfs3Client, addr: SocketAddr, export: &str, stealth: &StealthConfig, opts: &ConnectOpts, hostname: &str) -> HandleProbeResult {
@@ -268,25 +264,17 @@ pub(crate) async fn acquire_and_test_handles(mount: &NfsMountClient, _nfs3: &Nfs
         return HandleProbeResult { tested: Vec::new(), auth_flavors, v1_bypass, v3_error };
     }
 
-    // Block 3: test each variant against NFSv3 and NFSv2 GETATTR.
+    // Block 3: test each variant against NFSv3 GETATTR.
     let mut tested = Vec::with_capacity(variants.len());
     for variant in variants {
         stealth.wait().await;
-        let (v3_ok_flag, v3_stale_flag) = match probe_nfs3.attrs(&variant.handle).await {
-            Ok(_) => (true, false),
-            Err(e) if e.is_permission_denied() => (true, false),
-            Err(e) if e.is_stale() => (false, true),
-            _ => (false, false),
+        // A handle the server refuses on permission grounds is still one it
+        // recognises.
+        let v3_ok_flag = match probe_nfs3.attrs(&variant.handle).await {
+            Ok(_) => true,
+            Err(e) => e.is_permission_denied(),
         };
-
-        // NFSv2 requires exactly 32 bytes. Produce the 32-byte form of every
-        // variant (pad short, truncate long) via Nfs2FileHandle::from_bytes.
-        let v2_fh = nfs_v2::wire::Nfs2FileHandle::from_bytes(variant.handle.as_bytes());
-        let v2_handle = FileHandle::from_bytes(&v2_fh.0);
-        stealth.wait().await;
-        let v2_ok_flag = test_handle_v2(addr, &v2_handle, stealth, opts, hostname).await;
-
-        tested.push(TestedHandle { variant, v3_ok: v3_ok_flag, v3_stale: v3_stale_flag, v2_ok: v2_ok_flag });
+        tested.push(TestedHandle { variant, v3_ok: v3_ok_flag });
     }
 
     // Unmount from both versions (best-effort, stealth): each MNT above that
@@ -301,17 +289,6 @@ pub(crate) async fn acquire_and_test_handles(mount: &NfsMountClient, _nfs3: &Nfs
     }
 
     HandleProbeResult { tested, auth_flavors, v1_bypass, v3_error }
-}
-
-/// Test a 32-byte handle with NFSv2 GETATTR. Returns true if the server accepts it.
-async fn test_handle_v2(addr: SocketAddr, handle: &FileHandle, stealth: &StealthConfig, opts: &ConnectOpts, hostname: &str) -> bool {
-    let (_, _, client) = make_v2_client_with_hostname(addr, "/", 0, 0, &[], stealth.clone(), opts, opts.nfs_port, hostname);
-    let v2_fh = nfs_v2::wire::Nfs2FileHandle::from_bytes(handle.as_bytes());
-    match client.getattr(&v2_fh).await {
-        Ok(_) => true,
-        Err(ref e) if format!("{e:?}").contains("Acces") || format!("{e:?}").contains("Perm") => true,
-        _ => false,
-    }
 }
 
 #[cfg(test)]

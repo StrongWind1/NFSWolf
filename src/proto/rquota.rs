@@ -62,20 +62,17 @@ impl QuotaStatus {
     }
 }
 
-/// Quota data returned on `Q_OK`.
+/// Quota data returned on `Q_OK`: the fields of the `rquota` struct the
+/// analyzer uses. The limits and grace times that come with them are read
+/// off the wire and dropped.
 #[derive(Debug, Clone)]
-#[expect(dead_code, reason = "the whole GETQUOTA reply is decoded; the analyzer reads only some fields")]
 pub(crate) struct QuotaData {
+    /// Block size of the filesystem, in bytes.
     pub bsize: u32,
-    pub active: bool,
-    pub bhardlimit: u32,
-    pub bsoftlimit: u32,
+    /// Blocks the id currently uses.
     pub curblocks: u32,
-    pub fhardlimit: u32,
-    pub fsoftlimit: u32,
+    /// Files the id currently owns.
     pub curfiles: u32,
-    pub btimeleft: u32,
-    pub ftimeleft: u32,
 }
 
 /// GETQUOTA result after XDR decoding.
@@ -94,19 +91,17 @@ impl GetquotaResult {
             return Ok(Self { status, quota: None });
         }
 
-        // Q_OK: rquota struct follows (10 x u32 = 40 bytes).
-        let bsize = read_u32(raw, &mut pos)?;
-        let active_val = read_u32(raw, &mut pos)?;
-        let bhardlimit = read_u32(raw, &mut pos)?;
-        let bsoftlimit = read_u32(raw, &mut pos)?;
-        let curblocks = read_u32(raw, &mut pos)?;
-        let fhardlimit = read_u32(raw, &mut pos)?;
-        let fsoftlimit = read_u32(raw, &mut pos)?;
-        let curfiles = read_u32(raw, &mut pos)?;
-        let btimeleft = read_u32(raw, &mut pos)?;
-        let ftimeleft = read_u32(raw, &mut pos)?;
+        // Q_OK: rquota struct follows (10 x u32 = 40 bytes): bsize, active,
+        // bhardlimit, bsoftlimit, curblocks, fhardlimit, fsoftlimit,
+        // curfiles, btimeleft, ftimeleft. All ten are read, so a reply cut
+        // short is an error whichever fields are kept.
+        let mut words = [0u32; 10];
+        for word in &mut words {
+            *word = read_u32(raw, &mut pos)?;
+        }
+        let [bsize, _active, _bhardlimit, _bsoftlimit, curblocks, _fhardlimit, _fsoftlimit, curfiles, _btimeleft, _ftimeleft] = words;
 
-        Ok(Self { status, quota: Some(QuotaData { bsize, active: active_val != 0, bhardlimit, bsoftlimit, curblocks, fhardlimit, fsoftlimit, curfiles, btimeleft, ftimeleft }) })
+        Ok(Self { status, quota: Some(QuotaData { bsize, curblocks, curfiles }) })
     }
 }
 
@@ -202,10 +197,10 @@ mod tests {
         assert_eq!(result.status, QuotaStatus::Ok);
         let q = result.quota.unwrap();
         assert_eq!(q.bsize, 4096);
-        assert!(q.active);
-        assert_eq!(q.bhardlimit, 100_000);
         assert_eq!(q.curblocks, 25_000);
         assert_eq!(q.curfiles, 1_234);
+        // A reply missing its last word is refused, not half-decoded.
+        assert!(GetquotaResult::decode(&data[..data.len() - 4]).is_err());
     }
 
     #[test]

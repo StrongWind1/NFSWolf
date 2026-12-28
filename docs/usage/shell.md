@@ -30,7 +30,7 @@ Target formats (same across every subcommand):
 
 | Flag | Description |
 |------|-------------|
-| `--nfs-version VER` | NFS protocol version: `2`, `3`, or `4`. Auto-detected if omitted (probes v3, then v2, then v4). |
+| `--nfs-version VER` | NFS protocol version: `2`, `3`, `4` (NFSv4.0), `4.1` or `4.2`. Auto-detected if omitted (probes v3, then v2, then v4.0, then v4.1). |
 | `-c`, `--command CMD` | Run a single command non-interactively then exit. Useful for scripting. |
 
 ### Permissions
@@ -71,11 +71,25 @@ When `--nfs-version` is omitted, the shell probes the server before connecting:
 
 1. **NFSv3** via portmapper GETPORT (program 100003, version 3) + RPC NULL verification
 2. **NFSv2** via portmapper GETPORT (program 100003, version 2) + RPC NULL verification
-3. **NFSv4** via direct COMPOUND to the NFS port (`--nfs-port`, default 2049; no portmapper required)
+3. **NFSv4.0** via direct COMPOUND to the NFS port (`--nfs-port`, default 2049; no portmapper required)
+4. **NFSv4.1** on the same connection, when the server refuses minor version 0 (`NFS4ERR_MINOR_VERS_MISMATCH`): the probe opens a session and asks again
+
+NFSv4.2 is never chosen by detection; ask for it with `--nfs-version 4.2`.
 
 Each probe is bounded by `--timeout` (default 2000 ms). The portmapper is queried on `--rpc-port` (default 111). With `--skip-rpc`, the portmapper is never contacted: v3 and then v2 are probed with an RPC NULL directly on the NFS port, then v4. An explicit `--nfs-port` skips the GETPORT step the same way.
 
 v3 is tried first because it is the most common deployment. v2 before v4 because v2 servers tend to have weaker security controls. v4 last because it works even when portmapper (TCP/111) is firewalled. GETPORT alone is not sufficient since some portmappers register all NFS versions against a daemon that only speaks a subset, so the shell sends a NULL RPC to verify each claim.
+
+### NFSv4.1 and 4.2 sessions
+
+With `--nfs-version 4.1` or `4.2` the shell runs in a session (RFC 8881 sec. 2.10): it sends `EXCHANGE_ID`, `CREATE_SESSION` and `RECLAIM_COMPLETE` when it connects, and every request after that starts with a `SEQUENCE` operation. Some servers speak nothing older: Windows Server's NFS service has NFSv4.1 and no NFSv4.0, and answers `--nfs-version 4` with `NFS4ERR_MINOR_VERS_MISMATCH`.
+
+What that changes for an operator:
+
+- **One session for every identity.** The credential ladder and the `uid`, `gid` and `su` commands switch AUTH_SYS credentials inside the one session. The server sees one client ID, whatever UID a request carries.
+- **Lease renewal.** A session's lease runs out unless the client keeps talking, so the shell sends a `SEQUENCE` by itself a few times per lease period while idle (every 30 s against a 90 s lease). That is what every NFSv4.1 client does; it is also traffic that an idle NFSv3 or NFSv4.0 shell does not generate. `--delay` and `--jitter` apply to it.
+- **Real opens when the server wants them.** Reads and writes first try the anonymous stateid, which needs no `OPEN`. A server with mandatory share reservations refuses it (`NFS4ERR_LOCKED`); the shell then opens the file by its handle, does the I/O under that open, and keeps the open for the calls that follow.
+- **Clean exit.** On exit the shell closes the opens it holds, destroys the session and destroys the client ID, leaving no state on the server. A shell that is killed leaves them to expire with the lease.
 
 ### Auto-credential escalation
 

@@ -259,7 +259,7 @@ The NFS protocol stack is split into eight standalone crates, published on [crat
 | [`nfs-mount`](https://crates.io/crates/nfs-mount) | MOUNT v1/v3 (RFC 1094 / RFC 1813) |
 | [`nfs-v2`](https://crates.io/crates/nfs-v2) | NFSv2 (RFC 1094): all 18 procedures |
 | [`nfs-v3`](https://crates.io/crates/nfs-v3) | NFSv3 (RFC 1813): all 22 procedures + domain types |
-| [`nfs-v4`](https://crates.io/crates/nfs-v4) | NFSv4.0 (RFC 7530): all 37 ops, 66 status codes, stateful client |
+| [`nfs-v4`](https://crates.io/crates/nfs-v4) | NFSv4.0, 4.1 and 4.2 (RFC 7530 / 8881 / 7862): every operation typed, sessions, callbacks, delegations, pNFS layouts |
 
 </details>
 
