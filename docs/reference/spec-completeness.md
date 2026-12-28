@@ -13,7 +13,7 @@ Coverage of each in-tree protocol crate against its authoritative RFC. All crate
 | `nfs-mount` | RFC 1094 App A / RFC 1813 App I | **Complete** | v1 and v3: NULL, MNT, UMNT, UMNTALL, DUMP, EXPORT | Shared by `nfs-v2` and `nfs-v3` |
 | `nfs-v2` | RFC 1094 | **Complete** | All 18 procedures | Fixed 32-byte handles, domain API |
 | `nfs-v3` | RFC 1813 | **Complete** | All 22 procedures | Domain types (`FileHandle`, `FileAttrs`, `FileType`, `DirEntryPlus`), `Nfs3Error` with classification predicates |
-| `nfs-v4` | RFC 7530 / RFC 8881 / RFC 7862 | **Complete** | Every operation of NFSv4.0, 4.1 and 4.2 (3 to 75 and 77) and every callback operation, typed in both directions | One `Nfs4Client` for all three minor versions; sessions, delegations, pNFS layouts of all five types, attributes 0 to 86, 157 named `Nfs4Status` codes |
+| `nfs-v4` | RFC 7530 / RFC 8881 / RFC 7862 | **Complete** | Every operation of NFSv4.0, 4.1 and 4.2 (3 to 75 and 77) and every callback operation, typed in both directions | One `Nfs4Client` for all three minor versions; sessions, delegations, pNFS layouts of all five types, attributes 0 to 86, all 113 named `Nfs4Status` codes |
 
 Every crate carries its own unit tests, and `make check-all` runs them with the rest of the workspace. Per-crate counts are not listed here because they change with nearly every release.
 
@@ -122,7 +122,7 @@ Sessions and what runs on them:
 - [x] Recovery from a lost session and from a server restart, with reclaim (`recover_session`, `reclaim_open`, `reclaim_lock`)
 - [x] Backchannel on the client's own connection, with CB_SEQUENCE ordering and a reply cache (`CallbackDispatcher`, `onc_rpc_client::MuxTransport`)
 - [x] Delegations: granted with OPEN, asked for with WANT_DELEGATION, directory delegations, recall and return
-- [x] pNFS: LAYOUTGET, LAYOUTCOMMIT, LAYOUTRETURN, GETDEVICEINFO; layouts of all five types decoded (files, flexible files, block, SCSI, objects); file-layout stripe mapping for sparse and dense layouts
+- [x] pNFS: LAYOUTGET, LAYOUTCOMMIT, LAYOUTRETURN, GETDEVICEINFO; layouts of all five types encoded and decoded (files, flexible files, block, SCSI, objects), with stripe/volume/RAID placement arithmetic for every layout type (including RFC 6688 block disk protection, RFC 9561 NVMe namespaces, and RFC 9766 `LAYOUT_WCC`)
 - [x] Attributes 0 to 86 as typed values, including the umask attribute (RFC 8275) and delegated timestamps (RFC 9754)
 
 Every encoding is checked in the test suite against the XDR published in the RFCs, and the client runs end to end against an in-process server that reads and writes through that same XDR.
