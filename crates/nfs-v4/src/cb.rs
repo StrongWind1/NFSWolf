@@ -947,6 +947,8 @@ struct CbStateInner {
     write_delegated: HashMap<Vec<u8>, DelegatedAttrs>,
     /// The sessions whose requests a callback may refer to.
     sessions: Vec<Arc<Nfs41Session>>,
+    /// The recalls accepted and not yet answered, as they were queued.
+    unanswered: Vec<CbEvent>,
 }
 
 /// A [`CbHandler`] that checks each callback against what the client holds
@@ -971,6 +973,14 @@ struct CbStateInner {
 /// refused with `NFS4ERR_BAD_STATEID`, which a server answers by recalling
 /// again, and the result of a copy is always kept, because no server sends
 /// that twice.
+///
+/// A server may also repeat a recall until it is answered -- the Linux
+/// server sends `CB_LAYOUTRECALL` again every 10 ms until the layout is
+/// back. A recall is queued once: its repeats are accepted and dropped,
+/// until the client says it has given the thing back
+/// ([`release_delegation`](Self::release_delegation),
+/// [`release_layout`](Self::release_layout)), after which a repeat is told
+/// there is nothing left to recall.
 #[derive(Debug, Default)]
 pub struct CbState {
     inner: Mutex<CbStateInner>,
@@ -1012,7 +1022,9 @@ impl CbState {
 
     /// Forget a delegation, once it has been returned.
     pub fn release_delegation(&self, stateid: &Stateid4) {
-        let _was = self.lock().delegations.remove(&stateid.other);
+        let mut inner = self.lock();
+        let _was = inner.delegations.remove(&stateid.other);
+        inner.unanswered.retain(|event| !matches!(event, CbEvent::Recall { stateid: recalled, .. } if recalled.other == stateid.other));
     }
 
     /// Whether the client holds this delegation.
@@ -1039,12 +1051,18 @@ impl CbState {
 
     /// Forget a file's layouts, once they have been returned.
     pub fn release_layout(&self, fh: &[u8]) {
-        let _old = self.lock().layouts.remove(fh);
+        let mut inner = self.lock();
+        let _old = inner.layouts.remove(fh);
+        // The file's own recalls are answered, and so, as far as can be
+        // told here, is any recall of more than one file.
+        inner.unanswered.retain(|event| !matches!(event, CbEvent::LayoutRecall { recall, .. } if !matches!(recall, LayoutRecall4::File { fh: recalled, .. } if recalled != fh)));
     }
 
     /// Forget every layout, after returning them all.
     pub fn release_all_layouts(&self) {
-        self.lock().layouts.clear();
+        let mut inner = self.lock();
+        inner.layouts.clear();
+        inner.unanswered.retain(|event| !matches!(event, CbEvent::LayoutRecall { .. }));
     }
 
     /// Check callbacks' referring calls against the requests outstanding
@@ -1069,6 +1087,15 @@ impl CbState {
         self.lock().events.push_back(event);
         Nfs4Status::Ok
     }
+
+    /// Queue a recall, unless it repeats one accepted and not yet answered.
+    fn push_recall(inner: &mut CbStateInner, event: CbEvent) -> Nfs4Status {
+        if !inner.unanswered.contains(&event) {
+            inner.unanswered.push(event.clone());
+            inner.events.push_back(event);
+        }
+        Nfs4Status::Ok
+    }
 }
 
 impl CbHandler for CbState {
@@ -1088,26 +1115,25 @@ impl CbHandler for CbState {
     }
 
     fn recall(&self, stateid: &Stateid4, truncate: bool, fh: &[u8]) -> Nfs4Status {
-        if !self.holds_delegation(stateid) {
+        let mut inner = self.lock();
+        if !inner.delegations.contains(&stateid.other) {
             return Nfs4Status::BadStateid;
         }
-        self.push(CbEvent::Recall { stateid: *stateid, fh: fh.to_vec(), truncate })
+        Self::push_recall(&mut inner, CbEvent::Recall { stateid: *stateid, fh: fh.to_vec(), truncate })
     }
 
     fn layout_recall(&self, layout_type: LayoutType4, iomode: LayoutIoMode4, changed: bool, recall: &LayoutRecall4) -> Nfs4Status {
-        let held = {
-            let inner = self.lock();
-            match recall {
-                LayoutRecall4::File { fh, .. } => inner.layouts.contains_key(fh),
-                // Which file system a filehandle is on is not known here,
-                // so any layout might match.
-                LayoutRecall4::Fsid(_) | LayoutRecall4::All => !inner.layouts.is_empty(),
-            }
+        let mut inner = self.lock();
+        let held = match recall {
+            LayoutRecall4::File { fh, .. } => inner.layouts.contains_key(fh),
+            // Which file system a filehandle is on is not known here, so
+            // any layout might match.
+            LayoutRecall4::Fsid(_) | LayoutRecall4::All => !inner.layouts.is_empty(),
         };
         if !held {
             return Nfs4Status::NoMatchingLayout;
         }
-        self.push(CbEvent::LayoutRecall { layout_type, iomode, changed, recall: recall.clone() })
+        Self::push_recall(&mut inner, CbEvent::LayoutRecall { layout_type, iomode, changed, recall: recall.clone() })
     }
 
     fn notify(&self, stateid: &Stateid4, fh: &[u8], changes: &[Notify4]) -> Nfs4Status {
@@ -1591,6 +1617,48 @@ mod tests {
         let res = d.handle_compound(&compound(vec![seq(3, 0), CbArgOp::LayoutRecall { layout_type: LayoutType4::NfsV41Files, iomode: LayoutIoMode4::Any, changed: false, recall: LayoutRecall4::File { fh: vec![5], offset: 0, length: u64::MAX, stateid: sid(1) } }]));
         assert_eq!(res.status, Nfs4Status::Ok);
         assert_eq!(d.handler().pending(), 1);
+    }
+
+    /// A server may repeat a recall until it is answered, as the Linux
+    /// server does with layouts: the repeat is accepted, not queued again.
+    #[test]
+    fn a_repeated_recall_is_queued_once() {
+        let d = dispatcher();
+        let whole = |seqid| LayoutRecall4::File { fh: vec![5], offset: 0, length: u64::MAX, stateid: Stateid4 { seqid, other: [5; 12] } };
+        let layout_recall = |recall: LayoutRecall4| CbArgOp::LayoutRecall { layout_type: LayoutType4::FlexFiles, iomode: LayoutIoMode4::Any, changed: true, recall };
+        d.handler().hold_layout(&[5]);
+        d.handler().hold_layout(&[6]);
+        for sequenceid in 1..=4 {
+            assert_eq!(d.handle_compound(&compound(vec![seq(sequenceid, 0), layout_recall(whole(2))])).status, Nfs4Status::Ok);
+        }
+        assert_eq!(d.handler().pending(), 1, "four sendings of one recall");
+        // A later recall of the same file is another recall.
+        assert_eq!(d.handle_compound(&compound(vec![seq(5, 0), layout_recall(whole(3))])).status, Nfs4Status::Ok);
+        assert_eq!(d.handler().pending(), 2);
+        // Taking the event off the queue does not make a repeat new again.
+        let _first = d.handler().next_event();
+        assert_eq!(d.handle_compound(&compound(vec![seq(6, 0), layout_recall(whole(2))])).status, Nfs4Status::Ok);
+        assert_eq!(d.handler().pending(), 1);
+        // Once the layout is back, a repeat is told so; the other file's
+        // layout is still there to recall.
+        d.handler().release_layout(&[5]);
+        assert_eq!(d.handle_compound(&compound(vec![seq(7, 0), layout_recall(whole(2))])).status, Nfs4Status::NoMatchingLayout);
+        assert_eq!(d.handle_compound(&compound(vec![seq(8, 0), layout_recall(LayoutRecall4::All)])).status, Nfs4Status::Ok);
+        assert_eq!(d.handle_compound(&compound(vec![seq(9, 0), layout_recall(LayoutRecall4::All)])).status, Nfs4Status::Ok);
+        assert_eq!(d.handler().pending(), 2, "the second recall of the first file, and one recall of everything");
+        d.handler().release_all_layouts();
+        assert_eq!(d.handle_compound(&compound(vec![seq(10, 0), layout_recall(LayoutRecall4::All)])).status, Nfs4Status::NoMatchingLayout);
+
+        // The same for a delegation.
+        let recall = || CbArgOp::Recall { stateid: sid(7), truncate: false, fh: vec![1, 2] };
+        d.handler().hold_delegation(&sid(7));
+        let _drained = d.handler().drain_events();
+        for sequenceid in 11..=13 {
+            assert_eq!(d.handle_compound(&compound(vec![seq(sequenceid, 0), recall()])).status, Nfs4Status::Ok);
+        }
+        assert_eq!(d.handler().pending(), 1);
+        d.handler().release_delegation(&sid(7));
+        assert_eq!(d.handle_compound(&compound(vec![seq(14, 0), recall()])).status, Nfs4Status::BadStateid);
     }
 
     /// RFC 8881 sec. 20.9.3: the same sequence ID is a retry and gets the
