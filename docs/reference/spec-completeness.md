@@ -139,6 +139,6 @@ Every encoding is checked in the test suite against the XDR published in the RFC
 | NLM (program 100021) | Removed in v0.2.0 | Lock-DoS attack module removed; F-6.x findings documented as out of scope |
 | NSM (program 100024) | Removed in v0.2.0 | Paired with NLM removal |
 | NFSv4.1 candidate probing in `escape` | Not wired in | `escape` forges handles for knfsd filesystems and probes them over NFSv4.0, v3 and v2; its seed gathering does fall back to NFSv4.1 |
-| pNFS against a real server | Not live-tested | Layouts of all five types are checked against the RFC XDR and run against the in-process server; the live tests ask every file system for its layout types, and no server they have met hands any out |
+| pNFS layouts other than flexible files, and `CB_LAYOUTRECALL`, against a real server | Not live-tested | Flexible-files layouts are live-tested against Linux knfsd, down to input and output at the NFSv3 data server; files, block, SCSI and object layouts and layout recall are checked against the RFC XDR and the in-process server only |
 | SSV and machine-credential state protection against a real server | Not live-tested | A client asks for either over RPCSEC_GSS (RFC 8881 sec. 18.35.3), so over AUTH_SYS servers refuse; the digests and tokens are checked against the RFC XDR, published AES-CBC and HMAC vectors, and the in-process server |
 | RPCSEC_GSS wire format | Not implemented | Kerberos ticket encoding; nfswolf uses AUTH_SYS for offensive operations |
