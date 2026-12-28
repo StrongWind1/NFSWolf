@@ -1118,3 +1118,80 @@ async fn live_pnfs_io_through_flexfiles_layouts() {
     let _cinfo = client.remove(&dir, &name).await.expect("REMOVE of the test file");
     close(&client, minor).await;
 }
+
+/// A layout recalled. The Linux server lets one client at a time hold a
+/// layout on a file: when a second asks, it is refused for the moment
+/// (`NFS4ERR_RECALLCONFLICT`) and the first is sent `CB_LAYOUTRECALL`,
+/// which it answers by returning the layout.
+#[tokio::test]
+#[ignore = "needs NFS_TEST_HOST and NFS_TEST_WRITE_DIR on a file system with layouts"]
+async fn live_layout_recall_in_a_scratch_directory() {
+    let target = target();
+    let Some(path) = &target.write_dir else {
+        println!("NFS_TEST_WRITE_DIR is not set; nothing is written");
+        return;
+    };
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    let minor = MinorVersion::V41;
+    let Some((holder, events)) = with_backchannel(&target, minor, "layout-holder").await else { return };
+    let dir = holder.lookup_fh(&path).await.expect("the scratch directory");
+    let holding = holder.state_owner("holder").await.expect("a session owner");
+    let name = format!("nfs-v4-live-layout-recall-{}", std::process::id());
+    let mut file = create_with(&holder, &holding, &dir, &name, &[0x33; 4096]).await;
+    give_back(&holder, &file).await;
+    file.delegation = nfs_v4::OpenDelegation4::None;
+
+    let offered = match holder.getattr_request(&file.fh, AttrRequest::of(&[FATTR4_FS_LAYOUT_TYPES])).await.expect("GETATTR").other_attr(FATTR4_FS_LAYOUT_TYPES) {
+        Some(Attr4::FsLayoutTypes(types)) => types.first().copied(),
+        _ => None,
+    };
+    if let Some(layout_type) = offered {
+        let held = holder.layoutget(&file.fh, LayoutGetRequest::whole_file(layout_type, LayoutIoMode4::Read, file.stateid)).await.expect("LAYOUTGET");
+        events.hold_layout(&file.fh);
+        println!("{minor}: holding a {layout_type:?} layout");
+
+        // Another client wants a layout on the same file.
+        let contender = direct(&target).await;
+        let _session = open(&contender, minor, "layout-contender").await.expect("a second session");
+        let contending = contender.state_owner("contender").await.expect("a session owner");
+        let (theirs, _) = contender.open_read(&contending, &dir, &name).await.expect("OPEN by the contender");
+        let (mut refused, mut recalled) = (0, false);
+        let granted = loop {
+            match contender.layoutget(&theirs.fh, LayoutGetRequest::whole_file(layout_type, LayoutIoMode4::Read, theirs.stateid)).await {
+                Ok(reply) => break reply,
+                Err(Nfs4Error::Status(Nfs4Status::RecallConflict | Nfs4Status::Delay | Nfs4Status::LayoutTryLater)) => refused += 1,
+                Err(e) => panic!("the contending LAYOUTGET: {e}"),
+            }
+            assert!(refused < 150, "the contending LAYOUTGET was still refused after 15 seconds");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            while let Some(event) = events.next_event() {
+                let CbEvent::LayoutRecall { layout_type: recalled_type, .. } = &event else {
+                    println!("{minor}: the server also sent {event:?}");
+                    continue;
+                };
+                assert_eq!(*recalled_type, layout_type, "the recall is of the layout held");
+                assert!(holder.answer_callback(&event).await.expect("LAYOUTRETURN in answer to the recall"), "a recall of one file's layout is answered by returning it");
+                events.release_layout(&file.fh);
+                recalled = true;
+            }
+        };
+        return_layout(&contender, &theirs.fh, layout_type, granted.stateid).await;
+        if recalled {
+            println!("{minor}: CB_LAYOUTRECALL arrived on the backchannel and was answered with LAYOUTRETURN; the other client's LAYOUTGET went through after being refused {refused} time(s)");
+        } else {
+            // A server may let both hold a layout; then nothing is recalled.
+            assert_eq!(refused, 0, "the other client was refused a layout, yet nothing was recalled");
+            println!("{minor}: the server gave both clients a layout; nothing to recall");
+            return_layout(&holder, &file.fh, layout_type, held.stateid).await;
+            events.release_layout(&file.fh);
+        }
+        contender.close_file(&contending, &theirs).await.expect("CLOSE by the contender");
+        close(&contender, minor).await;
+    } else {
+        println!("{minor}: the scratch directory's file system offers no layouts; no recall to provoke");
+    }
+
+    holder.close_file(&holding, &file).await.expect("CLOSE");
+    let _cinfo = holder.remove(&dir, &name).await.expect("REMOVE of the test file");
+    close(&holder, minor).await;
+}
