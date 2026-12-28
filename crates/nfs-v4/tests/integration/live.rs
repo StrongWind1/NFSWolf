@@ -1345,3 +1345,80 @@ async fn live_pnfs_scsi_layouts_in_a_scratch_directory() {
     let _cinfo = client.remove(&dir, &name).await.expect("REMOVE of the test file");
     close(&client, minor).await;
 }
+
+/// A directory delegation granted and recalled, where a server grants one
+/// (RFC 8881 sec. 18.39): the client may cache the directory until another
+/// client changes it, which the server holds up while it recalls the
+/// delegation.
+#[tokio::test]
+#[ignore = "needs NFS_TEST_HOST and NFS_TEST_WRITE_DIR on a server that grants directory delegations"]
+async fn live_directory_delegation_in_a_scratch_directory() {
+    let target = target();
+    let Some(path) = &target.write_dir else {
+        println!("NFS_TEST_WRITE_DIR is not set; nothing is written");
+        return;
+    };
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    let minor = MinorVersion::V41;
+    let Some((holder, events)) = with_backchannel(&target, minor, "dir-holder").await else { return };
+    let dir = holder.lookup_fh(&path).await.expect("the scratch directory");
+
+    let delegation = match holder.get_dir_delegation(&dir, DirDelegationRequest::default()).await {
+        Ok(GetDirDelegation4::Granted(delegation)) => Some(delegation),
+        Ok(GetDirDelegation4::Unavailable { will_signal_deleg_avail }) => {
+            println!("{minor}: GET_DIR_DELEGATION: none to be had (the server will say when there is: {will_signal_deleg_avail})");
+            None
+        },
+        Err(Nfs4Error::Status(status)) => {
+            println!("{minor}: GET_DIR_DELEGATION: the server answered {status}");
+            None
+        },
+        Err(e) => panic!("GET_DIR_DELEGATION: {e}"),
+    };
+    if let Some(delegation) = delegation {
+        events.hold_delegation(&delegation.stateid);
+        assert_eq!(holder.test_stateid(vec![delegation.stateid]).await.expect("TEST_STATEID"), [Nfs4Status::Ok], "the delegation's stateid is good");
+        println!("{minor}: GET_DIR_DELEGATION: granted; notifications {:?}, child attributes {:?}, directory attributes {:?}", delegation.notification, delegation.child_attributes, delegation.dir_attributes);
+        // A second request by the holder finds it already has one.
+        match holder.get_dir_delegation(&dir, DirDelegationRequest::default()).await {
+            Ok(again) => println!("{minor}: asked again: {again:?}"),
+            Err(e) => println!("{minor}: asked again: {e}"),
+        }
+
+        // Another client changes the directory: it is made to wait while
+        // the delegation is recalled.
+        let contender = direct(&target).await;
+        let _session = open(&contender, minor, "dir-contender").await.expect("a second session");
+        let contending = contender.state_owner("contender").await.expect("a session owner");
+        let name = format!("nfs-v4-live-dirdeleg-{}", std::process::id());
+        let (mut delayed, mut recalled) = (0, false);
+        let created = loop {
+            let attrs = Fattr4::from_attrs([Attr4::Mode(0o600)]).expect("attributes");
+            match contender.open(&contending, &dir, OpenRequest::create_new(name.as_str(), attrs)).await {
+                Ok((open, _)) => break open,
+                Err(Nfs4Error::Status(Nfs4Status::Delay)) => delayed += 1,
+                Err(e) => panic!("the contending OPEN to create: {e}"),
+            }
+            assert!(delayed < 150, "the contending OPEN was still delayed after 15 seconds");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            while let Some(event) = events.next_event() {
+                let CbEvent::Recall { stateid, fh, .. } = &event else {
+                    println!("{minor}: the server also sent {event:?}");
+                    continue;
+                };
+                assert_eq!((stateid.other, fh), (delegation.stateid.other, &dir), "the recall names the directory's delegation");
+                assert!(holder.answer_callback(&event).await.expect("DELEGRETURN in answer to the recall"), "a recall is answered by returning");
+                events.release_delegation(stateid);
+                recalled = true;
+            }
+        };
+        assert!(recalled, "another client changed the directory while this one held a delegation on it that was never recalled");
+        assert_eq!(holder.test_stateid(vec![delegation.stateid]).await.expect("TEST_STATEID"), [Nfs4Status::BadStateid], "the returned delegation is gone");
+        println!("{minor}: CB_RECALL of the directory delegation arrived and was answered with DELEGRETURN; the other client's create went through after {delayed} NFS4ERR_DELAY");
+        give_back(&contender, &created).await;
+        contender.close_file(&contending, &created).await.expect("CLOSE by the contender");
+        let _cinfo = contender.remove(&dir, &name).await.expect("REMOVE of the test file");
+        close(&contender, minor).await;
+    }
+    close(&holder, minor).await;
+}
