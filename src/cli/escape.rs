@@ -1353,7 +1353,7 @@ fn report_console(host: &str, exports: &[DiscoveredExport], stats: &EscapeStats,
         println!();
         println!("  {}", "Exports discovered:".bold());
         for exp in exports {
-            println!("    {:30} [{}]", exp.path, exp.sources.join(", "));
+            println!("    {:30} [{}]", crate::output::sanitize_terminal(&exp.path), exp.sources.join(", "));
         }
     }
 
@@ -1397,7 +1397,8 @@ fn report_console(host: &str, exports: &[DiscoveredExport], stats: &EscapeStats,
             AccessRank::AllSquash => "  all_squash".dimmed().to_string(),
             AccessRank::Unknown => String::new(),
         };
-        println!("    {tag}  {}  via {}   [{}]{uid_str}{access_str}", tt.candidate.label, tt.candidate.seed_source.dimmed(), versions.join(" "));
+        // Labels and sources carry export paths, which are the server's strings.
+        println!("    {tag}  {}  via {}   [{}]{uid_str}{access_str}", crate::output::sanitize_terminal(&tt.candidate.label), crate::output::sanitize_terminal(&tt.candidate.seed_source).dimmed(), versions.join(" "));
         println!("         handle: {}", tt.candidate.handle.to_hex().cyan());
         println!("         {}", att.annotation.dimmed());
 

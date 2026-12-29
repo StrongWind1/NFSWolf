@@ -1116,7 +1116,8 @@ impl<O: ShellOps> NfsShell<O> {
             },
         };
         match self.ops.readlink(&fh).await {
-            Ok(target) => println!("{target}"),
+            // The target is whatever the server says it is.
+            Ok(target) => println!("{}", crate::output::sanitize_terminal(&target)),
             Err(e) => eprintln!("{}", format!("readlink: {e}").red()),
         }
     }
@@ -1583,7 +1584,8 @@ impl<O: ShellOps> NfsShell<O> {
                     continue;
                 };
 
-                let full = format!("{}/{}", item.path.trim_end_matches('/'), entry.name);
+                // A label only: the walk goes by handle.
+                let full = format!("{}/{}", item.path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
 
                 if let Ok(children) = self.ops.list_dir(&child_handle).await {
                     let count = children.iter().filter(|e| e.name != "." && e.name != "..").count();
@@ -1948,7 +1950,7 @@ fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_roo
 
         let bar = mp.add(ProgressBar::new_spinner());
         bar.set_style(ProgressStyle::default_spinner().template("{spinner} {msg}").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        bar.set_message(local_root.to_owned());
+        bar.set_message(crate::output::sanitize_terminal(local_root));
         let bar = &bar;
 
         let entries = ops.list_dir(dir_fh).await?;
@@ -1971,7 +1973,7 @@ fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_roo
                         None => match ops.lookup(dir_fh, &entry.name).await {
                             Ok((fh, _)) => fh,
                             Err(e) => {
-                                tracing::warn!("skip {}: {e}", entry.name);
+                                tracing::warn!("skip {:?}: {e}", entry.name);
                                 return 0;
                             },
                         },
@@ -2146,7 +2148,8 @@ where
             if entry.name == "." || entry.name == ".." {
                 continue;
             }
-            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), entry.name);
+            // A label for the scanners' output; the walk itself goes by handle.
+            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
             pb.inc(1);
             if let Some(line) = filter(entry, &full_path) {
                 pb.suspend(|| println!("{line}"));
@@ -2222,7 +2225,8 @@ fn grep_walk<'a, O: ShellOps>(ops: &'a O, handle: ShellHandle, base_path: String
             if entry.name == "." || entry.name == ".." {
                 continue;
             }
-            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), entry.name);
+            // A label for the matches printed; the walk itself goes by handle.
+            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
             let is_dir = entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Directory);
             let is_file = entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Regular);
             if is_file && let Some(ref fh) = entry.handle {
@@ -2249,8 +2253,16 @@ fn grep_walk<'a, O: ShellOps>(ops: &'a O, handle: ShellHandle, base_path: String
 /// -- a zip-slip-class arbitrary local file write (and remote code execution
 /// when nfswolf runs under sudo). Accept only a lone, normal path component:
 /// reject empty, `.`, `..`, an embedded path separator, or a NUL byte.
+///
+/// What separates path components depends on where the files are written:
+/// `/` everywhere, and `\` as well on Windows, where a name such as
+/// `..\..\x` would otherwise pass as one component and be written two
+/// directories up. A colon is refused there too: it introduces a drive
+/// (`C:x`) or an alternate data stream.
 fn is_safe_local_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
+    let separator = name.chars().any(std::path::is_separator);
+    let windows_only = cfg!(windows) && name.contains(':');
+    !name.is_empty() && name != "." && name != ".." && !separator && !windows_only && !name.contains('\0')
 }
 
 /// Common credential/secret filename patterns to flag during a secrets scan.
@@ -2300,12 +2312,16 @@ fn format_mode(mode: u32) -> String {
 }
 
 /// Colorize a directory entry name by type.
+///
+/// The name is the server's, so it is made safe to print first: `ls`, `tree`
+/// and `find` all print through here.
 fn colorize_name(name: &str, tc: char) -> String {
+    let name = crate::output::sanitize_terminal(name);
     match tc {
         'd' => name.blue().bold().to_string(),
         'l' => name.cyan().to_string(),
         'b' | 'c' => name.yellow().to_string(),
-        _ => name.to_owned(),
+        _ => name,
     }
 }
 
@@ -2556,15 +2572,6 @@ fn parse_uid_gid(spec: &str) -> (Option<u32>, Option<u32>) {
 // last / lastb / lastlog rendering
 // =============================================================================
 
-/// Replace terminal control characters in untrusted log-record strings before
-/// display. wtmp/btmp/lastlog content (user/line/host fields) comes from a file
-/// on the UNTRUSTED NFS server, so embedded ANSI escapes or newlines must not
-/// reach the operator's terminal (cursor/colour manipulation, column-layout
-/// corruption). C0 controls, DEL, and C1 controls collapse to '.'.
-fn sanitize_term(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { '.' } else { c }).collect()
-}
-
 /// Format a wtmp `tv_sec` for the `last` / `lastb` / `lastlog` columns.
 ///
 /// Util-linux 2.42 last.c uses `ctime(3)` ("Mon Apr 28 22:15:00 2026") -- we
@@ -2634,7 +2641,7 @@ fn render_last(recs: &[UtmpRecord], max_recs: Option<usize>) {
             },
         };
         // Column layout follows util-linux last.c `list()` printf with full-time format.
-        println!("{:<8.8} {:<12.12} {:<16.16} {:<19} - {:<25} {}", sanitize_term(&entry.user), sanitize_term(&entry.line), sanitize_term(&entry.host), login, logout, length);
+        println!("{:<8.8} {:<12.12} {:<16.16} {:<19} - {:<25} {}", crate::output::sanitize_terminal(&entry.user), crate::output::sanitize_terminal(&entry.line), crate::output::sanitize_terminal(&entry.host), login, logout, length);
         count += 1;
     }
     if count == 0 {
@@ -2656,9 +2663,9 @@ fn render_lastb(recs: &[UtmpRecord], max_recs: Option<usize>) {
         if matches!(r.ut_type, UtType::Empty) {
             continue;
         }
-        let host = sanitize_term(&pick_host(r));
-        let user = if r.user.is_empty() { "(unknown)".to_owned() } else { sanitize_term(&r.user) };
-        println!("{:<8.8} {:<12.12} {:<16.16} {:<24} (failed login)", user, sanitize_term(&r.line), host, fmt_ctime(r.tv_sec));
+        let host = crate::output::sanitize_terminal(&pick_host(r));
+        let user = if r.user.is_empty() { "(unknown)".to_owned() } else { crate::output::sanitize_terminal(&r.user) };
+        println!("{:<8.8} {:<12.12} {:<16.16} {:<24} (failed login)", user, crate::output::sanitize_terminal(&r.line), host, fmt_ctime(r.tv_sec));
         count += 1;
     }
     if count == 0 {
@@ -2675,7 +2682,7 @@ fn render_lastlog(recs: &[LastlogRecord], uid_to_user: &[(u32, String)]) {
         }
         let user = uid_to_user.iter().find(|(u, _)| *u == r.uid).map_or_else(|| format!("uid={}", r.uid), |(_, n)| n.clone());
         let when = fmt_ctime(r.ll_time);
-        println!("{:<16} {:<8.8} {:<24.24} {}", sanitize_term(&user), sanitize_term(&r.ll_line), sanitize_term(&r.ll_host), when);
+        println!("{:<16} {:<8.8} {:<24.24} {}", crate::output::sanitize_terminal(&user), crate::output::sanitize_terminal(&r.ll_line), crate::output::sanitize_terminal(&r.ll_host), when);
         shown += 1;
     }
     if shown == 0 {
@@ -2829,7 +2836,7 @@ fn fmt_duration(secs: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_safe_local_name, resolve_get_dest};
+    use super::{colorize_name, is_safe_local_name, resolve_get_dest};
 
     #[test]
     fn safe_local_name_accepts_normal_entries() {
@@ -2851,6 +2858,29 @@ mod tests {
         assert!(!is_safe_local_name("sub/dir"));
         assert!(!is_safe_local_name("/etc/cron.d/pwn"));
         assert!(!is_safe_local_name("a\0b"));
+    }
+
+    /// A backslash separates path components on Windows and nowhere else, so
+    /// `..\x` is one harmless name on Unix and a way out of the download root
+    /// on Windows. The same goes for a colon (a drive, or a data stream).
+    #[test]
+    fn safe_local_name_follows_the_local_separators() {
+        for name in ["..\\..\\evil", "sub\\dir", "C:evil", "file:stream"] {
+            assert_eq!(is_safe_local_name(name), !cfg!(windows), "{name}");
+        }
+    }
+
+    /// `ls`, `tree` and `find` print names through `colorize_name`. A name is
+    /// the server's, and must not be able to drive the operator's terminal.
+    #[test]
+    fn a_listed_name_cannot_carry_terminal_controls() {
+        for tc in ['-', 'd', 'l', 'c'] {
+            let shown = colorize_name("\x1b[2Jowned\r\nforged line\u{9b}31m", tc);
+            // The colour codes colorize_name adds are the only escapes left.
+            let plain = shown.replace("\x1b[1;34m", "").replace("\x1b[36m", "").replace("\x1b[33m", "").replace("\x1b[0m", "");
+            assert!(!plain.chars().any(char::is_control), "{tc}: {plain:?}");
+            assert!(plain.contains("owned") && plain.contains("forged line"));
+        }
     }
 
     #[test]

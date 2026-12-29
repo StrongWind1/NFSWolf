@@ -23,6 +23,7 @@ use crate::cli::{GlobalOpts, H_BEHAVIOR, H_OUTPUT, H_TARGET};
 use crate::engine::escape::AnnotatedTreeTop;
 use crate::engine::scan_types::{HostResult, NfsPortInfo};
 use crate::engine::scanner::{ScanConfig, ScanOutput, Scanner};
+use crate::output::sanitize_terminal;
 use crate::proto::auth::{AuthSys, Credential};
 use crate::util::stealth::StealthConfig;
 
@@ -318,7 +319,7 @@ async fn run_auto_escape(results: &[HostResult], globals: &GlobalOpts, concurren
                 } else {
                     ""
                 };
-                println!("{}", crate::output::status_ok(&format!("{}:{} escaped  --  {:?} inode {}{version_info}{os_tag}", res.host, res.export, att.tree_top.candidate.fs_type, att.tree_top.candidate.inode_number)));
+                println!("{}", crate::output::status_ok(&format!("{}:{} escaped  --  {:?} inode {}{version_info}{os_tag}", res.host, sanitize_terminal(&res.export), att.tree_top.candidate.fs_type, att.tree_top.candidate.inode_number)));
                 crate::output::print_handle("Root handle", &hex);
                 // Carry the network globals into the rerun hint so the printed
                 // command reproduces the scan's transport (proxy / fixed NFS or
@@ -329,10 +330,10 @@ async fn run_auto_escape(results: &[HostResult], globals: &GlobalOpts, concurren
                 println!("    {} shell {}{proxy_flag}{nfs_port_flag}{mount_port_flag}{v2_flag}{v4_flag} --handle {}", "nfswolf".dimmed(), res.host, hex.cyan());
             },
             Ok(None) => {
-                println!("  {}", format!("{}:{}  not escapable", res.host, res.export).dimmed());
+                println!("  {}", format!("{}:{}  not escapable", res.host, sanitize_terminal(&res.export)).dimmed());
             },
             Err(e) => {
-                println!("  {}", format!("{}:{}  escape failed: {e}", res.host, res.export).dimmed());
+                println!("  {}", format!("{}:{}  escape failed: {e}", res.host, sanitize_terminal(&res.export)).dimmed());
             },
         }
     }
@@ -536,7 +537,8 @@ fn print_host_details(results: &[HostResult]) {
         if let Some(ref mounts) = r.mounts
             && !mounts.is_empty()
         {
-            let entries: Vec<String> = mounts.iter().map(|m| format!("{}:{}", m.hostname, m.directory)).collect();
+            // The mount table is whatever earlier clients, or the server, put in it.
+            let entries: Vec<String> = mounts.iter().map(|m| sanitize_terminal(&format!("{}:{}", m.hostname, m.directory))).collect();
             println!("  Clients: {}", entries.join(", "));
         }
     }
@@ -610,7 +612,9 @@ fn print_exports(r: &HostResult) {
         match kind {
             ExportListKind::Mount(entries) => {
                 for e in *entries {
-                    let acl = if e.allowed_hosts.is_empty() { "*".to_owned() } else { e.allowed_hosts.join(",") };
+                    // Export paths and client lists are the server's own strings.
+                    let path = sanitize_terminal(&e.path);
+                    let acl = if e.allowed_hosts.is_empty() { "*".to_owned() } else { sanitize_terminal(&e.allowed_hosts.join(",")) };
                     let handle_hint = if e.handle_hex.len() > 16 {
                         format!(" fh={}...", &e.handle_hex[..16])
                     } else if !e.handle_hex.is_empty() {
@@ -619,20 +623,21 @@ fn print_exports(r: &HostResult) {
                         String::new()
                     };
                     if e.auth_flavors.is_empty() {
-                        println!("    {:<40}{acl}{handle_hint}", e.path);
+                        println!("    {path:<40}{acl}{handle_hint}");
                     } else {
                         let flavors: Vec<String> = e.auth_flavors.iter().map(|&f| crate::proto::auth::flavor_name(f)).collect();
-                        println!("    {:<40}{acl:<24}[{}]{handle_hint}", e.path, flavors.join(","));
+                        println!("    {path:<40}{acl:<24}[{}]{handle_hint}", flavors.join(","));
                     }
                 }
             },
             ExportListKind::V4(entries) => {
                 for e in *entries {
+                    let path = sanitize_terminal(&e.path);
                     if e.auth_flavors.is_empty() {
-                        println!("    {}", e.path);
+                        println!("    {path}");
                     } else {
                         let flavors: Vec<String> = e.auth_flavors.iter().map(|&f| crate::proto::auth::flavor_name(f)).collect();
-                        println!("    {:<40}[{}]", e.path, flavors.join(","));
+                        println!("    {path:<40}[{}]", flavors.join(","));
                     }
                 }
             },
