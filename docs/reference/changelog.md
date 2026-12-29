@@ -14,6 +14,14 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Open files by handle in an NFSv4.1 or 4.2 session when a server refuses the anonymous stateid (`NFS4ERR_LOCKED`), so `cat`, `get` and the FUSE mount read from servers with mandatory share reservations
 - Add SSV state protection to `nfs-v4`: subkey derivation, `SET_SSV` digests in both directions, and the SSV mechanism's integrity and sealed tokens
 - Add calls from server to client to `onc-rpc-client`: the `CallbackService` trait, answered by `DirectTransport`, and `MuxTransport` for concurrent calls and callbacks on one connection
+- Check every `nfs-v3` and `nfs-mount` encoding against the XDR of RFC 1813 and RFC 1094 Appendix A, run the NFSv3 client end to end against an in-process server, and add live tests (`NFS_TEST_HOST`, `NFS_TEST_EXPORT`) that pass against Linux knfsd and, reading only, against Windows Server
+- List a directory with READDIR when an NFSv3 server answers READDIRPLUS with `NFS3ERR_NOTSUPP`, and start a listing over once after `NFS3ERR_BAD_COOKIE`
+- Send a call again when an NFSv3 server answers `NFS3ERR_JUKEBOX` (LOOKUP, GETATTR, READ, WRITE and listings in the shell and FUSE mount)
+- Report `brute-handle` probes that got no reply instead of counting them as misses, and bound the directory loops of `analyze`'s F-7.3 and F-4.4 checks
+- Keep the NFS status of a failed NFSv3 READ, listing or MKNOD so FUSE answers its errno, and tell a refusal by the status and not by the error text
+- Breaking (`nfs-v3`): `mknoddata3::Other(ftype3)` replaces `default`, `path_conf` returns `PathConf`, `set_attrs` returns the new attributes, `commit_range` returns the write verifier, directory entries gain `raw_name`
+- Add `create_file_guarded`, `create_file_exclusive`, `make_node`, `list_names_page`, `set_attrs_guarded` and `read_link_raw` to `nfs-v3`; names are accepted as bytes
+- Move the XDR interpreter of the conformance tests into `xdr-oracle`, an unpublished workspace crate shared by `nfs-v4`, `nfs-v3` and `nfs-mount`
 - Check every `nfs-v4` encoding against the XDR published in the RFCs, run the client end to end against an in-process NFSv4 server, and add live tests (`NFS_TEST_HOST`) that pass against Linux knfsd in NFSv4.0, 4.1 and 4.2 and Windows Server in NFSv4.1: state, locks, delegation recall, directory delegations, `CB_OFFLOAD`, sparse files, extended attributes, server-side copy and clone, pNFS input and output through flexible-files layouts, block and SCSI layouts, and layout recall
 - Decode the flexible-files layout and device address the Linux server sends, whose declared lengths are a few bytes off what it writes
 - Queue a recall once in `nfs-v4`'s `CbState` however often the server repeats it (the Linux server sends `CB_LAYOUTRECALL` again every 10 ms until the layout is returned)
@@ -100,7 +108,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread`, `maxwrite` and `rawdev`, `Nfs4FileInfo` gains `rawdev`
 - Breaking (`nfs-v3`): `WriteAck` gains `verifier`
 - Add `#[xdr(other)]` open enums, `AsyncWrite::async_flush`, `Nfs4Client::transfer_limits`, capped NFSv3 listing and read helpers, and `TooLarge` errors in `nfs-v2` and `nfs-v4`
-- Deprecate `Nfs4Session::next_seqid`, `nfs_v3::CreateMode` and `nfs_v3::DirEntry`
+- Deprecate `Nfs4Session::next_seqid` and `nfs_v3::CreateMode`
 - Compile every crate README as a doctest and fix the examples, none of which compiled
 - Restructure the README, add a `clean` usage page, align the findings catalog with the analyzer, and make every docs page pass vnu and pa11y WCAG 2 AAA (checked in CI)
 - Remove four orphaned source files left over from the `nfs-mount` extraction

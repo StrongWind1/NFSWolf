@@ -32,7 +32,7 @@ NFSv2's ROOT (procedure 3) and WRITECACHE (procedure 7) were removed. MKNOD repl
 
 ### Auth model: unchanged
 
-Despite all the new features, the core security model is identical to NFSv2. AUTH_SYS credentials are not signed or verified (RFC 2623 Section 2.1). File handles are bearer tokens (RFC 2623 Section 2.6). Any client on the network can claim any UID/GID. The `secure` export option (requiring source port < 1024) is the only transport-level defense, and it is trivially bypassed on any system with root access.
+Despite all the new features, the core security model is identical to NFSv2. AUTH_SYS credentials are not signed or verified: the server takes the user and group identifiers from each call and uses them to check access (RFC 2623 Section 2.2.1). File handles are bearer tokens (RFC 2623 Section 2.6). Any client on the network can claim any UID/GID. The `secure` export option (requiring source port < 1024) is the only transport-level defense, and it is trivially bypassed on any system with root access.
 
 NFSv3 adds the ability to *detect* whether Kerberos is required (via MOUNT v3 auth flavor lists), but it does not add any mechanism to *enforce* stronger auth at the NFS protocol level itself. AUTH_SYS remains the path of least resistance.
 
@@ -103,7 +103,7 @@ RFC 1813 Section 3.3 defines 22 procedures for program 100003 version 3. nfswolf
 | 21 | `COMMIT` | :material-new-box: | Flush unstable writes to stable storage. Returns write verifier for crash detection. |
 
 !!! note "wcc_data"
-    Weak cache consistency data (`wcc_data`) is returned by every mutating procedure (SETATTR, WRITE, CREATE, MKDIR, SYMLINK, MKNOD, REMOVE, RMDIR, RENAME, LINK). It contains the directory's pre-operation attributes (size, mtime, ctime) and post-operation attributes, letting the client detect concurrent modifications without a separate GETATTR round trip.
+    Weak cache consistency data (`wcc_data`) is returned by every mutating procedure (SETATTR, WRITE, CREATE, MKDIR, SYMLINK, MKNOD, REMOVE, RMDIR, RENAME, LINK) and by COMMIT. It contains the pre-operation attributes (size, mtime, ctime) and the post-operation attributes of the object changed -- the file for SETATTR, WRITE and COMMIT, the directory for the others -- letting the client detect concurrent modifications without a separate GETATTR round trip.
 
 ---
 
@@ -171,7 +171,10 @@ A single READDIRPLUS on a directory with 100 files replaces 201 RPCs (1 READDIR 
 - **Size and timestamp analysis** -- file sizes reveal large databases and backups worth exfiltrating. Recent modification times indicate active files.
 
 !!! warning "Some servers restrict READDIRPLUS"
-    Certain NFS servers (notably some NetApp firmware versions) return `NFS3ERR_NOTSUPP` for READDIRPLUS. A client then has to fall back to READDIR + individual LOOKUPs. nfswolf does not: the v3 shell and FUSE mount list directories with READDIRPLUS only.
+    Certain NFS servers (notably some NetApp firmware versions) return `NFS3ERR_NOTSUPP` for READDIRPLUS; RFC 1813 lists that error for READDIRPLUS (Section 3.3.17) and not for READDIR (Section 3.3.16). A client then has to fall back to READDIR + individual LOOKUPs. The v3 shell, the FUSE mount, `uid-spray`'s confirmation of a directory hit and `escape`'s root-directory check do: the listing carries on with READDIR and each entry is looked up for its attributes and handle. The probes that exist to read what READDIRPLUS returns (the analyzer's per-entry checks, `escape`'s child-handle seeds) have nothing to fall back to and are skipped on such a server.
+
+!!! note "Cookies and their verifier"
+    A listing is continued with the cookie of the last entry and the cookie verifier of the page before; both are zero on the first call (RFC 1813 Section 3.3.16). When the directory changes in between, the server may reject the cookie with `NFS3ERR_BAD_COOKIE`. nfswolf then starts the listing over once from the beginning instead of failing it.
 
 ---
 
@@ -203,6 +206,8 @@ NFSv3 introduced `NFS3ERR_BADHANDLE` (10001) alongside the existing `NFS3ERR_STA
 
 On NFSv2, both cases return `NFSERR_STALE`, so brute-forcing is blind. On NFSv3, the oracle immediately tells you when the format is correct, reducing the search to an inode/generation sweep. For root directory handles (inode 2, generation 0 on ext4), the search is instant.
 
+The oracle is a property of the server, not of the protocol. Linux knfsd answers a malformed handle with `NFS3ERR_BADHANDLE` and a well-formed one that names nothing with `NFS3ERR_STALE` (live-tested). Windows Server answers neither with an NFS status: a handle whose signature does not verify, like one of the wrong length, is refused at the RPC layer with `GARBAGE_ARGS`, so there is nothing to tell the two cases apart. `brute-handle` counts such a reply as a miss. A probe that gets no reply at all (a timeout, a reset connection) is sent once more and otherwise reported as unanswered, not counted as a miss.
+
 ### Error codes
 
 RFC 1813 Section 2.6 defines 28 error codes. The security-relevant ones:
@@ -215,7 +220,7 @@ RFC 1813 Section 2.6 defines 28 error codes. The security-relevant ones:
 | 70 | `NFS3ERR_STALE` | Invalid handle content. Oracle signal: format is correct. |
 | 10001 | `NFS3ERR_BADHANDLE` | Invalid handle format. Oracle signal: wrong structure. |
 | 10006 | `NFS3ERR_SERVERFAULT` | Server error. Transient (`Nfs3Error::is_transient()`); like every NFS status it does not trip the circuit breaker. |
-| 10008 | `NFS3ERR_JUKEBOX` | Retry later. Transient (`Nfs3Error::is_transient()`); like every NFS status it does not trip the circuit breaker. |
+| 10008 | `NFS3ERR_JUKEBOX` | The server has started on the request and asks for it again later (RFC 1813 Section 2.6). The v3 shell and FUSE mount send LOOKUP, GETATTR, READ, WRITE and listings again, up to four times over 3.75 s. Like every NFS status it does not trip the circuit breaker. |
 
 ---
 

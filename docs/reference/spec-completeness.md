@@ -57,6 +57,7 @@ All XDR data types from RFC 4506 are implemented:
 - [x] MOUNT v3: NULL, MNT, UMNT, UMNTALL, DUMP, EXPORT
 - [x] Auth flavor extraction from MNT response
 - [x] Export list with group parsing
+- [x] Every encoding checked against the XDR of both RFCs (`tests/xdr/`), and the client run against a scripted mount daemon that checks each call against its version's procedure table
 
 ### nfs-v2 (RFC 1094)
 
@@ -74,6 +75,11 @@ All 22 NFSv3 procedures implemented:
 - [x] READ, WRITE, CREATE, MKDIR, SYMLINK, MKNOD
 - [x] REMOVE, RMDIR, RENAME, LINK, READDIR, READDIRPLUS
 - [x] FSSTAT, FSINFO, PATHCONF, COMMIT
+- [x] Every argument and result, on success and on failure, checked field by field against RFC 1813's XDR (`tests/xdr/rfc1813-nfsv3.x`, 142 definitions and the procedure table)
+- [x] Client behaviour the RFC leaves to the client, run against an in-process server: cookie and verifier paging, READDIR when READDIRPLUS is `NFS3ERR_NOTSUPP`, a restart after `NFS3ERR_BAD_COOKIE`, short reads and writes, the write verifier, the three CREATE modes, the SETATTR guard
+- [x] Live-tested against Linux knfsd (read and write) and Windows Server (read only)
+
+Not covered: the lock manager and status monitor protocols of RFC 1813 Appendix II (removed with the lock-DoS module), WebNFS multi-component LOOKUP (RFC 2054; the public file handle itself is probed), and NFSv3 over UDP beyond the single-call probes.
 
 ### nfs-v4 (RFC 7530, RFC 8881, RFC 7862)
 

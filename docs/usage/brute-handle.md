@@ -47,6 +47,12 @@ A handle is accepted as a hit on any of:
 - **NFS3_OK with file type != Directory** -- valid inode, reported as an additional discovery
 - **NFS3ERR_ACCES** -- the handle is valid but `root_squash` blocks the read; still a usable handle
 
+!!! note "The oracle is the server's, not the protocol's"
+    Linux knfsd answers as the table says. Windows Server does not: a handle whose signature does not verify, like one of the wrong length, is refused at the RPC layer with `GARBAGE_ARGS` and no NFS status at all, so every forged candidate looks the same. `brute-handle` counts such a reply as a miss.
+
+!!! note "Probes that get no reply"
+    A probe that times out or loses its connection says nothing about the handle. It is sent once more; if that fails too the candidate is counted as unanswered, not as a miss, and the sweep ends with a warning giving the number, so that a handle skipped by a network fault is not taken for one the server rejected. Run the sweep again to cover them.
+
 !!! note "NFSv2 limitation"
     NFSv2 has no BADHANDLE error. All rejections return `NFSERR_STALE` (RFC 1094 S2.3.1), so the format-vs-inode distinction is lost. The brute-force still works but cannot confirm handle format correctness. When MOUNT v3 fails, `brute-handle` falls back to NFSv2 automatically.
 
