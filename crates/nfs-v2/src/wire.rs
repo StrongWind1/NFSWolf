@@ -17,7 +17,7 @@
 
 use std::io::{Read, Write};
 
-use onc_xdr::{Pack, Unpack};
+use onc_xdr::{Opaque, Pack, Unpack};
 
 /// NFSv2 fixed-size file handle (32 bytes, RFC 1094 S2.3.3).
 /// Unlike v3's variable-length opaque, v2 handles are always exactly 32 bytes.
@@ -594,6 +594,19 @@ impl Unpack for AttrStatRes {
     }
 }
 
+impl Pack for AttrStatRes {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + self.attrs.packed_size() } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + self.attrs.pack(out)?)
+    }
+}
+
 // --- Read ---
 
 /// Arguments for the READ procedure.
@@ -659,6 +672,19 @@ impl Unpack for ReadRes {
     }
 }
 
+impl Pack for ReadRes {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + self.attrs.packed_size() + Opaque::borrowed(&self.data).packed_size() } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + self.attrs.pack(out)? + Opaque::borrowed(&self.data).pack(out)?)
+    }
+}
+
 // --- Write ---
 
 /// Arguments for the WRITE procedure.
@@ -697,6 +723,17 @@ impl Pack for WriteArgs {
     }
 }
 
+impl Unpack for WriteArgs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (file, n0) = Nfs2FileHandle::unpack(input)?;
+        let (beginoffset, n1) = u32::unpack(input)?;
+        let (offset, n2) = u32::unpack(input)?;
+        let (totalcount, n3) = u32::unpack(input)?;
+        let (data, n4) = Opaque::unpack(input)?;
+        Ok((Self { file, beginoffset, offset, totalcount, data: data.into_owned() }, n0 + n1 + n2 + n3 + n4))
+    }
+}
+
 // --- READDIR ---
 
 /// Arguments for the READDIR procedure.
@@ -719,6 +756,15 @@ impl Pack for ReaddirArgs {
     }
 }
 
+impl Unpack for ReaddirArgs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (dir, n0) = Nfs2FileHandle::unpack(input)?;
+        let (cookie, n1) = u32::unpack(input)?;
+        let (count, n2) = u32::unpack(input)?;
+        Ok((Self { dir, cookie, count }, n0 + n1 + n2))
+    }
+}
+
 /// Single READDIR entry.
 #[derive(Debug, Clone)]
 pub struct ReaddirEntry {
@@ -736,6 +782,15 @@ impl Unpack for ReaddirEntry {
         let (name, n1) = onc_xdr::unpack_string(input)?;
         let (cookie, n2) = u32::unpack(input)?;
         Ok((Self { fileid, name, cookie }, n0 + n1 + n2))
+    }
+}
+
+impl Pack for ReaddirEntry {
+    fn packed_size(&self) -> usize {
+        4 + onc_xdr::string_packed_size(&self.name) + 4
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        Ok(self.fileid.pack(out)? + onc_xdr::pack_string(&self.name, out)? + self.cookie.pack(out)?)
     }
 }
 
@@ -775,6 +830,19 @@ impl Unpack for StatFsRes {
     }
 }
 
+impl Pack for StatFsRes {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + 4 * 5 } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + self.tsize.pack(out)? + self.bsize.pack(out)? + self.blocks.pack(out)? + self.bfree.pack(out)? + self.bavail.pack(out)?)
+    }
+}
+
 // --- Compound argument and result types (RFC 1094) ---
 //
 // Several NFSv2 procedures take two or three concatenated structures with no
@@ -798,6 +866,14 @@ impl Pack for sattrargs {
     }
 }
 
+impl Unpack for sattrargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (fh, n0) = Nfs2FileHandle::unpack(input)?;
+        let (attrs, n1) = Nfs2SetAttr::unpack(input)?;
+        Ok((Self { fh, attrs }, n0 + n1))
+    }
+}
+
 /// Wire-encodes diropargs followed by sattr (for CREATE/MKDIR).
 #[derive(Debug)]
 pub struct createargs {
@@ -811,6 +887,14 @@ impl Pack for createargs {
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
         Ok(self.args.pack(out)? + self.attrs.pack(out)?)
+    }
+}
+
+impl Unpack for createargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (args, n0) = DirOpArgs::unpack(input)?;
+        let (attrs, n1) = Nfs2SetAttr::unpack(input)?;
+        Ok((Self { args, attrs }, n0 + n1))
     }
 }
 
@@ -830,6 +914,14 @@ impl Pack for renameargs {
     }
 }
 
+impl Unpack for renameargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (from, n0) = DirOpArgs::unpack(input)?;
+        let (to, n1) = DirOpArgs::unpack(input)?;
+        Ok((Self { from, to }, n0 + n1))
+    }
+}
+
 /// Wire-encodes fhandle followed by diropargs (for LINK).
 #[derive(Debug)]
 pub struct linkargs {
@@ -843,6 +935,14 @@ impl Pack for linkargs {
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
         Ok(self.fh.pack(out)? + self.to.pack(out)?)
+    }
+}
+
+impl Unpack for linkargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (fh, n0) = Nfs2FileHandle::unpack(input)?;
+        let (to, n1) = DirOpArgs::unpack(input)?;
+        Ok((Self { fh, to }, n0 + n1))
     }
 }
 
@@ -863,6 +963,15 @@ impl Pack for symlinkargs {
     }
 }
 
+impl Unpack for symlinkargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (from, n0) = DirOpArgs::unpack(input)?;
+        let (target, n1) = onc_xdr::unpack_string(input)?;
+        let (attrs, n2) = Nfs2SetAttr::unpack(input)?;
+        Ok((Self { from, target, attrs }, n0 + n1 + n2))
+    }
+}
+
 /// READLINK result: status + path string.
 #[derive(Debug)]
 pub struct readlinkres {
@@ -880,6 +989,19 @@ impl Unpack for readlinkres {
         }
         let (data, n1) = onc_xdr::unpack_string(input)?;
         Ok((Self { status, data }, n0 + n1))
+    }
+}
+
+impl Pack for readlinkres {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + onc_xdr::string_packed_size(&self.data) } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + onc_xdr::pack_string(&self.data, out)?)
     }
 }
 
@@ -915,6 +1037,31 @@ impl Unpack for readdirres {
         let (eof, dn) = bool::unpack(input)?;
         n += dn;
         Ok((Self { status, entries, eof }, n))
+    }
+}
+
+impl Pack for readdirres {
+    fn packed_size(&self) -> usize {
+        if self.status != Nfs2Stat::Ok {
+            return 4;
+        }
+        // Each entry follows a TRUE word; a FALSE word ends the list, then the EOF flag.
+        4 + self.entries.iter().map(|e| 4 + e.packed_size()).sum::<usize>() + 4 + 4
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let mut n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        // `entry *entries` (RFC 1094 sec 2.2.17): optional-data, so every
+        // entry is preceded by TRUE and the list is closed by FALSE.
+        for entry in &self.entries {
+            n += true.pack(out)?;
+            n += entry.pack(out)?;
+        }
+        n += false.pack(out)?;
+        n += self.eof.pack(out)?;
+        Ok(n)
     }
 }
 
