@@ -32,10 +32,12 @@ pub(crate) struct SprayResult {
     /// Callers filter this to find the access types they care about.
     pub access: u32,
     /// Whether a real read as this identity worked -- a one-byte READ of a
-    /// file, or one READDIRPLUS page of a directory. ACCESS is advisory
-    /// (RFC 1813 sec. 3.3.4), so only this proves the hit. `None` when the
-    /// hit was not checked (past [`MAX_CONFIRMED_HITS`], or ACCESS granted no
-    /// read bit to check).
+    /// file, or the first page of a directory listing. ACCESS is advisory
+    /// (RFC 1813 sec. 3.3.4), so only this proves the hit. `Some(false)`
+    /// means the server refused the read. `None` means there is no answer
+    /// either way: the hit was not checked (past [`MAX_CONFIRMED_HITS`], or
+    /// ACCESS granted no read bit to check), or the read met a failure that
+    /// is not a refusal.
     pub read_confirmed: Option<bool>,
 }
 
@@ -112,6 +114,7 @@ impl UidSprayer {
     /// privileged source-port range (300-1023) after a few hundred attempts.
     pub(crate) async fn spray(&self, config: &SprayConfig, fh: &FileHandle, pb: Option<&indicatif::ProgressBar>) -> Vec<SprayResult> {
         let mut results = Vec::new();
+        let mut no_verdict = 0u64;
         let nfs_fh = fh.to_nfs_fh3();
         let args = ACCESS3args { object: nfs_fh, access: access_bits::ALL };
         let machinename = self.nfs3.machinename().to_owned();
@@ -165,6 +168,12 @@ impl UidSprayer {
                                 results.push(SprayResult { uid, gid, access: granted, read_confirmed: None });
                             }
                         },
+                        // The server reported trouble of its own and did not
+                        // judge the identity: neither a hit nor a denial.
+                        nfs_v3::wire::Nfs3Result::Err((stat, _)) if nfs_v3::Nfs3Error::from_nfsstat3(stat).is_some_and(nfs_v3::Nfs3Error::is_transient) => {
+                            debug!(uid, gid, ?stat, "spray: no verdict");
+                            no_verdict += 1;
+                        },
                         nfs_v3::wire::Nfs3Result::Err((stat, _)) => {
                             debug!(uid, gid, ?stat, "spray: access denied");
                         },
@@ -182,6 +191,10 @@ impl UidSprayer {
                     pb.inc(1);
                 }
             }
+        }
+
+        if no_verdict > 0 {
+            warn!(identities = no_verdict, "spray: the server answered these with an error of its own (JUKEBOX, IO or SERVERFAULT) instead of a verdict; they were not tested");
         }
 
         // Release the single spray connection (and its pool-admission permit)
@@ -206,9 +219,15 @@ impl UidSprayer {
             let cred = crate::proto::auth::Credential::Sys(crate::proto::auth::AuthSys::with_groups(hit.uid, hit.gid, aux_gids, machinename));
             let client = self.nfs3.with_credential(cred, hit.uid, hit.gid);
             // A cap of one entry stops after the first page.
-            let ok = if is_dir { client.list_dir_capped(fh, 1).await.is_ok() } else { client.read_at(fh, 0, 1).await.is_ok() };
-            debug!(uid = hit.uid, gid = hit.gid, ok, "spray: confirming read");
-            hit.read_confirmed = Some(ok);
+            let read = if is_dir { client.list_dir_capped(fh, 1).await.map(drop) } else { client.read_at(fh, 0, 1).await.map(drop) };
+            // Only a refusal disproves the hit. A lost call or an error of
+            // the server's own leaves it as ACCESS left it: unconfirmed.
+            hit.read_confirmed = match &read {
+                Ok(()) => Some(true),
+                Err(e) if e.is_permission_denied() => Some(false),
+                Err(_) => None,
+            };
+            debug!(uid = hit.uid, gid = hit.gid, confirmed = ?hit.read_confirmed, "spray: confirming read");
         }
     }
 

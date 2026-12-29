@@ -253,7 +253,7 @@ use std::sync::Arc;
 use nfs_v3::wire::{LOOKUP3args, Nfs3Option, Nfs3Result, PATHCONF3args, READ3args, cookieverf3, diropargs3, filename3, nfsstat3, sattr3};
 use onc_xdr::Opaque;
 
-use crate::engine::escape::{EscapeConfig, EscapeProbe, EscapeRootOutcome, Nfs3EscapeProbe, find_escape_root};
+use crate::engine::escape::{EscapeConfig, EscapeProbe, EscapeRootOutcome, Nfs3EscapeProbe, ProbeRefusal, find_escape_root};
 use crate::engine::file_handle::{FileHandleAnalyzer, FsType, OsGuess, SigningStatus, WindowsHandleVersion};
 use crate::proto::auth::{AuthSys, Credential};
 use crate::proto::circuit::CircuitBreaker;
@@ -526,7 +526,7 @@ impl Analyzer {
         // NFSv3-less servers already use.
         if self.skip_mountd {
             untested.extend(V3_ONLY_CHECKS.iter().map(|id| Untested::new(id, &entry.path, "needs an NFSv3 handle, and none was obtained for this export")));
-            self.analyze_export_v4_fallback(config, addr, entry, findings, &mut ea).await;
+            self.analyze_export_v4_fallback(config, addr, entry, findings, untested, &mut ea).await;
             return ea;
         }
 
@@ -563,7 +563,7 @@ impl Analyzer {
             tracing::debug!(export = %entry.path, "No v3 handle; trying NFSv4 LOOKUP fallback");
             ea.auth_methods = probe.auth_flavors.iter().map(|&f| crate::proto::auth::flavor_name(f)).collect();
             untested.extend(V3_ONLY_CHECKS.iter().map(|id| Untested::new(id, &entry.path, "needs an NFSv3 handle, and none was obtained for this export")));
-            self.analyze_export_v4_fallback(config, addr, entry, findings, &mut ea).await;
+            self.analyze_export_v4_fallback(config, addr, entry, findings, untested, &mut ea).await;
             return ea;
         };
 
@@ -610,7 +610,7 @@ impl Analyzer {
 
         // Export escape check (F-2.x). Capture the confirmed escape handle so the
         // --test-read probes below can walk from the filesystem root.
-        let escape_fh = check_escape(&export_nfs3, &fh, &entry.path, findings).await;
+        let escape_fh = check_escape(&export_nfs3, &fh, &entry.path, findings, untested).await;
         ea.escape_possible = escape_fh.is_some();
 
         // BTRFS subvolume escape (F-2.4)  --  if handle fingerprints as BTRFS.
@@ -745,7 +745,7 @@ impl Analyzer {
     /// runs the checks that work with raw file handles (escape, handle
     /// analysis, `NFS_ACL`, SECINFO). Write tests (squash probes) are skipped
     /// because they require NFSv3 create/unlink.
-    async fn analyze_export_v4_fallback(&self, _config: &AnalyzeConfig, addr: SocketAddr, entry: &ExportEntry, findings: &mut Vec<Finding>, ea: &mut ExportAnalysis) {
+    async fn analyze_export_v4_fallback(&self, _config: &AnalyzeConfig, addr: SocketAddr, entry: &ExportEntry, findings: &mut Vec<Finding>, untested: &mut Vec<Untested>, ea: &mut ExportAnalysis) {
         use crate::proto::nfs4::compound::Nfs4DirectClient;
         use crate::proto::nfs4::types::{ArgOp, ResOpData};
 
@@ -807,7 +807,7 @@ impl Analyzer {
         run_nfs4_export_checks(addr, nfs_port, &entry.path, findings, self.net.proxy.as_deref(), &self.hostname, &self.stealth, self.probe_timeout()).await;
 
         // Escape check via the unified engine (works with any handle format).
-        let escape_fh = check_escape_v4_handle(&fh, &entry.path, findings, nfs_addr, self.net.proxy.as_deref(), &self.hostname, &self.stealth).await;
+        let escape_fh = check_escape_v4_handle(&fh, &entry.path, findings, untested, nfs_addr, self.net.proxy.as_deref(), &self.hostname, &self.stealth).await;
         ea.escape_possible = escape_fh.is_some();
     }
 }
@@ -818,31 +818,36 @@ struct AnalyzerV4EscapeProbe {
 }
 
 impl EscapeProbe for AnalyzerV4EscapeProbe {
-    async fn probe_getattr(&self, handle: &[u8]) -> anyhow::Result<(bool, u64)> {
+    async fn probe_getattr(&self, handle: &[u8]) -> Result<(bool, u64), ProbeRefusal> {
         use crate::proto::nfs4::types::{ArgOp, AttrRequest, ResOpData};
         let mut client = self.client.lock().await;
         let ops = vec![ArgOp::Putfh(handle.to_vec()), ArgOp::Getattr(AttrRequest::shell_attrs())];
-        let res = client.compound(ops).await?;
-        anyhow::ensure!(res.status == 0, "GETATTR failed: NFSv4 status={}", res.status);
+        // A COMPOUND that got no reply says nothing about the handle.
+        let res = client.compound(ops).await.map_err(|_| ProbeRefusal::NoVerdict)?;
+        if res.status != 0 {
+            return Err(nfs_v4::wire::Nfs4Status::from_u32(res.status).into());
+        }
         match res.results.get(1).map(|op| &op.data) {
             Some(ResOpData::Getattr(attrs)) => {
                 let is_dir = attrs.ftype.as_ref().is_some_and(|ft| *ft == nfs_v4::wire::NfsFtype4::Dir);
                 let fileid = attrs.fileid.unwrap_or(0);
                 Ok((is_dir, fileid))
             },
-            _ => anyhow::bail!("GETATTR result missing"),
+            _ => Err(ProbeRefusal::Rejected),
         }
     }
 
-    async fn probe_lookup(&self, dir: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
+    async fn probe_lookup(&self, dir: &[u8], name: &str) -> Result<Vec<u8>, ProbeRefusal> {
         use crate::proto::nfs4::types::{ArgOp, ResOpData};
         let mut client = self.client.lock().await;
         let ops = vec![ArgOp::Putfh(dir.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh];
-        let res = client.compound(ops).await?;
-        anyhow::ensure!(res.status == 0, "LOOKUP failed: NFSv4 status={}", res.status);
+        let res = client.compound(ops).await.map_err(|_| ProbeRefusal::NoVerdict)?;
+        if res.status != 0 {
+            return Err(nfs_v4::wire::Nfs4Status::from_u32(res.status).into());
+        }
         match res.results.last().map(|op| &op.data) {
             Some(ResOpData::Fh(fh)) => Ok(fh.clone()),
-            _ => anyhow::bail!("GETFH result missing"),
+            _ => Err(ProbeRefusal::Rejected),
         }
     }
 }
@@ -852,7 +857,7 @@ impl EscapeProbe for AnalyzerV4EscapeProbe {
 /// Wraps the handle in an `AnalyzerV4EscapeProbe` and delegates to
 /// `find_escape_root`. Used when NFSv3 MOUNT fails but NFSv4 LOOKUP
 /// acquired a handle.
-async fn check_escape_v4_handle(fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, addr: SocketAddr, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig) -> Option<FileHandle> {
+async fn check_escape_v4_handle(fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, untested: &mut Vec<Untested>, addr: SocketAddr, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig) -> Option<FileHandle> {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
 
     let Ok(mut client) = Nfs4DirectClient::connect_with_auth_proxy(addr, 0, 0, hostname, proxy).await else { return None };
@@ -878,6 +883,10 @@ async fn check_escape_v4_handle(fh: &FileHandle, export_path: &str, findings: &m
             Some(result.root_handle)
         },
         EscapeRootOutcome::StaleNoRoot | EscapeRootOutcome::Unsupported => None,
+        EscapeRootOutcome::NoVerdict => {
+            untested.push(Untested::new("F-2.1", export_path, "escape probes went unanswered, so an escape was neither found nor ruled out"));
+            None
+        },
     }
 }
 
@@ -1202,7 +1211,7 @@ fn check_auth_methods(export_path: &str, auth_flavors: &[u32], findings: &mut Ve
 /// Returns the confirmed filesystem-root handle when an escape is found (so the
 /// --test-read probes can walk from it), else None. The finding is appended only
 /// on confirmation.
-async fn check_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) -> Option<FileHandle> {
+async fn check_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, untested: &mut Vec<Untested>) -> Option<FileHandle> {
     let probe = Nfs3EscapeProbe { client: nfs3 };
     let config = EscapeConfig { btrfs_subvols: 8, max_root_scan: 100, announce: false };
 
@@ -1223,6 +1232,10 @@ async fn check_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_path: &s
             Some(result.root_handle)
         },
         EscapeRootOutcome::StaleNoRoot | EscapeRootOutcome::Unsupported => None,
+        EscapeRootOutcome::NoVerdict => {
+            untested.push(Untested::new("F-2.1", export_path, "escape probes went unanswered, so an escape was neither found nor ruled out"));
+            None
+        },
     }
 }
 
@@ -1383,9 +1396,12 @@ async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_version
         let zero_fh = nfs_v2::wire::Nfs2FileHandle([0u8; 32]);
         if let Ok(attrs) = client.getattr(&zero_fh).await {
             let mut evidence = format!("NFSv2 public handle (all-zero) returned attrs: uid={}, gid={}, mode={:#o}, size={}", attrs.uid, attrs.gid, attrs.mode, attrs.size);
-            // Multi-component LOOKUP: try to reach /etc/shadow in one call.
-            if let Ok((_, shadow_attrs)) = client.lookup_path(&zero_fh, "etc/shadow").await {
-                evidence = format!("{evidence}; multi-component path 'etc/shadow' succeeded: uid={}, gid={}, mode={:#o}, size={}", shadow_attrs.uid, shadow_attrs.gid, shadow_attrs.mode, shadow_attrs.size);
+            // Multi-component LOOKUP (RFC 2054 sec. 6): the whole path as the
+            // name of one LOOKUP on the public handle. Walking it a component
+            // at a time would be ordinary LOOKUPs and show nothing about
+            // WebNFS.
+            if let Ok((_, shadow_attrs)) = client.lookup(&zero_fh, "etc/shadow").await {
+                evidence = format!("{evidence}; multi-component LOOKUP 'etc/shadow' succeeded: uid={}, gid={}, mode={:#o}, size={}", shadow_attrs.uid, shadow_attrs.gid, shadow_attrs.mode, shadow_attrs.size);
             }
             findings.push(make_finding(
                 &FindingSpec {
@@ -1739,6 +1755,20 @@ fn check_symlink_preconditions(entries: &[nfs_v3::DirEntryPlus], export_path: &s
     }
 }
 
+/// Remove the file a squash probe created, and say so when it stays.
+///
+/// The probes write only with `--allow-write`, on the promise that the file
+/// is removed again. A REMOVE that fails breaks that promise, and a file left
+/// behind also changes what the next probe sees: its CREATE would land on the
+/// old file and report the old owner.
+async fn remove_probe_file(client: &Nfs3Client, dir_fh: &FileHandle, export_path: &str) {
+    if let Err(e) = client.unlink(dir_fh, PROBE_NAME).await
+        && !e.is_not_found()
+    {
+        tracing::warn!(export = export_path, file = PROBE_NAME, error = %e, "the write probe's test file could not be removed and is still on the export; remove it by hand");
+    }
+}
+
 /// Probe for `no_root_squash` by creating a test file as uid=0 (F-4.1, needs --allow-write).
 ///
 /// Creates a temporary file with AUTH_SYS uid=0 credentials. If the resulting
@@ -1763,7 +1793,7 @@ async fn check_no_root_squash(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_pat
     };
 
     // Always attempt cleanup regardless of getattr result.
-    drop(root_client.unlink(dir_fh, PROBE_NAME).await);
+    remove_probe_file(&root_client, dir_fh, export_path).await;
 
     // If the uid=99999 probe ALSO landed as uid 0, every client UID is squashed
     // to root (all_squash + anonuid=0) -- that is F-7.5, not no_root_squash, so
@@ -1814,7 +1844,7 @@ async fn check_squash_config(nfs3: &Nfs3Client, dir_fh: &FileHandle, export_path
     };
 
     // Cleanup probe file before reporting.
-    drop(probe_client.unlink(dir_fh, PROBE_NAME).await);
+    remove_probe_file(&probe_client, dir_fh, export_path).await;
 
     let uid = observed_uid?;
     let result = infer_squash_mode(uid, PROBE_UID);
