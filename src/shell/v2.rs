@@ -372,27 +372,23 @@ async fn getattr_owner_v2(client: &Nfs2Client, fh: &Nfs2FileHandle) -> Option<((
     Some(((attrs.uid, attrs.gid), attrs.mode))
 }
 
+/// Most entries one listing keeps; a longer directory is cut there, with a
+/// warning. Every entry costs a LOOKUP: READDIR gives a name and a file ID
+/// and nothing else (RFC 1094 sec. 2.2.17).
+const MAX_DIR_ENTRIES: usize = 100_000;
+
 async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Result<Vec<ShellEntry>> {
-    let mut all_entries = Vec::new();
-    let mut cookie = 0u32;
-    loop {
-        let entries = client.readdir(dir, cookie, 4096).await.map_err(|e| v2err_to_anyhow(&e))?;
-        if entries.is_empty() {
-            break;
-        }
-        cookie = entries.last().map_or(0, |e| e.cookie);
-        all_entries.extend(entries);
-        if all_entries.len() > 100_000 {
-            break;
-        }
+    let listing = client.list_dir(dir, MAX_DIR_ENTRIES).await.map_err(|e| v2err_to_anyhow(&e))?;
+    if listing.truncated {
+        tracing::warn!(entries = listing.entries.len(), "directory listing ended before the server said it was complete");
     }
-    let mut result = Vec::with_capacity(all_entries.len());
-    for e in &all_entries {
+    let mut result = Vec::with_capacity(listing.entries.len());
+    for e in listing.entries {
         let (info, handle) = match client.lookup(dir, &e.name).await {
             Ok((fh, attrs)) => (Some(v2_info(&attrs)), Some(from_v2_fh(&fh))),
             Err(_) => (None, None),
         };
-        result.push(ShellEntry::new(e.name.clone(), info, handle));
+        result.push(ShellEntry::new(e.name, info, handle));
     }
     Ok(result)
 }
@@ -415,31 +411,12 @@ async fn read_at_v2(client: &Nfs2Client, fh: &Nfs2FileHandle, offset: u64, count
 
 // --- Remote completion for tab-complete in the v2 shell ----------------------
 
-/// Most entries a completion listing reads before it gives up on the
-/// directory.
-const MAX_COMPLETION_ENTRIES: usize = 100_000;
-
-/// Paginated READDIR collecting all entry names, filtering `.` and `..`.
-///
-/// The server chooses each page and the cookie that continues it, so the loop
-/// is bounded by what it has read, not by what it has kept: a server that
-/// keeps sending a page of `.` and `..` would otherwise never let it end. A
-/// cookie that does not move on means the same page again, and ends it too.
+/// The names in a directory and nothing else, for tab completion: no LOOKUP
+/// is spent on them. `list_dir` bounds the listing by the entries it reads,
+/// so a server that keeps sending a page of `.` and `..` cannot keep it going.
 async fn v2_readdir_all_names(client: &Nfs2Client, dir: &Nfs2FileHandle) -> Vec<Vec<u8>> {
-    let mut names = Vec::new();
-    let mut cookie = 0u32;
-    let mut seen = 0usize;
-    loop {
-        let Ok(entries) = client.readdir(dir, cookie, 4096).await else { break };
-        let Some(next) = entries.last().map(|e| e.cookie) else { break };
-        seen = seen.saturating_add(entries.len());
-        names.extend(entries.into_iter().map(|e| e.name).filter(|name| name != b"." && name != b".."));
-        if next == cookie || seen >= MAX_COMPLETION_ENTRIES {
-            break;
-        }
-        cookie = next;
-    }
-    names
+    let Ok(listing) = client.list_dir(dir, MAX_DIR_ENTRIES).await else { return Vec::new() };
+    listing.entries.into_iter().map(|e| e.name).filter(|name| name != b"." && name != b"..").collect()
 }
 
 struct V2RemoteCompleter {

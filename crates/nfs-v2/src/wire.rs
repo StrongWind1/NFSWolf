@@ -2,11 +2,12 @@
 //!
 //! Simpler than NFSv3: fixed 32-byte handles, 32-bit file sizes,
 //! no READDIRPLUS, synchronous writes only.
-//! All types implement `onc_xdr::{Pack`, Unpack} for wire encoding.
-//! XDR encoding rules (RFC 1094 S1.2):
-//! - File handles: fixed 32 bytes, no length prefix
-//! - Strings: 4-byte length + data + zero-padding to 4-byte boundary
-//! - All integers: big-endian u32
+//! All types implement `onc_xdr::{Pack, Unpack}` for wire encoding.
+//! The encoding is XDR (RFC 4506; RFC 1094 sec. 1.2 names it as the
+//! protocol's data representation):
+//! - File handles: fixed 32 bytes, no length prefix (sec. 4.9)
+//! - Strings: 4-byte length + data + zero-padding to 4-byte boundary (sec. 4.11)
+//! - Integers: big-endian, 4 bytes (sec. 4.1 and 4.2)
 
 #![expect(non_camel_case_types, reason = "identifiers are transcribed verbatim from RFC 1094's XDR definitions; renaming them to Rust conventions would break the correspondence a reader needs when checking this module against the spec")]
 #![expect(missing_docs, reason = "these are mechanical transcriptions of the RFC's XDR type table -- per-field prose would restate the field name and nothing more. The module doc cites the defining RFC section, which is the real documentation")]
@@ -339,12 +340,38 @@ impl Unpack for Nfs2FileHandle {
 // --- Timeval ---
 
 /// UNIX timeval (seconds + microseconds) used in NFSv2 timestamps (RFC 1094 S2.3.4).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeval {
     /// Seconds since epoch.
     pub seconds: u32,
     /// Microseconds within the second.
     pub useconds: u32,
+}
+
+impl Timeval {
+    /// A time that `sattr` leaves as it is: both words -1 (RFC 1094
+    /// sec. 2.3.6, "a value of -1 indicates a field that should be ignored").
+    pub const UNCHANGED: Self = Self { seconds: SATTR_UNCHANGED, useconds: SATTR_UNCHANGED };
+
+    /// The `useconds` value that asks for the server's own clock: see
+    /// [`server_time`](Self::server_time).
+    pub const SERVER_TIME_USECONDS: u32 = 1_000_000;
+
+    /// A time in `sattr` that asks the server to use its own clock.
+    ///
+    /// RFC 1094 has no such request; NFSv3 added one (`SET_TO_SERVER_TIME`).
+    /// NFSv2 clients and servers settled on a convention from Sun instead:
+    /// a `useconds` of 1,000,000, which no real time has. The Linux client
+    /// sends it for `touch` (`xdr_encode_current_server_time` in
+    /// `fs/nfs/nfs2xdr.c`), and the Linux server reads it in `mtime` as
+    /// "set both times to now" (`svcxdr_decode_sattr` in `fs/nfsd/nfsxdr.c`).
+    ///
+    /// `client_seconds` is the caller's own clock, which is what a server
+    /// that does not know the convention is left with.
+    #[must_use]
+    pub const fn server_time(client_seconds: u32) -> Self {
+        Self { seconds: client_seconds, useconds: Self::SERVER_TIME_USECONDS }
+    }
 }
 
 impl Pack for Timeval {
@@ -380,7 +407,7 @@ pub struct Nfs2FileAttr {
     pub uid: u32,
     /// Owner group ID.
     pub gid: u32,
-    /// File size in bytes (32-bit: 2 GB max).
+    /// File size in bytes. The field is unsigned, so it reaches 4 GiB - 1.
     pub size: u32,
     /// Block size for I/O.
     pub blocksize: u32,
@@ -458,7 +485,10 @@ impl Unpack for Nfs2FileAttr {
 pub const SATTR_UNCHANGED: u32 = 0xFFFF_FFFF;
 
 /// Settable attributes for SETATTR  --  fields set to `SATTR_UNCHANGED` are not modified.
-#[derive(Debug, Clone, Copy)]
+///
+/// Start from [`UNCHANGED`](Self::UNCHANGED) and set the fields to change:
+/// `Nfs2SetAttr { mode: 0o600, ..Nfs2SetAttr::UNCHANGED }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Nfs2SetAttr {
     /// New file mode, or `SATTR_UNCHANGED`.
     pub mode: u32,
@@ -472,6 +502,11 @@ pub struct Nfs2SetAttr {
     pub atime: Timeval,
     /// New modification time.
     pub mtime: Timeval,
+}
+
+impl Nfs2SetAttr {
+    /// Attributes that change nothing: every field -1 (RFC 1094 sec. 2.3.6).
+    pub const UNCHANGED: Self = Self { mode: SATTR_UNCHANGED, uid: SATTR_UNCHANGED, gid: SATTR_UNCHANGED, size: SATTR_UNCHANGED, atime: Timeval::UNCHANGED, mtime: Timeval::UNCHANGED };
 }
 
 impl Pack for Nfs2SetAttr {
@@ -525,7 +560,9 @@ fn unpack_name(input: &mut impl Read) -> onc_xdr::Result<(Vec<u8>, usize)> {
 
 // --- Directory operation types ---
 
-/// Arguments for LOOKUP and CREATE (fhandle + filename).
+/// `diropargs` (RFC 1094 sec. 2.3.10): a directory and a name in it. The
+/// whole argument of LOOKUP, REMOVE and RMDIR, and the part of CREATE, MKDIR,
+/// RENAME, LINK and SYMLINK that names an entry.
 #[derive(Debug, Clone)]
 pub struct DirOpArgs {
     /// Parent directory handle.
@@ -551,7 +588,7 @@ impl Unpack for DirOpArgs {
     }
 }
 
-/// Result of LOOKUP or CREATE.
+/// `diropres` (RFC 1094 sec. 2.3.11): the result of LOOKUP, CREATE and MKDIR.
 #[derive(Debug, Clone)]
 pub struct DirOpRes {
     /// Status code.
@@ -639,7 +676,7 @@ pub struct ReadArgs {
     pub offset: u32,
     /// Number of bytes to read.
     pub count: u32,
-    /// Unused (set to 0 per RFC 1094).
+    /// Unused, and gone in NFSv3 (RFC 1094 sec. 2.2.7). Sent as zero.
     pub totalcount: u32,
 }
 
@@ -713,11 +750,11 @@ impl Pack for ReadRes {
 pub struct WriteArgs {
     /// File handle.
     pub file: Nfs2FileHandle,
-    /// Unused (set to 0 per RFC 1094).
+    /// Ignored by the server, and gone in NFSv3 (RFC 1094 sec. 2.2.9). Sent as zero.
     pub beginoffset: u32,
     /// Byte offset for the write.
     pub offset: u32,
-    /// Unused (set to 0 per RFC 1094).
+    /// Ignored by the server, and gone in NFSv3 (RFC 1094 sec. 2.2.9). Sent as zero.
     pub totalcount: u32,
     /// Data to write.
     pub data: Vec<u8>,

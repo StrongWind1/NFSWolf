@@ -7,8 +7,8 @@
 //! malformed requests, study raw error responses, or exercise procedure numbers
 //! that the domain-level client does not expose.
 //!
-//! NFSv2 has no security negotiation at all (RFC 2623 sec. 2.7), making it the
-//! version most worth sending deliberate garbage at.
+//! NFSv2 is the oldest of the three versions and the one servers have had
+//! least reason to harden, which makes it worth sending deliberate garbage at.
 //!
 //! [RFC 1094]: https://www.rfc-editor.org/rfc/rfc1094
 

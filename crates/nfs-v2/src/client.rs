@@ -1,10 +1,9 @@
 //! NFSv2 client -- [RFC 1094].
 //!
 //! All 18 procedures. The version is long obsolete but still enabled on plenty
-//! of servers, and it is the weakest of the three by a wide margin: no security
-//! negotiation at all (RFC 2623 sec. 2.7), no `ACCESS` procedure for the server
-//! to advise with, and some servers apply `root_squash` on their v3 path but
-//! not their v2 one.
+//! of servers, and it is the weakest of the three by a wide margin: no way to
+//! negotiate a security flavor (RFC 2623 sec. 2.7: the client guesses, or
+//! knows beforehand) and no `ACCESS` procedure for the server to advise with.
 //!
 //! Generic over the transport, like every client in this workspace, so it
 //! carries no connection policy of its own.
@@ -14,7 +13,7 @@ use std::io::Read;
 use onc_rpc_client::RpcTransport;
 use onc_xdr::{Pack, Unpack, Void};
 
-use crate::wire::{AttrStatRes, DirOpArgs, DirOpRes, NFS_PROGRAM, NFS_VERSION, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr, Nfs2Stat, ReadArgs, ReadRes, ReaddirArgs, ReaddirEntry, StatFsRes, WriteArgs, createargs, linkargs, proc, readdirres, readlinkres, renameargs, sattrargs, symlinkargs};
+use crate::wire::{AttrStatRes, DirOpArgs, DirOpRes, MAXDATA, NFS_PROGRAM, NFS_VERSION, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr, Nfs2Stat, ReadArgs, ReadRes, ReaddirArgs, ReaddirEntry, StatFsRes, WriteArgs, createargs, linkargs, proc, readdirres, readlinkres, renameargs, sattrargs, symlinkargs};
 
 /// Client for the `NFSv2` service (program 100003, version 2).
 #[derive(Debug)]
@@ -172,6 +171,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     /// `NFSPROC_WRITE` (proc 8)  --  write data to file.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
     ///
+    /// One WRITE, with the data as given. The protocol carries at most
+    /// `MAXDATA` (8192) bytes in one (RFC 1094 sec. 3.5), and what a server
+    /// does with more is its own affair: [`write_all`](Self::write_all)
+    /// splits the data so that none is asked to take it.
+    ///
     /// # Errors
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
@@ -181,6 +185,36 @@ impl<T: RpcTransport> Nfs2Client<T> {
         let res: AttrStatRes = self.raw_call(proc::NFSPROC_WRITE, &args).await?;
         check_status(res.status)?;
         Ok(res.attrs)
+    }
+
+    /// Write `data` at `offset` in as many WRITEs as it takes, none over
+    /// `MAXDATA` (RFC 1094 sec. 3.5). Returns the attributes after the last.
+    ///
+    /// The writes are separate calls: each is atomic (sec. 2.2.9), the whole
+    /// is not, and a failure part way leaves the earlier ones in the file.
+    /// Empty `data` sends one empty WRITE, which changes nothing and still
+    /// has the server check that the caller may write.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when a call gets no reply that decodes, `Nfs2Error::Status` when
+    /// the server answers one with a non-OK status, and `Nfs2Error::TooLarge` when the data would
+    /// end past the last offset the protocol's 32 bits can name; nothing is sent in that case.
+    pub async fn write_all(&self, fh: &Nfs2FileHandle, offset: u32, data: &[u8]) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
+        const LIMIT: usize = u32::MAX as usize;
+        if (offset as usize).saturating_add(data.len()) > LIMIT {
+            return Err(Nfs2Error::TooLarge { limit: LIMIT });
+        }
+        let mut chunks = data.chunks(MAXDATA);
+        let mut attrs = self.write(fh, offset, chunks.next().unwrap_or_default().to_vec()).await?;
+        let mut at = offset as usize;
+        for chunk in chunks {
+            at += MAXDATA;
+            // Every chunk starts before the end, which was checked above.
+            let at = u32::try_from(at).map_err(|_| Nfs2Error::TooLarge { limit: LIMIT })?;
+            attrs = self.write(fh, at, chunk.to_vec()).await?;
+        }
+        Ok(attrs)
     }
 
     /// `NFSPROC_CREATE` (proc 9)  --  create a file.
@@ -269,17 +303,52 @@ impl<T: RpcTransport> Nfs2Client<T> {
         check_status(status)
     }
 
-    /// `NFSPROC_READDIR` (proc 16)  --  list directory entries.
+    /// `NFSPROC_READDIR` (proc 16)  --  one page of a directory listing.
+    ///
+    /// `cookie` is zero for the start of the directory, or the cookie of the
+    /// last entry of the page before; `count` is the most bytes of entries
+    /// the reply may hold (RFC 1094 sec. 2.2.17).
     ///
     /// # Errors
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn readdir(&self, dir: &Nfs2FileHandle, cookie: u32, count: u32) -> Result<Vec<ReaddirEntry>, Nfs2Error<T::Error>> {
+    pub async fn readdir(&self, dir: &Nfs2FileHandle, cookie: u32, count: u32) -> Result<DirPage, Nfs2Error<T::Error>> {
         let args = ReaddirArgs { dir: *dir, cookie, count };
         let res: readdirres = self.raw_call(proc::NFSPROC_READDIR, &args).await?;
         check_status(res.status)?;
-        Ok(res.entries)
+        Ok(DirPage { entries: res.entries, eof: res.eof })
+    }
+
+    /// List a directory, page by page, keeping at most `max_entries` entries.
+    ///
+    /// The server is not trusted to end the listing: paging stops at its
+    /// `eof` flag, at `max_entries`, and at a page that cannot be followed
+    /// (an empty one, or one whose last cookie is the cookie it was asked
+    /// with, which would be the same page again). [`Listing::truncated`]
+    /// tells the first ending from the others.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when a call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers one with a non-OK status. The pages read before it are lost.
+    pub async fn list_dir(&self, dir: &Nfs2FileHandle, max_entries: usize) -> Result<Listing, Nfs2Error<T::Error>> {
+        let mut entries = Vec::new();
+        let mut cookie = 0u32;
+        loop {
+            let page = self.readdir(dir, cookie, LIST_DIR_COUNT).await?;
+            let next = page.entries.last().map(|e| e.cookie);
+            let room = max_entries.saturating_sub(entries.len());
+            let over = page.entries.len() > room;
+            entries.extend(page.entries.into_iter().take(room));
+            if page.eof && !over {
+                return Ok(Listing { entries, truncated: false });
+            }
+            match next {
+                Some(next) if next != cookie && !over && entries.len() < max_entries => cookie = next,
+                _ => return Ok(Listing { entries, truncated: true }),
+            }
+        }
     }
 
     /// `NFSPROC_STATFS` (proc 17)  --  get filesystem statistics.
@@ -373,6 +442,30 @@ impl<T: RpcTransport> Nfs2Client<T> {
             })
             .map_err(Nfs2Error::Rpc)
     }
+}
+
+/// The reply size [`Nfs2Client::list_dir`] asks READDIR for: `MAXDATA`, the
+/// most one NFSv2 reply carries (RFC 1094 sec. 3.5).
+const LIST_DIR_COUNT: u32 = 8192;
+
+/// One reply to READDIR (RFC 1094 sec. 2.2.17).
+#[derive(Debug, Clone)]
+pub struct DirPage {
+    /// The entries, in the server's order. The cookie of the last one asks
+    /// for the page after this.
+    pub entries: Vec<ReaddirEntry>,
+    /// The server's word that no entries follow these.
+    pub eof: bool,
+}
+
+/// A directory listing from [`Nfs2Client::list_dir`].
+#[derive(Debug, Clone)]
+pub struct Listing {
+    /// The entries, in the server's order.
+    pub entries: Vec<ReaddirEntry>,
+    /// The listing stopped before the server said it had ended: at the
+    /// caller's limit, or at a page that could not be followed.
+    pub truncated: bool,
 }
 
 /// Largest file [`Nfs2Client::read_file`] will assemble in memory.

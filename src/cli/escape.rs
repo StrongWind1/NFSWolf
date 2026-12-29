@@ -644,9 +644,9 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
         let (_, _, v2_client) = make_v2_client_with_hostname(addr, export_path, globals.uid, globals.gid, &globals.aux_gids, stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         let v2_fh = nfs_v2::wire::Nfs2FileHandle::from_bytes(v1_fh.as_bytes());
         stealth.wait().await;
-        if let Ok(entries) = v2_client.readdir(&v2_fh, 0, 8192).await {
+        if let Ok(page) = v2_client.readdir(&v2_fh, 0, 8192).await {
             let mut count = 0usize;
-            for entry in &entries {
+            for entry in &page.entries {
                 if count >= MAX_CHILDREN_PER_EXPORT {
                     break;
                 }
@@ -1183,10 +1183,10 @@ async fn list_tree_top_children(tt: &VerifiedTreeTop, addr: SocketAddr, export: 
         let (_, _, v2) = make_v2_client_with_hostname(addr, export, uid, gid, &globals.aux_gids, stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         let v2_fh = nfs_v2::wire::Nfs2FileHandle::from_bytes(fh.as_bytes());
         stealth.wait().await;
-        if let Ok(entries) = v2.readdir(&v2_fh, 0, 8192).await {
+        if let Ok(listing) = v2.list_dir(&v2_fh, MAX_ROOT_NAMES).await {
             // These names are only matched against the well-known ones of a
             // root file system, so text is enough.
-            return entries.iter().filter(|e| e.name != b"." && e.name != b"..").map(|e| String::from_utf8_lossy(&e.name).into_owned()).collect();
+            return listing.entries.iter().filter(|e| e.name != b"." && e.name != b"..").map(|e| String::from_utf8_lossy(&e.name).into_owned()).collect();
         }
     }
 
