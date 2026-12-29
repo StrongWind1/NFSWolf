@@ -115,10 +115,17 @@ Two things the RFC has no words for are handled the way the Linux client and ser
 - **"Set to the server's time."** `sattr` can leave a time alone or set it to a value, nothing else. A `useconds` of 1,000,000 asks for the server's clock: `Timeval::server_time(client_seconds)`.
 - **A FIFO.** There is no `ftype` for one. A server sends a character device whose device number is all ones; `Nfs2FileAttr::is_fifo()` reads it.
 
+## Verification
+
+- **Against the RFC's XDR.** RFC 1094 predates the XDR language, so `tests/xdr/rfc1094-nfsv2.x` is a transcription of its definitions. Every argument and result of the 18 procedures, every `stat` and `ftype` value and the procedure table are checked against it, field by field.
+- **Against an in-process server.** `tests/integration/server.rs` is an NFSv2 server behind `RpcTransport` that uses none of this crate's codecs: it reads each request through the XDR by the RFC's field names and requires the XDR to read each reply back unchanged. `tests/integration/client.rs` drives `Nfs2Client` and `Nfs2RawClient` against it, including a server that never ends a listing, repeats a cookie, or answers READ short.
+- **Not against a real server.** No NFSv2 server was available when these were written. What a server *does* in the end-to-end tests is one reading of the RFC's prose, and the two conventions above are taken from the Linux client and server source.
+
 ## Safety and hardening
 
 - `Nfs2Error::is_permission_denied()` identifies expected denials during identity probing, preventing false alarms.
 - `Nfs2Error::is_stale()` detects stale handles that need re-lookup.
+- `read_file()` refuses a file over `READ_FILE_MAX_BYTES` (256 MiB) on the first READ that reports its size, and caps what it assembles for a server that under-reports.
 - `list_dir()` does not trust the server to end a listing: it stops at the caller's limit, at an empty page, and at a cookie that does not advance.
 - `write()` sends one WRITE with the data as given, for a caller that wants to see what a server does with more than the protocol's 8192 bytes; `write_all()` never exceeds it.
 - The `ROOT` procedure (proc 3) probes for non-compliant servers that leak handles without MOUNT -- a known bypass on certain embedded NFS implementations.

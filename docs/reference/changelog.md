@@ -30,6 +30,8 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Fix `scan` pinning its MOUNT client to a UDP-registered port when the portmapper answers over UDP only, which lost the export list on some runs
 - Rewrite Unicode bidirectional controls, zero-width characters and line separators in everything printed from a server, so a name cannot be drawn as another
 - Try the absolute and native path forms of a WebNFS multi-component LOOKUP (RFC 2054 Section 6.1) when the public handle answers
+- Run the `nfs-v2` client end to end against an in-process NFSv2 server that checks requests and replies against the XDR of RFC 1094
+- Refuse a file over `nfs-v2`'s `read_file` limit when its size is first reported, not after reading 256 MiB of it
 - Check every `nfs-v2` encoding against the XDR of RFC 1094; bound NFSv2 tab completion against a server that never ends a listing
 - Check every `nfs-v3` and `nfs-mount` encoding against the XDR of RFC 1813 and RFC 1094 Appendix A, run the NFSv3 client end to end against an in-process server, and add live tests (`NFS_TEST_HOST`, `NFS_TEST_EXPORT`) that pass against Linux knfsd and, reading only, against Windows Server
 - List a directory with READDIR when an NFSv3 server answers READDIRPLUS with `NFS3ERR_NOTSUPP`, and start a listing over once after `NFS3ERR_BAD_COOKIE`
