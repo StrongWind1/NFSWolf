@@ -36,7 +36,9 @@
     reason = "integration test  --  all lints suppressed per project policy"
 )]
 
+mod client;
 mod conformance_args;
 mod conformance_res;
 mod fields;
+mod server;
 mod spec;
