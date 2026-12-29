@@ -201,18 +201,20 @@ impl<T: RpcTransport> Nfs2Client<T> {
     /// the server answers one with a non-OK status, and `Nfs2Error::TooLarge` when the data would
     /// end past the last offset the protocol's 32 bits can name; nothing is sent in that case.
     pub async fn write_all(&self, fh: &Nfs2FileHandle, offset: u32, data: &[u8]) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
-        const LIMIT: usize = u32::MAX as usize;
-        if (offset as usize).saturating_add(data.len()) > LIMIT {
-            return Err(Nfs2Error::TooLarge { limit: LIMIT });
+        // In 64 bits: where a `usize` is 32 bits wide the sum could not be
+        // told from one that fits.
+        let too_large = || Nfs2Error::TooLarge { limit: usize::try_from(u32::MAX).unwrap_or(usize::MAX) };
+        let end = u64::from(offset).saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
+        if end > u64::from(u32::MAX) {
+            return Err(too_large());
         }
         let mut chunks = data.chunks(MAXDATA);
         let mut attrs = self.write(fh, offset, chunks.next().unwrap_or_default().to_vec()).await?;
-        let mut at = offset as usize;
+        let mut at = u64::from(offset);
         for chunk in chunks {
-            at += MAXDATA;
+            at += MAXDATA as u64;
             // Every chunk starts before the end, which was checked above.
-            let at = u32::try_from(at).map_err(|_| Nfs2Error::TooLarge { limit: LIMIT })?;
-            attrs = self.write(fh, at, chunk.to_vec()).await?;
+            attrs = self.write(fh, u32::try_from(at).map_err(|_| too_large())?, chunk.to_vec()).await?;
         }
         Ok(attrs)
     }
@@ -390,7 +392,9 @@ impl<T: RpcTransport> Nfs2Client<T> {
     /// treated as EOF.
     ///
     /// Files larger than [`READ_FILE_MAX_BYTES`] fail with
-    /// [`Nfs2Error::TooLarge`].
+    /// [`Nfs2Error::TooLarge`], on the first READ whose attributes report
+    /// such a size: reading up to the limit first would cost tens of
+    /// thousands of calls for a file that is going to be refused.
     ///
     /// # Errors
     ///
@@ -400,14 +404,18 @@ impl<T: RpcTransport> Nfs2Client<T> {
     pub async fn read_file(&self, fh: &Nfs2FileHandle) -> Result<Vec<u8>, Nfs2Error<T::Error>> {
         const CHUNK: u32 = 8_192; // NFSv2 MAXDATA (RFC 1094 S3.5)
         // The server is untrusted: it controls both `attrs.size` and whether each
-        // chunk is non-empty, so neither can be the sole loop bound. Cap the total
-        // so a hostile server reporting a near-4 GiB size cannot drive an
-        // unbounded allocation.
+        // chunk is non-empty, so neither can be the sole loop bound. A size
+        // over the limit is refused as soon as it is reported, and the total
+        // is capped as well, for a server that reports a small size and keeps
+        // sending.
         const MAX_BYTES: usize = READ_FILE_MAX_BYTES;
         let mut data = Vec::new();
         let mut offset: u32 = 0;
         loop {
             let (attrs, chunk) = self.read(fh, offset, CHUNK).await?;
+            if usize::try_from(attrs.size).unwrap_or(usize::MAX) > MAX_BYTES {
+                return Err(Nfs2Error::TooLarge { limit: MAX_BYTES });
+            }
             if chunk.is_empty() {
                 break; // server signalled no more data
             }

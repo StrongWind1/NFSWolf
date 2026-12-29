@@ -439,13 +439,12 @@ async fn what_is_read_is_what_is_at_each_offset() {
     assert!(bytes.iter().enumerate().all(|(offset, byte)| *byte == server::pattern(offset)));
 }
 
-/// `read_file` gives up on a file larger than it will hold. The server
+/// `read_file` gives up on a file larger than it will hold as soon as a
+/// READ reports such a size, before it has read 256 MiB of it. The server
 /// stores none of the file: it says it is 4 GiB - 1 long and answers each
-/// READ from the offset. The client does not refuse on the size it is told,
-/// only on what it has assembled, so its own buffer does reach the limit:
-/// 256 MiB, in READs of `MAXDATA`.
+/// READ from the offset.
 #[tokio::test]
-async fn a_file_over_the_limit_is_refused() {
+async fn a_file_over_the_limit_is_refused_on_its_reported_size() {
     let c = client(Behaviour::default());
     let fh = Nfs2FileHandle(c.transport().plant(b"huge", Planted::Pattern(u32::MAX)));
     assert_eq!(c.getattr(&fh).await.expect("getattr").size, u32::MAX);
@@ -455,10 +454,18 @@ async fn a_file_over_the_limit_is_refused() {
     assert!(matches!(refused, Nfs2Error::TooLarge { limit: READ_FILE_MAX_BYTES }), "{refused:?}");
     assert_eq!(refused.status(), None);
     assert_eq!(refused.to_string(), format!("NFSv2: data exceeds the client's {READ_FILE_MAX_BYTES}-byte limit"));
-    // Up to the limit exactly is allowed; the READ that passes it is the last.
+    // The first READ's attributes are enough.
     let reads = c.transport().calls();
-    assert_eq!(reads.len(), READ_FILE_MAX_BYTES / MAXDATA + 1);
-    assert_eq!(reads.last().expect("a call").u32("offset") as usize, READ_FILE_MAX_BYTES);
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads.last().expect("a call").u32("offset"), 0);
+
+    // One byte under the reported limit is not refused by size: the client
+    // starts reading. (Reading all of it is what the limit is for, so the
+    // test stops at the first page.)
+    let at_limit = u32::try_from(READ_FILE_MAX_BYTES).expect("fits");
+    let fh = Nfs2FileHandle(c.transport().plant(b"at-limit", Planted::Pattern(at_limit)));
+    let (attrs, chunk) = c.read(&fh, 0, 8192).await.expect("read");
+    assert_eq!((attrs.size, chunk.len()), (at_limit, MAXDATA));
 }
 
 // ---------------------------------------------------------------------------
