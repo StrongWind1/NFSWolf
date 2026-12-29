@@ -168,7 +168,7 @@ const ALSO_NOT_UTF8_HEX: &str = "hex:fffe2e747874";
 /// a server may hold names that are not UTF-8 (sec. 12.8), so each operation
 /// that carries a name must put such bytes on the wire exactly as the RFC's
 /// XDR does. The operations are built from the literal bytes, not from the
-/// generated value, so a name altered on the way in fails too.
+/// reference's own value, so a name altered on the way in fails too.
 #[test]
 fn names_that_are_not_utf8_go_out_as_they_are() {
     let v = args("OP_LOOKUP", &[("oplookup.objname", NOT_UTF8_HEX)]);
