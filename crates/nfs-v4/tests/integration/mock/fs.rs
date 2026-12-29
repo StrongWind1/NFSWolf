@@ -1,18 +1,23 @@
 //! The mock server's file system: a tree in memory.
+//!
+//! Names and link targets are bytes. The mock is what RFC 7530 sec. 12.3
+//! calls a UTF-8-unaware server: it keeps a name as it arrived and matches
+//! names octet by octet (sec. 12.8), and it treats a link's contents as
+//! opaque (sec. 12.4). A name that is not UTF-8 is as good as any other.
 
 use std::collections::{BTreeMap, HashMap};
 
 /// What a node is.
 #[derive(Debug, Clone)]
 pub enum Kind {
-    Dir(BTreeMap<String, u64>),
+    Dir(BTreeMap<Vec<u8>, u64>),
     /// A regular file. `hole[i]` says byte `i` was never written or was
     /// deallocated: it reads as zero and takes no space.
     File {
         data: Vec<u8>,
         hole: Vec<bool>,
     },
-    Symlink(String),
+    Symlink(Vec<u8>),
     /// A device, FIFO or socket: its `nfs_ftype4` and device numbers.
     Special(u32, (u32, u32)),
 }
@@ -28,7 +33,7 @@ pub struct Node {
     pub nlink: u32,
     pub change: u64,
     pub mtime: (i64, u32),
-    pub xattrs: BTreeMap<String, Vec<u8>>,
+    pub xattrs: BTreeMap<Vec<u8>, Vec<u8>>,
     /// The verifier an exclusive create stored (RFC 7530 sec. 16.16.5).
     pub create_verf: Option<[u8; 8]>,
 }
@@ -117,14 +122,14 @@ impl Fs {
         }
     }
 
-    pub fn lookup(&self, dir: u64, name: &str) -> Option<u64> {
+    pub fn lookup(&self, dir: u64, name: impl AsRef<[u8]>) -> Option<u64> {
         match &self.node(dir)?.kind {
-            Kind::Dir(children) => children.get(name).copied(),
+            Kind::Dir(children) => children.get(name.as_ref()).copied(),
             _ => None,
         }
     }
 
-    pub fn children(&self, dir: u64) -> Vec<(String, u64)> {
+    pub fn children(&self, dir: u64) -> Vec<(Vec<u8>, u64)> {
         match self.node(dir).map(|n| &n.kind) {
             Some(Kind::Dir(children)) => children.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             _ => Vec::new(),
@@ -133,29 +138,29 @@ impl Fs {
 
     /// Add a node named `name` to `dir`. The caller has checked the name is
     /// free and `dir` is a directory.
-    pub fn add(&mut self, dir: u64, name: &str, kind: Kind, mode: u32) -> u64 {
+    pub fn add(&mut self, dir: u64, name: impl AsRef<[u8]>, kind: Kind, mode: u32) -> u64 {
         let id = self.insert(dir, kind, mode);
         if let Some(Node { kind: Kind::Dir(children), .. }) = self.nodes.get_mut(&dir) {
-            let _ = children.insert(name.to_owned(), id);
+            let _ = children.insert(name.as_ref().to_vec(), id);
         }
         self.touch(dir);
         id
     }
 
-    pub fn add_file(&mut self, dir: u64, name: &str, data: &[u8]) -> u64 {
+    pub fn add_file(&mut self, dir: u64, name: impl AsRef<[u8]>, data: &[u8]) -> u64 {
         self.add(dir, name, Kind::File { data: data.to_vec(), hole: vec![false; data.len()] }, 0o644)
     }
 
-    pub fn add_dir(&mut self, dir: u64, name: &str) -> u64 {
+    pub fn add_dir(&mut self, dir: u64, name: impl AsRef<[u8]>) -> u64 {
         self.add(dir, name, Kind::Dir(BTreeMap::new()), 0o755)
     }
 
     /// Take `name` out of `dir`; the node goes when its last name does.
-    pub fn unlink(&mut self, dir: u64, name: &str) -> Option<u64> {
+    pub fn unlink(&mut self, dir: u64, name: impl AsRef<[u8]>) -> Option<u64> {
         let Some(Node { kind: Kind::Dir(children), .. }) = self.nodes.get_mut(&dir) else {
             return None;
         };
-        let id = children.remove(name)?;
+        let id = children.remove(name.as_ref())?;
         self.touch(dir);
         let gone = self.nodes.get_mut(&id).is_some_and(|n| {
             n.nlink = n.nlink.saturating_sub(1);
@@ -168,9 +173,9 @@ impl Fs {
     }
 
     /// Give `id` another name.
-    pub fn link(&mut self, id: u64, dir: u64, name: &str) {
+    pub fn link(&mut self, id: u64, dir: u64, name: impl AsRef<[u8]>) {
         if let Some(Node { kind: Kind::Dir(children), .. }) = self.nodes.get_mut(&dir) {
-            let _ = children.insert(name.to_owned(), id);
+            let _ = children.insert(name.as_ref().to_vec(), id);
         }
         if let Some(n) = self.nodes.get_mut(&id) {
             n.nlink += 1;
@@ -179,15 +184,15 @@ impl Fs {
         self.touch(id);
     }
 
-    pub fn rename(&mut self, from_dir: u64, from: &str, to_dir: u64, to: &str) -> bool {
+    pub fn rename(&mut self, from_dir: u64, from: impl AsRef<[u8]>, to_dir: u64, to: impl AsRef<[u8]>) -> bool {
         let Some(Node { kind: Kind::Dir(children), .. }) = self.nodes.get_mut(&from_dir) else {
             return false;
         };
-        let Some(id) = children.remove(from) else {
+        let Some(id) = children.remove(from.as_ref()) else {
             return false;
         };
         if let Some(Node { kind: Kind::Dir(children), .. }) = self.nodes.get_mut(&to_dir) {
-            let _ = children.insert(to.to_owned(), id);
+            let _ = children.insert(to.as_ref().to_vec(), id);
         }
         if let Some(n) = self.nodes.get_mut(&id) {
             n.parent = to_dir;
@@ -282,7 +287,7 @@ impl Fs {
     }
 
     /// Resolve a path of names from the root.
-    pub fn resolve(&self, path: &[&str]) -> Option<u64> {
+    pub fn resolve(&self, path: &[impl AsRef<[u8]>]) -> Option<u64> {
         path.iter().try_fold(ROOT, |dir, name| self.lookup(dir, name))
     }
 }

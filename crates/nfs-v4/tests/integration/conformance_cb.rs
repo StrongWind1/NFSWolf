@@ -321,6 +321,14 @@ fn directory_notifications_of_every_type() {
     assert_eq!(one_change(2, &v.bytes), DirNotification::RemoveEntry(remove(&v, "")));
     v.finish();
 
+    // An entry whose name is not UTF-8 is named by its bytes, the ones a
+    // READDIR of the directory listed (RFC 8881 sec. 14.4).
+    let v = s.generate("notify_remove4", &[("nrm_old_entry.ne_file", "hex:636166e9ff")]);
+    let DirNotification::RemoveEntry(gone) = one_change(2, &v.bytes) else { panic!("a removal") };
+    assert_eq!(gone.old_entry.file, b"caf\xe9\xff");
+    assert_eq!(gone, remove(&v, ""));
+    v.finish();
+
     // NOTIFY4_ADD_ENTRY (3), with and without its three optional parts.
     for count in ["0", "1"] {
         let v = s.generate("notify_add4", &[("nad_old_entry.#", count), ("nad_new_entry_cookie.#", count), ("nad_prev_entry.#", count)]);

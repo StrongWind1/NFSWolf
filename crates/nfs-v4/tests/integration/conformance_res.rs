@@ -454,12 +454,56 @@ fn readdir() {
     v.finish();
 }
 
+/// A name no UTF-8 string spells: `caf`, Latin-1 e-acute, and 0xFF, which
+/// UTF-8 never uses.
+const NOT_UTF8: &[u8] = b"caf\xe9\xff";
+/// [`NOT_UTF8`] as an oracle choice.
+const NOT_UTF8_HEX: &str = "hex:636166e9ff";
+
+/// A server that keeps names as uninterpreted bytes lists them as they are
+/// (RFC 7530 sec. 12.3, sec. 12.8), and the bytes are what names the entry
+/// in a later LOOKUP: a READDIR entry whose name is not UTF-8 decodes to
+/// exactly those bytes, with no replacement character in their place.
+#[test]
+fn readdir_keeps_a_name_that_is_not_utf8() {
+    let entries_at = "opreaddir.resok4.reply.entries";
+    let (v, r) = res("OP_READDIR", &[("opreaddir.status", "NFS4_OK"), (&format!("{entries_at}.name"), NOT_UTF8_HEX), (&format!("{entries_at}.nextentry.name"), "str:plain"), (&format!("{entries_at}.nextentry.nextentry.?"), "0")]);
+    assert_eq!(r.status, v.u32("opreaddir.status"));
+    let ResOpData::Readdir { cookieverf, entries, eof } = r.data else { panic!("{:?}", r.data) };
+    assert_eq!(cookieverf, v.fixed::<8>("opreaddir.resok4.cookieverf"));
+    assert_eq!(eof, v.bool("opreaddir.resok4.reply.eof"));
+    assert_eq!(entries.len(), 2);
+    assert!(v.present(entries_at) && v.present(&format!("{entries_at}.nextentry")));
+
+    assert_eq!(v.bytes(&format!("{entries_at}.name")), NOT_UTF8);
+    assert_eq!(entries[0].name, NOT_UTF8);
+    assert!(std::str::from_utf8(&entries[0].name).is_err());
+    assert_eq!(entries[0].cookie, v.u64(&format!("{entries_at}.cookie")));
+    assert_eq!(v.bytes(&format!("{entries_at}.nextentry.name")), b"plain");
+    assert_eq!(entries[1].name, b"plain");
+    assert_eq!(entries[1].cookie, v.u64(&format!("{entries_at}.nextentry.cookie")));
+    assert!(!v.present(&format!("{entries_at}.nextentry.nextentry")));
+    // The attributes are not what this test is about.
+    v.skip(&format!("{entries_at}.attrs"));
+    v.skip(&format!("{entries_at}.nextentry.attrs"));
+    v.finish();
+}
+
 #[test]
 fn readlink() {
     let (v, r) = res("OP_READLINK", &[("opreadlink.status", "NFS4_OK"), ("opreadlink.resok4.link", "str:../target")]);
     assert_eq!(r.status, v.u32("opreadlink.status"));
     let ResOpData::Readlink(link) = r.data else { panic!("{:?}", r.data) };
     assert_eq!(link, v.bytes("opreadlink.resok4.link"));
+    v.finish();
+
+    // A link's contents are opaque and need not be UTF-8 (RFC 7530
+    // sec. 12.4): `/tmp/` and two bytes that are not.
+    let (v, r) = res("OP_READLINK", &[("opreadlink.status", "NFS4_OK"), ("opreadlink.resok4.link", "hex:2f746d702fe9ff")]);
+    assert_eq!(r.status, v.u32("opreadlink.status"));
+    let ResOpData::Readlink(link) = r.data else { panic!("{:?}", r.data) };
+    assert_eq!(v.bytes("opreadlink.resok4.link"), b"/tmp/\xe9\xff");
+    assert_eq!(link, b"/tmp/\xe9\xff");
     v.finish();
 }
 
@@ -911,6 +955,17 @@ fn getxattr_and_listxattrs() {
     assert_eq!(cookie, v.u64(&format!("{p}.lxr_cookie")));
     let want: Vec<Vec<u8>> = (0..v.len(&format!("{p}.lxr_names"))).map(|i| v.bytes(&format!("{p}.lxr_names[{i}]"))).collect();
     assert_eq!(names, want);
+    assert_eq!(eof, v.bool(&format!("{p}.lxr_eof")));
+    v.finish();
+
+    // An attribute's name is a component4 (RFC 8276 sec. 8.1): one that is
+    // not UTF-8 is listed as its bytes.
+    let (v, r) = res("OP_LISTXATTRS", &[("oplistxattrs.lxr_status", "NFS4_OK"), (&format!("{p}.lxr_names.#"), "1"), (&format!("{p}.lxr_names[0]"), NOT_UTF8_HEX)]);
+    assert_eq!(r.status, v.u32("oplistxattrs.lxr_status"));
+    let ResOpData::Listxattrs { cookie, names, eof } = r.data else { panic!("{:?}", r.data) };
+    assert_eq!(cookie, v.u64(&format!("{p}.lxr_cookie")));
+    assert_eq!((v.len(&format!("{p}.lxr_names")), v.bytes(&format!("{p}.lxr_names[0]"))), (1, NOT_UTF8.to_vec()));
+    assert_eq!(names, [NOT_UTF8.to_vec()]);
     assert_eq!(eof, v.bool(&format!("{p}.lxr_eof")));
     v.finish();
 }

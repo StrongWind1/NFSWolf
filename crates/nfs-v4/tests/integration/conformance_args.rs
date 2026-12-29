@@ -6,7 +6,7 @@
 //! equal the oracle's. `finish()` then fails if any field the RFC defines was
 //! never read, so an argument the crate has no way to express cannot pass.
 
-use nfs_v4::ops::ArgOp;
+use nfs_v4::ops::{ArgOp, CompoundBuilder};
 use nfs_v4::wire::{AttrRequest, CreateHow4, CreateType4, Fattr4, LockOwner4, LockType4, Locker4, Netaddr4, NfsTime4, OpenClaim4, OpenDelegationType4, OpenFlag4, OpenOwner4, StableHow4, Stateid4};
 use nfs_v4::wire_v41::{AuthSysParms, CallbackSecParms4, ChannelAttrs4, ChannelDirFromClient4, DelegClaim4, GssCbHandles4, LayoutIoMode4, LayoutReturn4, LayoutReturnFile4, LayoutType4, LayoutUpdate4, NfsImplId4, SsvSpParms4, StateProtect4A, StateProtectOps4};
 use nfs_v4::wire_v42::{AppDataBlock4, DataContent4, DeviceError4, IoInfo4, Netloc4, SetxattrOption4};
@@ -153,6 +153,100 @@ fn names() {
     let v = args("OP_LOOKUP", &[("oplookup.objname", "str:passwd")]);
     assert_eq!(v.string("oplookup.objname"), "passwd");
     check(&v, &ArgOp::Lookup(b"passwd".to_vec()));
+}
+
+/// A name no UTF-8 string spells: `caf`, Latin-1 e-acute, and 0xFF, which
+/// UTF-8 never uses.
+const NOT_UTF8: &[u8] = b"caf\xe9\xff";
+/// [`NOT_UTF8`] as an oracle choice.
+const NOT_UTF8_HEX: &str = "hex:636166e9ff";
+/// A second such name, so that RENAME's two cannot be swapped unnoticed.
+const ALSO_NOT_UTF8: &[u8] = b"\xff\xfe.txt";
+const ALSO_NOT_UTF8_HEX: &str = "hex:fffe2e747874";
+
+/// `component4` is an `opaque<>` under its typedefs (RFC 7530 sec. 2.1) and
+/// a server may hold names that are not UTF-8 (sec. 12.8), so each operation
+/// that carries a name must put such bytes on the wire exactly as the RFC's
+/// XDR does. The operations are built from the literal bytes, not from the
+/// generated value, so a name altered on the way in fails too.
+#[test]
+fn names_that_are_not_utf8_go_out_as_they_are() {
+    let v = args("OP_LOOKUP", &[("oplookup.objname", NOT_UTF8_HEX)]);
+    assert_eq!(v.bytes("oplookup.objname"), NOT_UTF8);
+    check(&v, &ArgOp::Lookup(NOT_UTF8.to_vec()));
+
+    let v = args("OP_LINK", &[("oplink.newname", NOT_UTF8_HEX)]);
+    assert_eq!(v.bytes("oplink.newname"), NOT_UTF8);
+    check(&v, &ArgOp::Link { newname: NOT_UTF8.to_vec() });
+
+    let v = args("OP_REMOVE", &[("opremove.target", NOT_UTF8_HEX)]);
+    assert_eq!(v.bytes("opremove.target"), NOT_UTF8);
+    check(&v, &ArgOp::Remove { target: NOT_UTF8.to_vec() });
+
+    let v = args("OP_SECINFO", &[("opsecinfo.name", NOT_UTF8_HEX)]);
+    assert_eq!(v.bytes("opsecinfo.name"), NOT_UTF8);
+    check(&v, &ArgOp::Secinfo(NOT_UTF8.to_vec()));
+
+    let v = args("OP_RENAME", &[("oprename.oldname", NOT_UTF8_HEX), ("oprename.newname", ALSO_NOT_UTF8_HEX)]);
+    assert_eq!((v.bytes("oprename.oldname"), v.bytes("oprename.newname")), (NOT_UTF8.to_vec(), ALSO_NOT_UTF8.to_vec()));
+    check(&v, &ArgOp::Rename { oldname: NOT_UTF8.to_vec(), newname: ALSO_NOT_UTF8.to_vec() });
+
+    // CREATE of a symbolic link: the name is a component4 and the target a
+    // linktext4, which is opaque outright (sec. 12.4).
+    let v = args("OP_CREATE", &[("opcreate.objtype.type", "NF4LNK"), ("opcreate.objtype.linkdata", ALSO_NOT_UTF8_HEX), ("opcreate.objname", NOT_UTF8_HEX)]);
+    assert_eq!((v.u32("opcreate.objtype.type"), v.bytes("opcreate.objtype.linkdata"), v.bytes("opcreate.objname")), (5, ALSO_NOT_UTF8.to_vec(), NOT_UTF8.to_vec()));
+    check(&v, &ArgOp::Create { objtype: CreateType4::Lnk(ALSO_NOT_UTF8.to_vec()), objname: NOT_UTF8.to_vec(), createattrs: fattr(&v, "opcreate.createattrs") });
+
+    // The three OPEN claims that name the file.
+    let open = |v: &Vector, claim: OpenClaim4| ArgOp::Open {
+        seqid: v.u32("opopen.seqid"),
+        share_access: v.u32("opopen.share_access"),
+        share_deny: v.u32("opopen.share_deny"),
+        owner: OpenOwner4 { clientid: v.u64("opopen.owner.clientid"), owner: v.bytes("opopen.owner.owner") },
+        openhow: OpenFlag4::NoCreate,
+        claim,
+    };
+    let v = args("OP_OPEN", &[("opopen.openhow.opentype", "OPEN4_NOCREATE"), ("opopen.claim.claim", "CLAIM_NULL"), ("opopen.claim.file", NOT_UTF8_HEX)]);
+    assert_eq!((v.u32("opopen.openhow.opentype"), v.u32("opopen.claim.claim"), v.bytes("opopen.claim.file")), (0, 0, NOT_UTF8.to_vec()));
+    check(&v, &open(&v, OpenClaim4::Null(NOT_UTF8.to_vec())));
+    let v = args("OP_OPEN", &[("opopen.openhow.opentype", "OPEN4_NOCREATE"), ("opopen.claim.claim", "CLAIM_DELEGATE_CUR"), ("opopen.claim.delegate_cur_info.file", NOT_UTF8_HEX)]);
+    assert_eq!((v.u32("opopen.openhow.opentype"), v.u32("opopen.claim.claim"), v.bytes("opopen.claim.delegate_cur_info.file")), (0, 2, NOT_UTF8.to_vec()));
+    check(&v, &open(&v, OpenClaim4::DelegateCur { delegate_stateid: sid(&v, "opopen.claim.delegate_cur_info.delegate_stateid"), file: NOT_UTF8.to_vec() }));
+    let v = args("OP_OPEN", &[("opopen.openhow.opentype", "OPEN4_NOCREATE"), ("opopen.claim.claim", "CLAIM_DELEGATE_PREV"), ("opopen.claim.file_delegate_prev", NOT_UTF8_HEX)]);
+    assert_eq!((v.u32("opopen.openhow.opentype"), v.u32("opopen.claim.claim"), v.bytes("opopen.claim.file_delegate_prev")), (0, 3, NOT_UTF8.to_vec()));
+    check(&v, &open(&v, OpenClaim4::DelegatePrev(NOT_UTF8.to_vec())));
+
+    // An extended attribute's name is a component4 too (RFC 8276 sec. 8.1).
+    let v = args("OP_GETXATTR", &[("opgetxattr.gxa_name", NOT_UTF8_HEX)]);
+    assert_eq!(v.bytes("opgetxattr.gxa_name"), NOT_UTF8);
+    check(&v, &ArgOp::Getxattr { name: NOT_UTF8.to_vec() });
+    let v = args("OP_SETXATTR", &[("opsetxattr.sxa_option", "SETXATTR4_EITHER"), ("opsetxattr.sxa_key", NOT_UTF8_HEX)]);
+    assert_eq!((v.u32("opsetxattr.sxa_option"), v.bytes("opsetxattr.sxa_key")), (0, NOT_UTF8.to_vec()));
+    check(&v, &ArgOp::Setxattr { option: SetxattrOption4::Either, key: NOT_UTF8.to_vec(), value: v.bytes("opsetxattr.sxa_value") });
+    let v = args("OP_REMOVEXATTR", &[("opremovexattr.rxa_name", NOT_UTF8_HEX)]);
+    assert_eq!(v.bytes("opremovexattr.rxa_name"), NOT_UTF8);
+    check(&v, &ArgOp::Removexattr { name: NOT_UTF8.to_vec() });
+}
+
+/// The builder takes a name as bytes or as text and holds what it was given.
+#[test]
+fn the_builder_keeps_a_name_that_is_not_utf8() {
+    let ops = CompoundBuilder::new().lookup(NOT_UTF8).secinfo(NOT_UTF8).create(CreateType4::Lnk(ALSO_NOT_UTF8.to_vec()), NOT_UTF8, Fattr4::default()).remove(NOT_UTF8).rename(NOT_UTF8, ALSO_NOT_UTF8).link(NOT_UTF8).getxattr(NOT_UTF8).removexattr(NOT_UTF8).lookup("plain").build();
+    let name = NOT_UTF8.to_vec();
+    assert_eq!(
+        ops,
+        [
+            ArgOp::Lookup(name.clone()),
+            ArgOp::Secinfo(name.clone()),
+            ArgOp::Create { objtype: CreateType4::Lnk(ALSO_NOT_UTF8.to_vec()), objname: name.clone(), createattrs: Fattr4::default() },
+            ArgOp::Remove { target: name.clone() },
+            ArgOp::Rename { oldname: name.clone(), newname: ALSO_NOT_UTF8.to_vec() },
+            ArgOp::Link { newname: name.clone() },
+            ArgOp::Getxattr { name: name.clone() },
+            ArgOp::Removexattr { name },
+            ArgOp::Lookup(b"plain".to_vec()),
+        ]
+    );
 }
 
 #[test]

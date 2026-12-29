@@ -99,15 +99,16 @@ impl MockServer {
         self.inner.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The node `path` names from the root, if there is one.
-    pub fn resolve(&self, path: &[&str]) -> Option<u64> {
+    /// The node `path` names from the root, if there is one. Each name is
+    /// bytes, matched exactly.
+    pub fn resolve(&self, path: &[impl AsRef<[u8]>]) -> Option<u64> {
         self.state().fs.resolve(path)
     }
 
     /// The bytes of the file `path` names.
-    pub fn file(&self, path: &[&str]) -> Vec<u8> {
+    pub fn file(&self, path: &[impl AsRef<[u8]>]) -> Vec<u8> {
         let state = self.state();
-        let id = state.fs.resolve(path).unwrap_or_else(|| panic!("no file at {path:?}"));
+        let id = state.fs.resolve(path).unwrap_or_else(|| panic!("no file at {:?}", path.iter().map(|name| name.as_ref().escape_ascii().to_string()).collect::<Vec<_>>()));
         state.fs.data(id)
     }
 

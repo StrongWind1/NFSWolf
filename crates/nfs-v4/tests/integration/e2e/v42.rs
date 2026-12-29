@@ -288,3 +288,27 @@ async fn extended_attributes_are_set_listed_and_removed() {
     assert_eq!(client.access(&motd, want).await.unwrap(), (want, want));
     server.assert_clean();
 }
+
+/// An attribute's name is a `component4`, handled as file names are and
+/// never interpreted (RFC 8276 sec. 8.1): one that is not UTF-8 is set,
+/// listed, read and removed by its bytes.
+#[tokio::test]
+async fn an_extended_attribute_name_that_is_not_utf8_is_used_byte_for_byte() {
+    const NAME: &[u8] = b"caf\xe9\xff";
+    const SHOWN: &str = "caf\u{fffd}\u{fffd}";
+    let server = server();
+    let client = in_session(&server, MinorVersion::V42).await;
+    let motd = client.lookup_fh(&["etc", "motd"]).await.unwrap();
+
+    let _cinfo = client.setxattr(&motd, NAME, b"value", SetxattrOption4::Create).await.unwrap();
+    assert_eq!(client.listxattrs_raw(&motd).await.unwrap(), [NAME]);
+    assert_eq!(client.listxattrs(&motd).await.unwrap(), [SHOWN]);
+    let (page, _cookie, eof) = client.listxattrs_page_raw(&motd, 0, 8192).await.unwrap();
+    assert_eq!((page, eof), (vec![NAME.to_vec()], true));
+    assert_eq!(client.getxattr(&motd, NAME).await.unwrap(), b"value");
+    // The name as shown is another name, and the file has no such attribute.
+    assert_eq!(client.getxattr(&motd, SHOWN).await.expect_err("the name as shown").nfs_status(), Some(Nfs4Status::NoXattr));
+    let _cinfo = client.removexattr(&motd, NAME).await.unwrap();
+    assert!(client.listxattrs_raw(&motd).await.unwrap().is_empty());
+    server.assert_clean();
+}

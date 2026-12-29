@@ -196,6 +196,16 @@ fn locations() {
     }
     v.finish();
 
+    // A path is made of names (`pathname4` is `component4<>`), and a name
+    // need not be UTF-8 (RFC 7530 sec. 12.8): the component decodes to its
+    // bytes, and `attr` has already required the same bytes back.
+    let (v, a) = attr(24, &[("fs_root.#", "2"), ("fs_root[1]", "hex:636166e9ff"), ("locations.#", "0")]);
+    let Attr4::FsLocations(l) = a else { panic!("{a:?}") };
+    assert_eq!(l.fs_root.0, pathname(&v, "fs_root"));
+    assert_eq!(l.fs_root.0[1], b"caf\xe9\xff");
+    assert_eq!((l.locations.len(), v.len("locations")), (0, 0));
+    v.finish();
+
     let (v, a) = attr(67, &[]);
     let Attr4::FsLocationsInfo(info) = a else { panic!("{a:?}") };
     assert_eq!(info.flags, v.u32("fli_flags"));
