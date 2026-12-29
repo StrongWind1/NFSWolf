@@ -122,6 +122,10 @@ const MAX_CHILDREN_PER_EXPORT: usize = 10;
 /// Combined cap on novel DUMP paths (Channels 4+5 of Phase 1a).
 const MAX_DUMP_NOVEL_PATHS: usize = 10;
 
+/// Most names read from a candidate root directory to judge whether it is the
+/// root of a file system. A real one has a few dozen.
+const MAX_ROOT_NAMES: usize = 1024;
+
 /// Timeout for individual NFSv4 RPC calls on the direct (pool-free) client.
 /// Prevents hangs against half-open firewalls that accept TCP but never reply.
 const V4_RPC_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1152,12 +1156,13 @@ async fn list_tree_top_children(tt: &VerifiedTreeTop, addr: SocketAddr, export: 
     let uid = tt.uid;
     let gid = tt.gid;
 
-    // Prefer v3 (READDIRPLUS returns names + handles in one call)
+    // Prefer v3. Only the names are wanted, so a server without READDIRPLUS
+    // is listed with READDIR just as well.
     if tt.v3_confirmed {
         let (_, _, v3) = make_client_with_hostname(addr, export, uid, gid, &globals.aux_gids, stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         stealth.wait().await;
-        if let Ok(page) = v3.list_dir_page(fh, 0, nfs_v3::wire::cookieverf3::default()).await {
-            return page.entries.iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name.clone()).collect();
+        if let Ok(entries) = v3.list_dir(fh, MAX_ROOT_NAMES).await {
+            return entries.iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name.clone()).collect();
         }
     }
 

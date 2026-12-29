@@ -152,7 +152,9 @@ impl UidSprayer {
                     warn!(uid, gid, "spray: RPC timed out; abandoning the sweep");
                     conn.poison();
                     self.circuit.record_failure(self.nfs3.host());
-                    break;
+                    // The reply may still arrive, so the connection is out of
+                    // step: no further candidate can be asked over it.
+                    break 'outer;
                 };
                 match outcome {
                     Ok(res) => match res {
@@ -190,8 +192,8 @@ impl UidSprayer {
     }
 
     /// Prove each hit with the operation ACCESS only predicts (design rule 5):
-    /// READ one byte of a file, or read one READDIRPLUS page of a directory,
-    /// as the hit's identity.
+    /// READ one byte of a file, or read the first page of a directory (with
+    /// READDIR where the server has no READDIRPLUS), as the hit's identity.
     async fn confirm_hits(&self, results: &mut [SprayResult], fh: &FileHandle, aux_gids: &[u32], machinename: &str) {
         let Ok(attrs) = self.nfs3.attrs(fh).await else { return };
         let is_dir = attrs.file_type == nfs_v3::FileType::Directory;
@@ -203,7 +205,8 @@ impl UidSprayer {
             self.stealth.wait().await;
             let cred = crate::proto::auth::Credential::Sys(crate::proto::auth::AuthSys::with_groups(hit.uid, hit.gid, aux_gids, machinename));
             let client = self.nfs3.with_credential(cred, hit.uid, hit.gid);
-            let ok = if is_dir { client.list_dir_page(fh, 0, nfs_v3::wire::cookieverf3::default()).await.is_ok() } else { client.read_at(fh, 0, 1).await.is_ok() };
+            // A cap of one entry stops after the first page.
+            let ok = if is_dir { client.list_dir_capped(fh, 1).await.is_ok() } else { client.read_at(fh, 0, 1).await.is_ok() };
             debug!(uid = hit.uid, gid = hit.gid, ok, "spray: confirming read");
             hit.read_confirmed = Some(ok);
         }

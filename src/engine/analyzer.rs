@@ -1168,6 +1168,14 @@ async fn check_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_path: &s
 
 // Nfs3EscapeProbe eliminated -- uses Nfs3EscapeProbe from engine/escape.rs
 
+/// Most entries of an export's root directory the per-entry checks read.
+///
+/// The server chooses the page size and when the listing ends
+/// (RFC 1813 sec. 3.3.17), so a paging loop with no bound of its own runs for
+/// as long as a server keeps answering "more": for ever, against one that
+/// never says otherwise.
+const MAX_ROOT_ENTRIES: usize = 10_000;
+
 /// Count READDIRPLUS entries for a file handle; returns None on any error.
 async fn count_readdirplus(nfs3: &Nfs3Client, fh: &FileHandle) -> Option<u32> {
     let page = nfs3.list_dir_page(fh, 0, cookieverf3([0u8; 8])).await.ok()?;
@@ -1563,8 +1571,10 @@ async fn check_nohide(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str
     // on large exports, causing sub-mount detection to silently skip them.
     let mut cookie = 0u64;
     let mut verf = cookieverf3([0u8; 8]);
+    let mut seen = 0usize;
     loop {
         let Ok(page) = nfs3.list_dir_page(root_fh, cookie, verf).await else { break };
+        seen = seen.saturating_add(page.entries.len());
         for entry in &page.entries {
             // A server may omit the handle; without it the entry cannot be probed.
             let Some(ref entry_fh) = entry.handle else { continue };
@@ -1573,7 +1583,7 @@ async fn check_nohide(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str
                 submounts.push(entry.name.clone());
             }
         }
-        if page.eof || page.entries.is_empty() {
+        if page.eof || page.entries.is_empty() || seen >= MAX_ROOT_ENTRIES {
             break;
         }
         cookie = page.cookie;
@@ -1608,8 +1618,10 @@ async fn check_symlink_preconditions(nfs3: &Nfs3Client, root_fh: &FileHandle, ex
     // world-writable directories deeper in the listing.
     let mut cookie = 0u64;
     let mut verf = cookieverf3([0u8; 8]);
+    let mut seen = 0usize;
     loop {
         let Ok(page) = nfs3.list_dir_page(root_fh, cookie, verf).await else { break };
+        seen = seen.saturating_add(page.entries.len());
         for entry in &page.entries {
             // A server may answer READDIRPLUS without attributes; nothing to judge.
             let Some(ref attrs) = entry.attrs else { continue };
@@ -1638,7 +1650,7 @@ async fn check_symlink_preconditions(nfs3: &Nfs3Client, root_fh: &FileHandle, ex
                 ));
             }
         }
-        if page.eof || page.entries.is_empty() {
+        if page.eof || page.entries.is_empty() || seen >= MAX_ROOT_ENTRIES {
             break;
         }
         cookie = page.cookie;
