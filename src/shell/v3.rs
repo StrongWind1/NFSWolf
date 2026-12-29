@@ -413,14 +413,7 @@ impl crate::shell::complete::RemoteCompleter for Nfs3RemoteCompleter {
     fn list_dir_entries(&self, handle: &[u8]) -> Vec<String> {
         let nfs3 = Arc::clone(&self.nfs3);
         let fh = FileHandle::from_bytes(handle);
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async move {
-                match list_dir_v3(&nfs3, &fh).await {
-                    Ok(entries) => entries.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name).collect(),
-                    Err(_) => Vec::new(),
-                }
-            })
-        })
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { list_names_v3(&nfs3, &fh).await }))
     }
 
     fn resolve_path(&self, start: &[u8], path: &str) -> Option<Vec<u8>> {
@@ -453,32 +446,25 @@ fn sattr3_with_mode(mode: u32) -> sattr3 {
 const MAX_DIR_ENTRIES: usize = 1_000_000;
 
 /// List a directory with READDIRPLUS, or with READDIR where the server has
-/// no READDIRPLUS (`list_dir_capped` falls back on `NFS3ERR_NOTSUPP`).
+/// no READDIRPLUS, and give every entry its attributes and its handle.
 ///
 /// READDIR gives a name and a file ID only, and READDIRPLUS may leave the
-/// attributes out of any entry, so an entry without them is looked up: the
-/// reply supplies the handle as well.
+/// rest out of any entry: the Linux server does for a mount point. Each such
+/// entry is looked up (`list_dir_filled`), so what is listed is what `cd`
+/// and `cat` will then find.
 async fn list_dir_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> anyhow::Result<Vec<DirEntryPlus>> {
-    let listing = retry_jukebox(JUKEBOX_FIRST_WAIT, || nfs3.list_dir_capped(dir_fh, MAX_DIR_ENTRIES)).await.map_err(|e| labelled("READDIR", &e))?;
+    let listing = retry_jukebox(JUKEBOX_FIRST_WAIT, || nfs3.list_dir_filled(dir_fh, MAX_DIR_ENTRIES, usize::MAX)).await.map_err(|e| labelled("READDIR", &e))?;
     if listing.truncated {
-        tracing::warn!(entries = listing.value.len(), "directory listing hit the entry cap; listing truncated");
+        tracing::warn!(entries = listing.entries.len(), "directory listing hit the entry cap; listing truncated");
     }
-    let mut out = listing.value;
-    for entry in &mut out {
-        if entry.attrs.is_some() || entry.name == "." || entry.name == ".." {
-            continue;
-        }
-        // By the bytes the server sent: the display name of an entry that is
-        // not UTF-8 names nothing.
-        if let Ok((fh, attrs)) = nfs3.resolve(dir_fh, &entry.raw_name).await {
-            entry.attrs = match attrs {
-                Some(attrs) => Some(attrs),
-                None => nfs3.attrs(&fh).await.ok(),
-            };
-            let _ = entry.handle.get_or_insert(fh);
-        }
-    }
-    Ok(out)
+    Ok(listing.entries)
+}
+
+/// The names in a directory and nothing else, for tab completion: no LOOKUP
+/// is spent on entries that came without attributes.
+async fn list_names_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> Vec<String> {
+    let Ok(listing) = nfs3.list_dir_capped(dir_fh, MAX_DIR_ENTRIES).await else { return Vec::new() };
+    listing.value.into_iter().map(|e| e.name).filter(|name| name != "." && name != "..").collect()
 }
 
 /// [`fault_to_anyhow`] with the procedure named in front of the message.

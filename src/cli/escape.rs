@@ -618,25 +618,23 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
         None
     };
 
-    // Children from v3 export boundary (READDIRPLUS, first 10)
-    if let Some(ref v3_fh) = v3_handle {
-        stealth.wait().await;
-        if let Ok(page) = v3.list_dir_page(v3_fh, 0, nfs_v3::wire::cookieverf3::default()).await {
-            let mut count = 0usize;
-            for entry in &page.entries {
-                if count >= MAX_CHILDREN_PER_EXPORT {
-                    break;
-                }
-                if entry.name == "." || entry.name == ".." {
-                    continue;
-                }
-                if let Some(ref child_fh) = entry.handle {
-                    let label = format!("READDIRPLUS v3 child '{}' from {export_path}", entry.name);
-                    if seen.insert(child_fh.as_bytes().to_vec()) {
-                        seeds.push(EscapeSeed { handle: child_fh.clone(), source: label, is_root: false, nfs_version: Some(3) });
-                    }
-                    count += 1;
-                }
+    // Children from v3 export boundary, first 10. READDIRPLUS hands most of
+    // them over with their handles. The ones it sends bare are looked up, and
+    // they are the ones most worth having: on the Linux server a bare entry is
+    // a mount point, and its handle is a seed on another file system. A server
+    // with no READDIRPLUS is listed with READDIR and every child looked up.
+    if let Some(ref v3_fh) = v3_handle
+        && let Ok(listing) = v3.list_dir_capped(v3_fh, MAX_ROOT_NAMES).await
+    {
+        let mut children: Vec<_> = listing.value.into_iter().filter(|e| e.name != "." && e.name != "..").take(MAX_CHILDREN_PER_EXPORT).collect();
+        // A call that gets no reply ends the fill; the children completed
+        // before it are still seeds.
+        drop(v3.fill_entries(v3_fh, &mut children, MAX_CHILDREN_PER_EXPORT).await);
+        for entry in &children {
+            let Some(ref child_fh) = entry.handle else { continue };
+            let label = format!("v3 child '{}' from {export_path}", entry.name);
+            if seen.insert(child_fh.as_bytes().to_vec()) {
+                seeds.push(EscapeSeed { handle: child_fh.clone(), source: label, is_root: false, nfs_version: Some(3) });
             }
         }
     }

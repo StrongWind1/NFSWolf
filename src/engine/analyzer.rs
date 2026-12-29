@@ -63,9 +63,64 @@ pub(crate) struct AnalysisResult {
     /// say so. `None` for dumps from versions that did not record it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_probes: Option<bool>,
+    /// Checks that ran and reached no verdict. A finding that is absent from
+    /// `findings` was either looked for and not found, or is listed here:
+    /// without this list the two read the same. Empty in dumps from versions
+    /// that did not record it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untested: Vec<Untested>,
+}
+
+/// A check that could not reach a verdict, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Untested {
+    /// The finding the check would have reported.
+    pub id: String,
+    /// The export it was looking at, when it was looking at one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
+    /// What kept it from a verdict.
+    pub reason: String,
+}
+
+impl Untested {
+    fn new(id: &str, export: &str, reason: impl Into<String>) -> Self {
+        Self { id: id.to_owned(), export: Some(export.to_owned()), reason: reason.into() }
+    }
 }
 
 impl AnalysisResult {
+    /// The checks that reached no verdict, for the reports: one line for
+    /// each reason, naming the findings and the exports it applies to. The
+    /// same reason usually stops several checks on several exports, and a
+    /// line for each would bury the report's header.
+    pub(crate) fn untested_lines(&self) -> Vec<String> {
+        use std::collections::{BTreeMap, BTreeSet};
+        /// Exports named in full on a line before the rest are counted.
+        const NAMED: usize = 3;
+        let mut by_reason: BTreeMap<&str, (BTreeSet<&str>, BTreeSet<&str>)> = BTreeMap::new();
+        for u in &self.untested {
+            let (ids, exports) = by_reason.entry(u.reason.as_str()).or_default();
+            let _ = ids.insert(u.id.as_str());
+            if let Some(export) = &u.export {
+                let _ = exports.insert(export.as_str());
+            }
+        }
+        by_reason
+            .into_iter()
+            .map(|(reason, (ids, exports))| {
+                let ids = ids.into_iter().collect::<Vec<_>>().join(", ");
+                let named = exports.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
+                let place = match exports.len() {
+                    0 => String::new(),
+                    n if n <= NAMED => format!(" on {named}"),
+                    n => format!(" on {named} and {} more", n - NAMED),
+                };
+                format!("{ids}{place}: {reason}")
+            })
+            .collect()
+    }
+
     /// One-line statement of write-probe coverage for report headers, or
     /// `None` when the dump does not record it.
     #[must_use]
@@ -336,6 +391,7 @@ impl Analyzer {
         let nfs_port = self.net.nfs_port.unwrap_or(2049);
         let timestamp = chrono_now();
         let mut findings: Vec<Finding> = Vec::new();
+        let mut untested: Vec<Untested> = Vec::new();
 
         // Enumerate portmapper first  --  gives us NFS versions + global services.
         // With --skip-rpc the versions come from an RPC NULL per version on the
@@ -403,7 +459,7 @@ impl Analyzer {
         // says "Linux knfsd".
         let mut null_filename_fp: Option<String> = None;
         for entry in &exports {
-            let ea = self.analyze_export(config, addr, entry, &mut findings).await;
+            let ea = self.analyze_export(config, addr, entry, &mut findings, &mut untested).await;
             // Run the null-filename fingerprint probe once, on the first
             // export that mounted successfully (non-empty handle).
             if null_filename_fp.is_none()
@@ -434,7 +490,7 @@ impl Analyzer {
         let os_guess = export_analyses.iter().find_map(|ea| if ea.file_handle.is_empty() { None } else { FileHandle::from_hex(&ea.file_handle).ok() });
         let os_string = os_guess.map(|fh| check_os_fingerprint(&fh, &nfs_versions));
 
-        Ok(AnalysisResult { host: config.host.clone(), timestamp, os_guess: os_string, impl_fingerprint, nfs_versions: version_strings, exports: export_analyses, findings, write_probes: Some(self.allow_write) })
+        Ok(AnalysisResult { host: config.host.clone(), timestamp, os_guess: os_string, impl_fingerprint, nfs_versions: version_strings, exports: export_analyses, findings, write_probes: Some(self.allow_write), untested })
     }
 
     /// Build a pool-backed NFSv3 client for the given export.
@@ -452,7 +508,7 @@ impl Analyzer {
 
     /// Analyze a single export: mount it, run per-export checks, return the result.
     #[expect(clippy::cognitive_complexity, reason = "per-export check sequence is inherently sequential; splitting would scatter the analysis flow")]
-    async fn analyze_export(&self, config: &AnalyzeConfig, addr: SocketAddr, entry: &ExportEntry, findings: &mut Vec<Finding>) -> ExportAnalysis {
+    async fn analyze_export(&self, config: &AnalyzeConfig, addr: SocketAddr, entry: &ExportEntry, findings: &mut Vec<Finding>, untested: &mut Vec<Untested>) -> ExportAnalysis {
         let mut ea = ExportAnalysis {
             path: entry.path.clone(),
             allowed_hosts: entry.allowed_hosts.clone(),
@@ -469,6 +525,7 @@ impl Analyzer {
         // --skip-mountd: no MNT, so no NFSv3 handle; take the NFSv4 path that
         // NFSv3-less servers already use.
         if self.skip_mountd {
+            untested.extend(V3_ONLY_CHECKS.iter().map(|id| Untested::new(id, &entry.path, "needs an NFSv3 handle, and none was obtained for this export")));
             self.analyze_export_v4_fallback(config, addr, entry, findings, &mut ea).await;
             return ea;
         }
@@ -505,6 +562,7 @@ impl Analyzer {
             // Write tests (squash probes) require v3 and are skipped.
             tracing::debug!(export = %entry.path, "No v3 handle; trying NFSv4 LOOKUP fallback");
             ea.auth_methods = probe.auth_flavors.iter().map(|&f| crate::proto::auth::flavor_name(f)).collect();
+            untested.extend(V3_ONLY_CHECKS.iter().map(|id| Untested::new(id, &entry.path, "needs an NFSv3 handle, and none was obtained for this export")));
             self.analyze_export_v4_fallback(config, addr, entry, findings, &mut ea).await;
             return ea;
         };
@@ -570,11 +628,13 @@ impl Analyzer {
         // can distinguish "bind mount of /data/project-a" from "direct export
         // of /data/project-a" without server-side information.
 
-        // nohide/crossmnt detection (F-7.3).
-        check_nohide(&export_nfs3, &fh, &entry.path, findings).await;
-
-        // Symlink attack preconditions (F-4.4)  --  any world-writable directory.
-        check_symlink_preconditions(&export_nfs3, &fh, &entry.path, findings).await;
+        // The checks that judge an export by what is in its root share one
+        // listing of it: nohide/crossmnt detection (F-7.3) and the symlink
+        // attack preconditions (F-4.4, any world-writable directory).
+        if let Some(root) = list_export_root(&export_nfs3, &fh, &entry.path, untested).await {
+            check_nohide(root.fsid, &root.entries, &entry.path, findings);
+            check_symlink_preconditions(&root.entries, &entry.path, findings);
+        }
 
         // Squash probes create a file, then remove it, so they run only with
         // --allow-write (design rule 8). Run the non-root (uid=99999) probe
@@ -1556,39 +1616,74 @@ async fn check_btrfs_escape(nfs3: &Nfs3Client, export_fh: &FileHandle, export_pa
     }
 }
 
+/// The findings that are only looked for over NFSv3: without an NFSv3 handle
+/// for the export they are not tested, whatever NFSv4 shows.
+const V3_ONLY_CHECKS: [&str; 2] = ["F-7.3", "F-4.4"];
+
+/// Most LOOKUPs spent on completing the listing of an export's root.
+///
+/// One per entry that arrives without attributes or a handle: a handful on a
+/// server with READDIRPLUS (its mount points), every entry on one without.
+/// Each waits out the stealth delay, so the bound is set for a directory an
+/// administrator laid out, not for one with ten thousand files in it.
+const MAX_ROOT_LOOKUPS: usize = 256;
+
+/// The root of an export as the per-entry checks need it.
+struct ExportRoot {
+    /// The file system the root itself is on.
+    fsid: u64,
+    /// Its entries, each with attributes and a handle where the server would
+    /// give them.
+    entries: Vec<nfs_v3::DirEntryPlus>,
+}
+
+/// List an export's root for the checks that look at its entries.
+///
+/// READDIRPLUS leaves the attributes and the handle out of an entry when it
+/// chooses to, and the Linux server chooses to for exactly the entries F-7.3
+/// is about: mount points. READDIR, all a server exported with `nordirplus`
+/// offers, gives neither for any entry. `list_dir_filled` completes both
+/// kinds with a LOOKUP.
+///
+/// Whatever keeps the checks from seeing the whole directory is recorded in
+/// `untested`, so that a finding missing from the report is not read as a
+/// finding ruled out.
+async fn list_export_root(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, untested: &mut Vec<Untested>) -> Option<ExportRoot> {
+    let mut skip = |reason: String| untested.extend(V3_ONLY_CHECKS.iter().map(|id| Untested::new(id, export_path, reason.clone())));
+    let fsid = match nfs3.attrs(root_fh).await {
+        Ok(attrs) => attrs.fsid,
+        Err(e) => {
+            skip(format!("GETATTR of the export root failed: {e}"));
+            return None;
+        },
+    };
+    let listing = match nfs3.list_dir_filled(root_fh, MAX_ROOT_ENTRIES, MAX_ROOT_LOOKUPS).await {
+        Ok(listing) => listing,
+        Err(e) => {
+            skip(format!("the export root could not be listed: {e}"));
+            return None;
+        },
+    };
+    if listing.truncated {
+        skip(format!("only the first {MAX_ROOT_ENTRIES} entries of the export root were examined"));
+    }
+    let unexamined = listing.fill.refused + listing.fill.over_limit;
+    if unexamined > 0 {
+        skip(format!("{unexamined} entries of the export root could not be examined ({} refused LOOKUP, {} beyond the limit of {MAX_ROOT_LOOKUPS} LOOKUPs)", listing.fill.refused, listing.fill.over_limit));
+    }
+    Some(ExportRoot { fsid, entries: listing.entries })
+}
+
 /// Detect nohide/crossmnt sub-mount exposure (F-7.3).
 ///
-/// Performs READDIRPLUS on the export root and then GETATTR on every entry
-/// that carries a file handle. A different fsid indicates a sub-mount
-/// (nohide/crossmnt is active). Per RFC 1813 S3.3.3, servers should not
-/// allow LOOKUP to cross mount points by default.
-async fn check_nohide(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
-    // The export root's own fsid is the baseline every entry is compared to.
-    let root_fsid = nfs3.attrs(root_fh).await.map_or(0, |a| a.fsid);
-
-    let mut submounts: Vec<String> = Vec::new();
-    // Page through the full directory listing -- a single page may miss entries
-    // on large exports, causing sub-mount detection to silently skip them.
-    let mut cookie = 0u64;
-    let mut verf = cookieverf3([0u8; 8]);
-    let mut seen = 0usize;
-    loop {
-        let Ok(page) = nfs3.list_dir_page(root_fh, cookie, verf).await else { break };
-        seen = seen.saturating_add(page.entries.len());
-        for entry in &page.entries {
-            // A server may omit the handle; without it the entry cannot be probed.
-            let Some(ref entry_fh) = entry.handle else { continue };
-            let Ok(a) = nfs3.attrs(entry_fh).await else { continue };
-            if root_fsid != 0 && a.fsid != root_fsid {
-                submounts.push(entry.name.clone());
-            }
-        }
-        if page.eof || page.entries.is_empty() || seen >= MAX_ROOT_ENTRIES {
-            break;
-        }
-        cookie = page.cookie;
-        verf = page.cookieverf;
-    }
+/// An entry of the export's root that is on another file system than the root
+/// is a file system mounted there and reachable through the export, which is
+/// what `nohide` and `crossmnt` allow. Per RFC 1813 sec. 3.3.3 a server does
+/// not otherwise let LOOKUP cross a mount point.
+fn check_nohide(root_fsid: u64, entries: &[nfs_v3::DirEntryPlus], export_path: &str, findings: &mut Vec<Finding>) {
+    // `..` is not inside the export: at the root of an exported file system
+    // it can name a directory of the file system that one is mounted on.
+    let submounts: Vec<&str> = entries.iter().filter(|e| e.name != "." && e.name != "..").filter(|e| e.attrs.is_some_and(|a| a.fsid != root_fsid)).map(|e| e.name.as_str()).collect();
 
     if !submounts.is_empty() {
         findings.push(make_finding(
@@ -1613,48 +1708,34 @@ async fn check_nohide(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str
 /// /tmp vector is root-owned) is a prerequisite for symlink-based escape attacks.
 /// The attacker can replace a directory entry with a symlink pointing to a
 /// privileged path.
-async fn check_symlink_preconditions(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>) {
-    // Page through the full directory listing -- a single page may miss
-    // world-writable directories deeper in the listing.
-    let mut cookie = 0u64;
-    let mut verf = cookieverf3([0u8; 8]);
-    let mut seen = 0usize;
-    loop {
-        let Ok(page) = nfs3.list_dir_page(root_fh, cookie, verf).await else { break };
-        seen = seen.saturating_add(page.entries.len());
-        for entry in &page.entries {
-            // A server may answer READDIRPLUS without attributes; nothing to judge.
-            let Some(ref attrs) = entry.attrs else { continue };
-            // Flag ANY world-writable directory (mode & 0o002) regardless of owner. The
-            // canonical symlink-escape target is a root-owned, world-writable, sticky dir
-            // (/tmp, /var/tmp): any client can drop a symlink there no matter who owns it,
-            // and AUTH_SYS lets the attacker assume any UID anyway. The F-4.4 precondition
-            // is simply "writable directory" (F-4.4, docs/security/privesc/); owner UID is
-            // evidence, not a gate.
-            let is_dir = attrs.file_type == nfs_v3::FileType::Directory;
-            let world_writable = (attrs.mode & 0o002) != 0;
-            if is_dir && world_writable {
-                let name = entry.name.clone();
-                findings.push(make_finding(
-                    &FindingSpec {
-                        id: "F-4.4",
-                        title: "World-writable directory  --  symlink attack possible",
-                        desc: "A world-writable directory is present in the export. An attacker \
-                               with write access can replace directory entries with symlinks \
-                               pointing to privileged paths outside the export.",
-                        evidence: &format!("path={export_path}/{name} mode={:04o} uid={}", attrs.mode, attrs.uid),
-                        remediation: "Remove world-write permission from directories in NFS exports.",
-                        export: Some(export_path),
-                    },
-                    Severity::High,
-                ));
-            }
+fn check_symlink_preconditions(entries: &[nfs_v3::DirEntryPlus], export_path: &str, findings: &mut Vec<Finding>) {
+    for entry in entries.iter().filter(|e| e.name != "." && e.name != "..") {
+        // An entry the server would say nothing about; `list_export_root`
+        // has recorded that it went unexamined.
+        let Some(ref attrs) = entry.attrs else { continue };
+        // Flag ANY world-writable directory (mode & 0o002) regardless of owner. The
+        // canonical symlink-escape target is a root-owned, world-writable, sticky dir
+        // (/tmp, /var/tmp): any client can drop a symlink there no matter who owns it,
+        // and AUTH_SYS lets the attacker assume any UID anyway. The F-4.4 precondition
+        // is simply "writable directory" (F-4.4, docs/security/privesc/); owner UID is
+        // evidence, not a gate.
+        let is_dir = attrs.file_type == nfs_v3::FileType::Directory;
+        let world_writable = (attrs.mode & 0o002) != 0;
+        if is_dir && world_writable {
+            findings.push(make_finding(
+                &FindingSpec {
+                    id: "F-4.4",
+                    title: "World-writable directory  --  symlink attack possible",
+                    desc: "A world-writable directory is present in the export. An attacker \
+                           with write access can replace directory entries with symlinks \
+                           pointing to privileged paths outside the export.",
+                    evidence: &format!("path={export_path}/{} mode={:04o} uid={}", entry.name, attrs.mode, attrs.uid),
+                    remediation: "Remove world-write permission from directories in NFS exports.",
+                    export: Some(export_path),
+                },
+                Severity::High,
+            ));
         }
-        if page.eof || page.entries.is_empty() || seen >= MAX_ROOT_ENTRIES {
-            break;
-        }
-        cookie = page.cookie;
-        verf = page.cookieverf;
     }
 }
 
@@ -3483,6 +3564,68 @@ mod tests {
 
     fn export(path: &str, hosts: &[&str], hosts_known: bool) -> ExportEntry {
         ExportEntry { path: path.to_owned(), allowed_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(), hosts_known, auth_flavors: Vec::new(), handle_hex: String::new() }
+    }
+
+    /// A listed entry: bare, or with attributes on file system `fsid`.
+    fn listed(name: &str, attrs: Option<(u64, nfs_v3::FileType, u32)>) -> nfs_v3::DirEntryPlus {
+        let time = nfs_v3::NfsTime { seconds: 0, nseconds: 0 };
+        let attrs = attrs.map(|(fsid, file_type, mode)| nfs_v3::FileAttrs { file_type, mode, nlink: 1, uid: 0, gid: 0, size: 0, used: 0, rdev: (0, 0), fsid, fileid: 2, atime: time, mtime: time, ctime: time });
+        nfs_v3::DirEntryPlus { fileid: 2, name: name.to_owned(), raw_name: name.as_bytes().to_vec(), cookie: 0, attrs, handle: None }
+    }
+
+    /// F-7.3 is an entry of the export's root on another file system. `..`
+    /// can be on another one without anything being mounted inside the
+    /// export, and an entry with no attributes says nothing.
+    #[test]
+    fn nohide_is_an_entry_on_another_file_system() {
+        use nfs_v3::FileType::Directory;
+        let entries = [listed(".", Some((7, Directory, 0o755))), listed("..", Some((1, Directory, 0o755))), listed("plain", Some((7, Directory, 0o755))), listed("bare", None), listed("mnt", Some((9, Directory, 0o755)))];
+        let mut findings = Vec::new();
+        check_nohide(7, &entries, "/srv", &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!((findings[0].id.as_str(), findings[0].export.as_deref()), ("F-7.3", Some("/srv")));
+        assert_eq!(findings[0].evidence, r#"sub_mounts=["mnt"]"#);
+
+        let mut findings = Vec::new();
+        check_nohide(7, &entries[..4], "/srv", &mut findings);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn a_world_writable_directory_is_a_symlink_precondition() {
+        use nfs_v3::FileType::{Directory, Regular};
+        let entries = [listed(".", Some((7, Directory, 0o777))), listed("tmp", Some((7, Directory, 0o1777))), listed("file", Some((7, Regular, 0o666))), listed("closed", Some((7, Directory, 0o755))), listed("bare", None)];
+        let mut findings = Vec::new();
+        check_symlink_preconditions(&entries, "/srv", &mut findings);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].id, "F-4.4");
+        assert!(findings[0].evidence.starts_with("path=/srv/tmp mode=1777"), "{}", findings[0].evidence);
+    }
+
+    /// A dump written before `untested` existed still loads, and a result
+    /// with nothing untested does not grow a field.
+    #[test]
+    fn untested_checks_round_trip_through_json() {
+        let mut result = AnalysisResult { host: "h".to_owned(), timestamp: "t".to_owned(), os_guess: None, impl_fingerprint: None, nfs_versions: Vec::new(), exports: Vec::new(), findings: Vec::new(), write_probes: None, untested: Vec::new() };
+        let bare = serde_json::to_string(&result).expect("serialize");
+        assert!(!bare.contains("untested"), "{bare}");
+        assert_eq!(serde_json::from_str::<AnalysisResult>(&bare).expect("an older dump").untested, Vec::new());
+
+        result.untested.push(Untested::new("F-7.3", "/srv", "the export root could not be listed: NFS3ERR_ACCES: permission denied"));
+        let dump = serde_json::to_string(&result).expect("serialize");
+        let back: AnalysisResult = serde_json::from_str(&dump).expect("deserialize");
+        assert_eq!(back.untested, result.untested);
+        assert_eq!(back.untested_lines(), ["F-7.3 on /srv: the export root could not be listed: NFS3ERR_ACCES: permission denied"]);
+
+        // One reason that stops two checks on five exports is one line.
+        result.untested.clear();
+        for export in ["/a", "/b", "/c", "/d", "/e"] {
+            for id in V3_ONLY_CHECKS {
+                result.untested.push(Untested::new(id, export, "needs an NFSv3 handle"));
+            }
+        }
+        result.untested.push(Untested::new("F-7.3", "/f", "another reason"));
+        assert_eq!(result.untested_lines(), ["F-7.3 on /f: another reason", "F-4.4, F-7.3 on /a, /b, /c and 2 more: needs an NFSv3 handle"]);
     }
 
     fn f71_paths(exports: &[ExportEntry]) -> Vec<String> {

@@ -95,7 +95,29 @@ mod tests {
             }],
             findings,
             write_probes: Some(false),
+            untested: Vec::new(),
         }
+    }
+
+    /// A check that reached no verdict is named in every report a person
+    /// reads, with the server's strings made safe for the format.
+    #[test]
+    fn untested_checks_are_shown_in_every_readable_format() {
+        use crate::engine::analyzer::Untested;
+        let mut result = make_test_result(Vec::new());
+        result.untested.push(Untested { id: "F-7.3".to_owned(), export: Some("/ex\x1bport<b>".to_owned()), reason: "the export root could not be listed".to_owned() });
+        for format in [ReportFormat::Console, ReportFormat::Txt, ReportFormat::Markdown, ReportFormat::Html] {
+            let mut buf = Vec::new();
+            generate(std::slice::from_ref(&result), format, "Test", &mut buf).unwrap();
+            let text = String::from_utf8(buf).unwrap();
+            assert!(text.contains("Not tested:"), "{format:?}: {text}");
+            // Markdown escapes the punctuation of the finding ID.
+            assert!(text.contains("the export root could not be listed") && (text.contains("F-7.3 on /ex") || text.contains("F\\-7\\.3 on /ex")), "{format:?}: {text}");
+            assert!(!text.contains("/ex\x1bport"), "{format:?}: the escape character reached the output");
+        }
+        let mut html = Vec::new();
+        generate(std::slice::from_ref(&result), ReportFormat::Html, "Test", &mut html).unwrap();
+        assert!(!String::from_utf8(html).unwrap().contains("port<b>"), "markup from the server reached the HTML");
     }
 
     #[test]
