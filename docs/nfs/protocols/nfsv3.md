@@ -171,7 +171,10 @@ A single READDIRPLUS on a directory with 100 files replaces 201 RPCs (1 READDIR 
 - **Size and timestamp analysis** -- file sizes reveal large databases and backups worth exfiltrating. Recent modification times indicate active files.
 
 !!! warning "Some servers restrict READDIRPLUS"
-    Certain NFS servers (notably some NetApp firmware versions) return `NFS3ERR_NOTSUPP` for READDIRPLUS; RFC 1813 lists that error for READDIRPLUS (Section 3.3.17) and not for READDIR (Section 3.3.16). A client then has to fall back to READDIR + individual LOOKUPs. The v3 shell, the FUSE mount, `uid-spray`'s confirmation of a directory hit and `escape`'s root-directory check do: the listing carries on with READDIR and each entry is looked up for its attributes and handle. The probes that exist to read what READDIRPLUS returns (the analyzer's per-entry checks, `escape`'s child-handle seeds) have nothing to fall back to and are skipped on such a server.
+    A server may answer READDIRPLUS with `NFS3ERR_NOTSUPP`; RFC 1813 lists that error for READDIRPLUS (Section 3.3.17) and not for READDIR (Section 3.3.16). Linux knfsd does for an export with the `nordirplus` option (live-tested), which turns READDIRPLUS off for that export and so is one way to stop bulk handle harvesting (F-5.2). A client then has to fall back to READDIR + individual LOOKUPs, and nfswolf does everywhere it lists a directory for what is in it: the v3 shell, the FUSE mount, the analyzer's per-entry checks (F-7.3, F-4.4), `escape`'s child seeds and root-directory check, and `uid-spray`'s confirmation of a directory hit. The listing carries on with READDIR and each entry is looked up for its attributes and handle. F-5.2, which is about READDIRPLUS itself, does not apply to such an export.
+
+!!! note "Entries without attributes or a handle"
+    READDIRPLUS may leave the attributes and the handle out of any entry: they are optional in the reply (RFC 1813 Section 3.3.17). Linux knfsd leaves both out of an entry that is a mount point, and a LOOKUP of that name returns the root of the file system mounted there, with its own fsid. nfswolf looks such entries up, which is how the analyzer sees sub-mounts (F-7.3).
 
 !!! note "Cookies and their verifier"
     A listing is continued with the cookie of the last entry and the cookie verifier of the page before; both are zero on the first call (RFC 1813 Section 3.3.16). When the directory changes in between, the server may reject the cookie with `NFS3ERR_BAD_COOKIE`. nfswolf then starts the listing over once from the beginning instead of failing it.
@@ -206,7 +209,7 @@ NFSv3 introduced `NFS3ERR_BADHANDLE` (10001) alongside the existing `NFS3ERR_STA
 
 On NFSv2, both cases return `NFSERR_STALE`, so brute-forcing is blind. On NFSv3, the oracle immediately tells you when the format is correct, reducing the search to an inode/generation sweep. For root directory handles (inode 2, generation 0 on ext4), the search is instant.
 
-The oracle is a property of the server, not of the protocol. Linux knfsd answers a malformed handle with `NFS3ERR_BADHANDLE` and a well-formed one that names nothing with `NFS3ERR_STALE` (live-tested). Windows Server answers neither with an NFS status: a handle whose signature does not verify, like one of the wrong length, is refused at the RPC layer with `GARBAGE_ARGS`, so there is nothing to tell the two cases apart. `brute-handle` counts such a reply as a miss. A probe that gets no reply at all (a timeout, a reset connection) is sent once more and otherwise reported as unanswered, not counted as a miss.
+The oracle is a property of the server, not of the protocol. Linux knfsd answers a malformed handle with `NFS3ERR_BADHANDLE` and a well-formed one that names nothing with `NFS3ERR_STALE` (live-tested). Windows Server answers neither with an NFS status: a handle whose signature does not verify, like one of the wrong length, is refused at the RPC layer with `GARBAGE_ARGS`, so there is nothing to tell the two cases apart. `brute-handle` counts such a reply as a miss. A probe that gets no reply at all (a timeout, a reset connection) is sent once more and otherwise reported as unanswered, not counted as a miss; so is one the server answers with `NFS3ERR_JUKEBOX`, `NFS3ERR_IO` or `NFS3ERR_SERVERFAULT`, which report trouble on the server and not a judgement of the handle.
 
 ### Error codes
 
@@ -220,7 +223,7 @@ RFC 1813 Section 2.6 defines 28 error codes. The security-relevant ones:
 | 70 | `NFS3ERR_STALE` | Invalid handle content. Oracle signal: format is correct. |
 | 10001 | `NFS3ERR_BADHANDLE` | Invalid handle format. Oracle signal: wrong structure. |
 | 10006 | `NFS3ERR_SERVERFAULT` | Server error. Transient (`Nfs3Error::is_transient()`); like every NFS status it does not trip the circuit breaker. |
-| 10008 | `NFS3ERR_JUKEBOX` | The server has started on the request and asks for it again later (RFC 1813 Section 2.6). The v3 shell and FUSE mount send LOOKUP, GETATTR, READ, WRITE and listings again, up to four times over 3.75 s. Like every NFS status it does not trip the circuit breaker. |
+| 10008 | `NFS3ERR_JUKEBOX` | The server has started on the request and asks for it again later (RFC 1813 Section 2.6). nfswolf sends the call again, up to four times over 3.75 s, in every subcommand, for the requests that are safe to send twice: the reads, WRITE, COMMIT, an UNCHECKED or EXCLUSIVE CREATE and an unguarded SETATTR. MKDIR, SYMLINK, MKNOD, REMOVE, RMDIR, RENAME, LINK, a GUARDED CREATE and a guarded SETATTR are sent once, because a second attempt would fail with `NFS3ERR_EXIST`, `NFS3ERR_NOENT` or `NFS3ERR_NOT_SYNC` if the first had taken effect after all. A probe that still gets JUKEBOX after the resends counts as "no verdict", not as a negative answer. Like every NFS status it does not trip the circuit breaker. |
 
 ---
 

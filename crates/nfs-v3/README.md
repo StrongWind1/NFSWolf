@@ -116,7 +116,7 @@ The domain API covers every procedure too, and what the RFC leaves to the client
 | Procedure | Domain method | Client behaviour |
 | --- | --- | --- |
 | `LOOKUP` | `resolve`, `walk` | Names are bytes: every method takes `&str` or `&[u8]` |
-| `READDIRPLUS`, `READDIR` | `list_dir`, `list_dir_capped`, `list_dir_page`, `list_names_page` | Pages with the cookie and its verifier; lists with `READDIR` when the server answers `READDIRPLUS` with `NFS3ERR_NOTSUPP`; starts over once after `NFS3ERR_BAD_COOKIE`; bounded by the caller's cap |
+| `READDIRPLUS`, `READDIR` | `list_dir`, `list_dir_capped`, `list_dir_filled`, `fill_entries`, `list_dir_page`, `list_names_page` | Pages with the cookie and its verifier; lists with `READDIR` when the server answers `READDIRPLUS` with `NFS3ERR_NOTSUPP`; starts over once after `NFS3ERR_BAD_COOKIE`; bounded by the caller's cap. `list_dir_filled` completes the entries that came without attributes or a handle with a `LOOKUP` each, which is also how a mount point on a Linux server is seen |
 | `READ` | `read_at`, `read_all`, `read_all_capped` | A short read is not end-of-file; bounded by the caller's cap |
 | `WRITE`, `COMMIT` | `write_at`, `commit_range`, `commit_verifier` | The count written and the write verifier are returned for the caller to act on |
 | `CREATE` | `create_file`, `create_file_guarded`, `create_file_exclusive` | One method per mode; the exclusive one takes the verifier |
@@ -124,7 +124,9 @@ The domain API covers every procedure too, and what the RFC leaves to the client
 | `MKNOD` | `make_node` | Devices, sockets and FIFOs by `SpecialFile` |
 | the rest | `attrs`, `check_access`, `read_link`, `read_link_raw`, `create_dir`, `create_symlink`, `unlink`, `remove_dir`, `rename_entry`, `hard_link`, `stat_fs`, `info_fs`, `path_conf`, `ping` | |
 
-Not covered: the lock manager of [RFC 1813] appendix II, and WebNFS multi-component `LOOKUP` ([RFC 2054]).
+`NFS3ERR_JUKEBOX` asks for a request to be sent again ([RFC 1813] sec. 2.6). The client retries nothing itself, but it tells the transport, through `RpcTransport::call_checked`, which replies ask for that and only for requests that are safe to send twice; a transport with a retry policy acts on it, and `DirectTransport` sends every call once.
+
+Not covered: the lock manager of [RFC 1813] appendix II. WebNFS ([RFC 2054]) needs nothing of its own here: the public file handle is an empty `FileHandle`, and a multi-component `LOOKUP` is a `resolve` whose name is the path; the canonical and native path escapes of sec. 6.1 are the caller's to write.
 
 ## Verification
 

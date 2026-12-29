@@ -66,6 +66,7 @@ All 18 NFSv2 procedures implemented:
 - [x] NULL, GETATTR, SETATTR, ROOT, LOOKUP, READLINK
 - [x] READ, WRITECACHE, WRITE, CREATE, REMOVE, RENAME
 - [x] LINK, SYMLINK, MKDIR, RMDIR, READDIR, STATFS
+- [x] Every argument and result checked field by field against RFC 1094's XDR (`tests/xdr/rfc1094-nfsv2.x`, a transcription: the RFC predates the XDR language of RFC 4506)
 
 ### nfs-v3 (RFC 1813)
 
@@ -79,7 +80,10 @@ All 22 NFSv3 procedures implemented:
 - [x] Client behaviour the RFC leaves to the client, run against an in-process server: cookie and verifier paging, READDIR when READDIRPLUS is `NFS3ERR_NOTSUPP`, a restart after `NFS3ERR_BAD_COOKIE`, short reads and writes, the write verifier, the three CREATE modes, the SETATTR guard
 - [x] Live-tested against Linux knfsd (read and write) and Windows Server (read only)
 
-Not covered: the lock manager and status monitor protocols of RFC 1813 Appendix II (removed with the lock-DoS module), WebNFS multi-component LOOKUP (RFC 2054; the public file handle itself is probed), and NFSv3 over UDP beyond the single-call probes.
+- [x] Entries a listing returns without attributes or a handle (every READDIR entry; a mount point in a Linux server's READDIRPLUS) completed by LOOKUP
+- [x] `NFS3ERR_JUKEBOX` resent by the pooled transport, for the requests that are safe to send twice
+
+Not covered: the lock manager and status monitor protocols of RFC 1813 Appendix II (removed with the lock-DoS module), and NFSv3 over UDP beyond the single-call probes. WebNFS (RFC 2054) is probed, not implemented as a feature: `analyze` tries the public file handle and one multi-component LOOKUP relative to it over NFSv3 and NFSv2, and `escape` takes the public handle as a seed; absolute paths and the path escapes of RFC 2054 Section 6.1 are not tried.
 
 ### nfs-v4 (RFC 7530, RFC 8881, RFC 7862)
 

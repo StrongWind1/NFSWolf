@@ -14,10 +14,17 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Open files by handle in an NFSv4.1 or 4.2 session when a server refuses the anonymous stateid (`NFS4ERR_LOCKED`), so `cat`, `get` and the FUSE mount read from servers with mandatory share reservations
 - Add SSV state protection to `nfs-v4`: subkey derivation, `SET_SSV` digests in both directions, and the SSV mechanism's integrity and sealed tokens
 - Add calls from server to client to `onc-rpc-client`: the `CallbackService` trait, answered by `DirectTransport`, and `MuxTransport` for concurrent calls and callbacks on one connection
+- Sanitize server-supplied names, link targets, export paths and mount-table entries before printing them, in the shell, `scan` and `escape`
+- Refuse `\` and `:` in a downloaded name on Windows, where `get -r` could otherwise write outside its directory
+- Fix F-7.3, which could not fire against Linux knfsd: mount points arrive in READDIRPLUS without a handle and are now looked up; F-4.4 and `escape`'s child seeds gain the same entries
+- Record the checks of `analyze` that reached no verdict (`untested` in JSON, `Not tested` in the reports) instead of leaving their findings out silently
+- Resend on `NFS3ERR_JUKEBOX` in the pooled transport for every subcommand, for the requests that are safe to send twice; `RpcTransport::call_checked` carries the predicate
+- Classify escape probes by status instead of error text (an NFSv4 denial was never recognised), and stop reporting `root_squash`, "read-only" or "access denied" from a failed call
+- Make `escape`'s WebNFS and `NFSPROC_ROOT` seeds connect without MOUNT, and send a real multi-component LOOKUP in the NFSv2 public-handle check
+- Check every `nfs-v2` encoding against the XDR of RFC 1094; bound NFSv2 tab completion against a server that never ends a listing
 - Check every `nfs-v3` and `nfs-mount` encoding against the XDR of RFC 1813 and RFC 1094 Appendix A, run the NFSv3 client end to end against an in-process server, and add live tests (`NFS_TEST_HOST`, `NFS_TEST_EXPORT`) that pass against Linux knfsd and, reading only, against Windows Server
 - List a directory with READDIR when an NFSv3 server answers READDIRPLUS with `NFS3ERR_NOTSUPP`, and start a listing over once after `NFS3ERR_BAD_COOKIE`
-- Send a call again when an NFSv3 server answers `NFS3ERR_JUKEBOX` (LOOKUP, GETATTR, READ, WRITE and listings in the shell and FUSE mount)
-- Report `brute-handle` probes that got no reply instead of counting them as misses, and bound the directory loops of `analyze`'s F-7.3 and F-4.4 checks
+- Report `brute-handle` probes that got no verdict instead of counting them as misses, stop a sweep after 16 in a row, and bound the directory loops of `analyze`'s F-7.3 and F-4.4 checks
 - Keep the NFS status of a failed NFSv3 READ, listing or MKNOD so FUSE answers its errno, and tell a refusal by the status and not by the error text
 - Breaking (`nfs-v3`): `mknoddata3::Other(ftype3)` replaces `default`, `path_conf` returns `PathConf`, `set_attrs` returns the new attributes, `commit_range` returns the write verifier, directory entries gain `raw_name`
 - Add `create_file_guarded`, `create_file_exclusive`, `make_node`, `list_names_page`, `set_attrs_guarded` and `read_link_raw` to `nfs-v3`; names are accepted as bytes

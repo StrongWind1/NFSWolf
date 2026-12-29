@@ -73,7 +73,7 @@ These are global flags; they can be given before or after the `analyze` subcomma
 
 ## What it checks
 
-The analyzer runs every read-only check unconditionally; `--allow-write` adds the three write probes (F-1.2, F-4.1, F-7.5). Findings are organized by attack category, each referencing an ID from the [findings catalog](../security/index.md). The table below covers the whole catalog of 62 findings; `analyze` detects 43 of them. The three F-6.x denial-of-service findings are out of scope, and the remaining 16 are documented for manual testing.
+The analyzer runs every read-only check unconditionally; `--allow-write` adds the three write probes (F-1.2, F-4.1, F-7.5). A check that runs and cannot reach a verdict is listed under `Not tested` in the report (the `untested` array in JSON), with the export and the reason: the export root could not be listed, an escape probe went unanswered, the export gave no NFSv3 handle. A finding missing from a report was looked for and not found only if it is not listed there. So far F-2.1, F-4.4 and F-7.3 record this; the other checks still leave their finding out without a note when a call fails. Findings are organized by attack category, each referencing an ID from the [findings catalog](../security/index.md). The table below covers the whole catalog of 62 findings; `analyze` detects 43 of them. The three F-6.x denial-of-service findings are out of scope, and the remaining 16 are documented for manual testing.
 
 ### Finding categories
 
@@ -191,10 +191,19 @@ The analyzer itself supports two output modes: console (default) and JSON. For o
                 "export": "/srv/data"
               }
             ],
-            "write_probes": true
+            "write_probes": true,
+            "untested": [
+              {
+                "id": "F-7.3",
+                "export": "/srv/krb5",
+                "reason": "the export root could not be listed: NFS3ERR_ACCES: permission denied"
+              }
+            ]
           }
         ]
         ```
+
+    `untested` is left out when it is empty, and dumps from versions that did not record it load with it empty.
 
 === "HTML / Markdown / CSV / TXT"
 
