@@ -415,24 +415,29 @@ async fn read_at_v2(client: &Nfs2Client, fh: &Nfs2FileHandle, offset: u64, count
 
 // --- Remote completion for tab-complete in the v2 shell ----------------------
 
+/// Most entries a completion listing reads before it gives up on the
+/// directory.
+const MAX_COMPLETION_ENTRIES: usize = 100_000;
+
 /// Paginated READDIR collecting all entry names, filtering `.` and `..`.
+///
+/// The server chooses each page and the cookie that continues it, so the loop
+/// is bounded by what it has read, not by what it has kept: a server that
+/// keeps sending a page of `.` and `..` would otherwise never let it end. A
+/// cookie that does not move on means the same page again, and ends it too.
 async fn v2_readdir_all_names(client: &Nfs2Client, dir: &Nfs2FileHandle) -> Vec<String> {
     let mut names = Vec::new();
     let mut cookie = 0u32;
+    let mut seen = 0usize;
     loop {
         let Ok(entries) = client.readdir(dir, cookie, 4096).await else { break };
-        if entries.is_empty() {
+        let Some(next) = entries.last().map(|e| e.cookie) else { break };
+        seen = seen.saturating_add(entries.len());
+        names.extend(entries.into_iter().map(|e| e.name).filter(|name| name != "." && name != ".."));
+        if next == cookie || seen >= MAX_COMPLETION_ENTRIES {
             break;
         }
-        cookie = entries.last().map_or(0, |e| e.cookie);
-        for e in &entries {
-            if e.name != "." && e.name != ".." {
-                names.push(e.name.clone());
-            }
-        }
-        if names.len() > 100_000 {
-            break;
-        }
+        cookie = next;
     }
     names
 }
