@@ -31,6 +31,53 @@ use crate::util::stealth::StealthConfig;
 /// converts a stall into a transient failure the breaker can act on.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How many times a call is sent again when its reply asks for that.
+const RESEND_ATTEMPTS: u32 = 4;
+
+/// The wait before the first resend; each later one is twice as long, 3.75 s
+/// in all.
+///
+/// Long enough for what usually stands behind the request on a live server
+/// (a cache being filled, a lock being given back), and short enough that a
+/// sweep of many handles is not held up for minutes by a server that answers
+/// every one of them this way.
+const RESEND_FIRST_WAIT: Duration = Duration::from_millis(250);
+
+/// Make `call`, and make it again while `again` says its reply asks for that.
+///
+/// A protocol can answer "not yet" inside a successful reply: NFSv3 does with
+/// `NFS3ERR_JUKEBOX`, which tells the client to wait and send the request as
+/// a new call (RFC 1813 sec. 2.6). Each attempt here is a call of its own.
+/// Once the attempts are used up the last reply is returned as it is, so the
+/// caller still sees the status. A call that fails outright is returned at
+/// once: only a reply can ask.
+async fn resend_while_asked<R, E, F, Fut>(first_wait: Duration, again: fn(&R) -> bool, call: F) -> Result<R, E>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<R, E>>,
+{
+    let mut wait = first_wait;
+    for _ in 0..RESEND_ATTEMPTS {
+        if let Some(settled) = settle(call().await, again) {
+            return settled;
+        }
+        tracing::debug!(?wait, "the server asked for the request again");
+        tokio::time::sleep(wait).await;
+        wait = wait.saturating_mul(2);
+    }
+    call().await
+}
+
+/// The outcome of one attempt, unless it is a reply that asks to be asked
+/// again. Taking the reply by value here keeps it out of the caller's wait:
+/// a reply type need not be `Send` for the call to be.
+fn settle<R, E>(outcome: Result<R, E>, again: fn(&R) -> bool) -> Option<Result<R, E>> {
+    match outcome {
+        Ok(reply) if again(&reply) => None,
+        other => Some(other),
+    }
+}
+
 /// An [`RpcTransport`] that draws connections from the shared pool and applies
 /// nfswolf's resilience policy to every call.
 #[derive(Clone)]
@@ -224,6 +271,19 @@ impl RpcTransport for PooledTransport {
         let timed = tokio::time::timeout(RPC_TIMEOUT, conn.call::<C, R>(prog, vers, procedure, args)).await;
         self.finish(conn, timed)
     }
+    /// The call, sent again while its reply asks for that.
+    ///
+    /// Every attempt goes through [`call`](Self::call): its own connection
+    /// from the pool, its own transaction ID, the breaker check and the
+    /// stealth delay before it. The wait between attempts holds no connection
+    /// and no pool permit.
+    async fn call_checked<C, R>(&self, prog: u32, vers: u32, procedure: u32, args: &C, again: fn(&R) -> bool) -> Result<R, RpcError>
+    where
+        C: Pack + Send + Sync,
+        R: Unpack,
+    {
+        resend_while_asked(RESEND_FIRST_WAIT, again, || self.call::<C, R>(prog, vers, procedure, args)).await
+    }
     async fn call_as<C, R>(&self, cred: opaque_auth<'static>, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, RpcError>
     where
         C: Pack + Send + Sync,
@@ -234,5 +294,69 @@ impl RpcTransport for PooledTransport {
         let mut conn = self.checkout().await.map_err(|e| checkout_error(&e))?;
         let timed = tokio::time::timeout(RPC_TIMEOUT, conn.call_as::<C, R>(cred, prog, vers, procedure, args)).await;
         self.finish(conn, timed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    /// A reply carrying a status, as a protocol's result does.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Reply(u32);
+
+    /// The status that asks again, standing in for `NFS3ERR_JUKEBOX`.
+    const ASK_AGAIN: u32 = 10_008;
+
+    fn asks_again(reply: &Reply) -> bool {
+        reply.0 == ASK_AGAIN
+    }
+
+    /// A call answered "ask again" a few times and then served is served:
+    /// each attempt is a call of its own (RFC 1813 sec. 2.6).
+    #[tokio::test]
+    async fn a_reply_that_asks_again_is_asked_again() {
+        let calls = AtomicU32::new(0);
+        let served: Result<Reply, std::io::Error> = resend_while_asked(Duration::from_millis(1), asks_again, async || Ok(Reply(if calls.fetch_add(1, Ordering::SeqCst) < 2 { ASK_AGAIN } else { 0 }))).await;
+        assert_eq!(served.ok(), Some(Reply(0)));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// A server that never gets there has its last reply passed on, status
+    /// and all, after the first attempt and every resend.
+    #[tokio::test]
+    async fn a_reply_is_not_asked_for_forever() {
+        let calls = AtomicU32::new(0);
+        let reply: Result<Reply, std::io::Error> = resend_while_asked(Duration::from_millis(1), asks_again, async || {
+            let _ = calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Reply(ASK_AGAIN))
+        })
+        .await;
+        assert_eq!(reply.ok(), Some(Reply(ASK_AGAIN)));
+        assert_eq!(calls.load(Ordering::SeqCst), RESEND_ATTEMPTS + 1);
+    }
+
+    /// Any other reply, and any failure of the call itself, is returned at
+    /// once: only a reply can ask to be asked again.
+    #[tokio::test]
+    async fn nothing_else_is_sent_again() {
+        let calls = AtomicU32::new(0);
+        let refused: Result<Reply, std::io::Error> = resend_while_asked(Duration::from_millis(1), asks_again, async || {
+            let _ = calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Reply(13))
+        })
+        .await;
+        assert_eq!((refused.ok(), calls.load(Ordering::SeqCst)), (Some(Reply(13)), 1));
+
+        let calls = AtomicU32::new(0);
+        let failed: Result<Reply, std::io::Error> = resend_while_asked(Duration::from_millis(1), asks_again, async || {
+            let _ = calls.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

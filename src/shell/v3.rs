@@ -1,10 +1,9 @@
 //! NFSv3 backend for the unified shell.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use nfs_v3::wire::{Nfs3Option, sattr3, set_atime, set_mtime, stable_how};
-use nfs_v3::{Nfs3Error, Nfs3Fault, SpecialFile};
+use nfs_v3::{Nfs3Fault, SpecialFile};
 
 use crate::proto::nfs3::types::{DirEntryPlus, FileAttrs, FileHandle, FileType};
 use crate::proto::nfs3::{Nfs3Client, PooledNfs3 as _};
@@ -98,39 +97,6 @@ fn fault_to_anyhow<E: std::fmt::Display>(e: &Nfs3Fault<E>) -> anyhow::Error {
     }
 }
 
-/// How many times a call answered `NFS3ERR_JUKEBOX` is sent again.
-const JUKEBOX_RETRIES: u32 = 4;
-
-/// The wait before the first of those; each later one is twice as long,
-/// 3.75 s in all.
-const JUKEBOX_FIRST_WAIT: Duration = Duration::from_millis(250);
-
-/// Send `call` again while the server answers `NFS3ERR_JUKEBOX`.
-///
-/// The status means the server has started on the request and cannot finish
-/// it yet: the client is to wait and send it again as a new call
-/// (RFC 1813 sec. 2.6). Each attempt here is a new RPC with its own
-/// transaction ID. Once the waits are used up the status is returned like
-/// any other.
-async fn retry_jukebox<T, E, F, Fut>(first_wait: Duration, call: F) -> Result<T, Nfs3Fault<E>>
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = Result<T, Nfs3Fault<E>>>,
-{
-    let mut wait = first_wait;
-    for _ in 0..JUKEBOX_RETRIES {
-        match call().await {
-            Err(Nfs3Fault::Status(Nfs3Error::Jukebox)) => {
-                tracing::debug!(?wait, "NFS3ERR_JUKEBOX, sending the call again");
-                tokio::time::sleep(wait).await;
-                wait = wait.saturating_mul(2);
-            },
-            other => return other,
-        }
-    }
-    call().await
-}
-
 impl ShellOps for V3Ops {
     async fn lookup(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         // LOOKUP needs search permission on `dir`, so a directory the caller
@@ -147,10 +113,10 @@ impl ShellOps for V3Ops {
                 let dir = dir3.clone();
                 let name = name.to_owned();
                 async move {
-                    let (fh, attrs_opt) = retry_jukebox(JUKEBOX_FIRST_WAIT, || c.resolve(&dir, &name)).await.map_err(|e| fault_to_anyhow(&e))?;
+                    let (fh, attrs_opt) = c.resolve(&dir, &name).await.map_err(|e| fault_to_anyhow(&e))?;
                     let attrs = match attrs_opt {
                         Some(a) => a,
-                        None => retry_jukebox(JUKEBOX_FIRST_WAIT, || c.attrs(&fh)).await.map_err(|e| fault_to_anyhow(&e))?,
+                        None => c.attrs(&fh).await.map_err(|e| fault_to_anyhow(&e))?,
                     };
                     Ok((fh, attrs))
                 }
@@ -181,7 +147,7 @@ impl ShellOps for V3Ops {
 
     async fn getattr(&self, fh: &ShellHandle) -> anyhow::Result<ShellFileInfo> {
         let fh3 = to_v3_fh(fh);
-        let attrs = retry_jukebox(JUKEBOX_FIRST_WAIT, || self.nfs3.attrs(&fh3)).await.map_err(|e| fault_to_anyhow(&e))?;
+        let attrs = self.nfs3.attrs(&fh3).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(v3_info(&attrs))
     }
 
@@ -226,13 +192,13 @@ impl ShellOps for V3Ops {
 
     async fn write_chunk(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<u32> {
         let fh3 = to_v3_fh(fh);
-        let ack = retry_jukebox(JUKEBOX_FIRST_WAIT, || self.nfs3.write_at(&fh3, offset, data, stable_how::FILE_SYNC)).await.map_err(|e| fault_to_anyhow(&e))?;
+        let ack = self.nfs3.write_at(&fh3, offset, data, stable_how::FILE_SYNC).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(ack.count)
     }
 
     async fn write_unstable(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<WriteReply> {
         let fh3 = to_v3_fh(fh);
-        let ack = retry_jukebox(JUKEBOX_FIRST_WAIT, || self.nfs3.write_at(&fh3, offset, data, stable_how::UNSTABLE)).await.map_err(|e| fault_to_anyhow(&e))?;
+        let ack = self.nfs3.write_at(&fh3, offset, data, stable_how::UNSTABLE).await.map_err(|e| fault_to_anyhow(&e))?;
         // A server may commit more durably than asked (RFC 1813 sec. 3.3.7).
         let stable = ack.committed != stable_how::UNSTABLE;
         Ok(WriteReply { count: ack.count, stable, verifier: Some(ack.verifier) })
@@ -453,7 +419,7 @@ const MAX_DIR_ENTRIES: usize = 1_000_000;
 /// entry is looked up (`list_dir_filled`), so what is listed is what `cd`
 /// and `cat` will then find.
 async fn list_dir_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> anyhow::Result<Vec<DirEntryPlus>> {
-    let listing = retry_jukebox(JUKEBOX_FIRST_WAIT, || nfs3.list_dir_filled(dir_fh, MAX_DIR_ENTRIES, usize::MAX)).await.map_err(|e| labelled("READDIR", &e))?;
+    let listing = nfs3.list_dir_filled(dir_fh, MAX_DIR_ENTRIES, usize::MAX).await.map_err(|e| labelled("READDIR", &e))?;
     if listing.truncated {
         tracing::warn!(entries = listing.entries.len(), "directory listing hit the entry cap; listing truncated");
     }
@@ -491,7 +457,7 @@ fn preferred_within_max(pref: u32, max: u32) -> Option<u64> {
 }
 
 async fn read_at_v3(nfs3: &Nfs3Client, fh: &FileHandle, offset: u64, count: u32) -> anyhow::Result<ReadReply> {
-    let chunk = retry_jukebox(JUKEBOX_FIRST_WAIT, || nfs3.read_at(fh, offset, count)).await.map_err(|e| fault_to_anyhow(&e))?;
+    let chunk = nfs3.read_at(fh, offset, count).await.map_err(|e| fault_to_anyhow(&e))?;
     Ok(ReadReply { data: chunk.data, eof: chunk.eof })
 }
 
@@ -527,52 +493,11 @@ async fn getattr_owner(nfs3: &Nfs3Client, fh: &FileHandle) -> Option<((u32, u32)
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use nfs_v3::Nfs3Error;
 
     use super::*;
 
     type Fault = Nfs3Fault<std::io::Error>;
-
-    /// A call answered JUKEBOX a few times and then served is served: each
-    /// attempt is a call of its own (RFC 1813 sec. 2.6).
-    #[tokio::test]
-    async fn a_jukebox_answer_is_tried_again() {
-        let calls = AtomicU32::new(0);
-        let served = retry_jukebox(Duration::from_millis(1), async || if calls.fetch_add(1, Ordering::SeqCst) < 2 { Err(Fault::Status(Nfs3Error::Jukebox)) } else { Ok(7) }).await;
-        assert_eq!(served.ok(), Some(7));
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-    }
-
-    /// A server that never gets there has its status passed on, after the
-    /// first attempt and every retry.
-    #[tokio::test]
-    async fn a_jukebox_answer_is_not_tried_forever() {
-        let calls = AtomicU32::new(0);
-        let refused: Result<(), Fault> = retry_jukebox(Duration::from_millis(1), async || {
-            let _ = calls.fetch_add(1, Ordering::SeqCst);
-            Err(Fault::Status(Nfs3Error::Jukebox))
-        })
-        .await;
-        assert_eq!(refused.err().and_then(|e| e.status()), Some(Nfs3Error::Jukebox));
-        assert_eq!(calls.load(Ordering::SeqCst), JUKEBOX_RETRIES + 1);
-    }
-
-    /// Any other answer, a refusal or a transport failure, is returned at
-    /// once: only JUKEBOX asks to be sent again.
-    #[tokio::test]
-    async fn nothing_else_is_tried_again() {
-        for fault in [Fault::Status(Nfs3Error::Acces), Fault::Status(Nfs3Error::Io), Fault::Rpc(std::io::Error::from(std::io::ErrorKind::ConnectionReset))] {
-            let calls = AtomicU32::new(0);
-            let fault = std::sync::Mutex::new(Some(fault));
-            let res: Result<(), Fault> = retry_jukebox(Duration::from_millis(1), async || {
-                let _ = calls.fetch_add(1, Ordering::SeqCst);
-                Err(fault.lock().ok().and_then(|mut f| f.take()).unwrap_or(Fault::Status(Nfs3Error::ServerFault)))
-            })
-            .await;
-            assert!(res.is_err());
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-        }
-    }
 
     /// The ladder walks on a refusal and on nothing else, and tells one by
     /// the status under the message, never by the message.
