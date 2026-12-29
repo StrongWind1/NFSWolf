@@ -713,6 +713,8 @@ version = "1.3.1"
 dependencies = [
  "onc-rpc-client",
  "onc-xdr",
+ "tokio",
+ "xdr-oracle",
 ]
 
 [[package]]

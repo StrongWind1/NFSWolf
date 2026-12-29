@@ -12,6 +12,16 @@
 //! version number in the RPC header differs. The MNT response diverges:
 //! v1 returns a bare `fhstatus` (status + fixed 32-byte handle), while v3
 //! returns `mountres3` (status + variable-length handle + auth flavor list).
+//!
+//! # Length bounds
+//!
+//! The RFCs bound three of these types: a `dirpath` at [`MNTPATHLEN`] bytes,
+//! a `name` at [`MNTNAMLEN`] and an `fhandle3` at [`FHSIZE3`]. The types here
+//! check none of them. Encoding sends what it is given, so a caller can send
+//! an over-long path and see the server's `MNT3ERR_NAMETOOLONG`; decoding
+//! accepts what arrives, so a server that breaks a bound is seen doing it
+//! instead of failing the whole reply. The constants are for callers that
+//! want to check.
 
 use std::io::{Read, Write};
 
