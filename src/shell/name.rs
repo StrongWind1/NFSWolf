@@ -16,7 +16,8 @@
 //! * every other byte is written `\xNN`: a control character, a byte that
 //!   is not part of valid UTF-8, a `/` inside a name, which in a typed path
 //!   would otherwise end the component, and the Unicode characters that
-//!   reorder or break the text around them ([`reorders_text`]).
+//!   hide themselves or reorder the text around them
+//!   ([`hides_or_reorders`](crate::output::hides_or_reorders)).
 //!
 //! [`escape`] writes that form and [`unescape`] reads it back to the same
 //! bytes. The form holds no control character, so it is also what makes a
@@ -68,7 +69,7 @@ fn escape_with(raw: &[u8], also: Also) -> String {
             let space = c.is_whitespace() && also == Also::SlashAndSpace;
             if c == '\\' {
                 out.push_str("\\\\");
-            } else if c.is_control() || reorders_text(c) || slash || space {
+            } else if c.is_control() || crate::output::hides_or_reorders(c) || slash || space {
                 hex(&mut out, c.encode_utf8(&mut [0; 4]).as_bytes());
             } else {
                 out.push(c);
@@ -77,17 +78,6 @@ fn escape_with(raw: &[u8], also: Also) -> String {
         hex(&mut out, chunk.invalid());
     }
     out
-}
-
-/// Whether `c` changes how the text around it is laid out: the bidirectional
-/// embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069)
-/// and the line and paragraph separators (U+2028, U+2029).
-///
-/// None is a control character to `char::is_control`, and each lets a name
-/// be shown as something other than it is: `cod\u{202e}gpj.exe` displays as
-/// `codexe.jpg`. A listing has to show the name that would be typed.
-const fn reorders_text(c: char) -> bool {
-    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
 }
 
 /// The bytes a typed name stands for.
@@ -343,6 +333,7 @@ mod tests {
             b"a/b\0c".to_vec(),
             "\u{9b}31m".as_bytes().to_vec(),
             "cod\u{202e}gpj.exe".as_bytes().to_vec(),
+            "zero\u{200b}width\u{feff}".as_bytes().to_vec(),
             b"trailing\\x4".to_vec(),
             Vec::new(),
         ];
@@ -350,7 +341,7 @@ mod tests {
         for raw in &names {
             for shown in [escape(raw), escape_typed(raw), escape_path(raw)] {
                 assert_eq!(&unescape(&shown), raw, "{shown:?}");
-                assert!(!shown.chars().any(|c| c.is_control() || reorders_text(c)), "{shown:?}");
+                assert!(!shown.chars().any(|c| c.is_control() || crate::output::hides_or_reorders(c)), "{shown:?}");
             }
             assert!(!escape_typed(raw).chars().any(char::is_whitespace));
             // A name is one component of a typed path, whatever it holds.
