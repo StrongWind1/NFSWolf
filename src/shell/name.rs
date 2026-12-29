@@ -14,8 +14,9 @@
 //! * printable UTF-8 stands for itself;
 //! * a backslash is written `\\`;
 //! * every other byte is written `\xNN`: a control character, a byte that
-//!   is not part of valid UTF-8, and a `/` inside a name, which in a typed
-//!   path would otherwise end the component.
+//!   is not part of valid UTF-8, a `/` inside a name, which in a typed path
+//!   would otherwise end the component, and the Unicode characters that
+//!   reorder or break the text around them ([`reorders_text`]).
 //!
 //! [`escape`] writes that form and [`unescape`] reads it back to the same
 //! bytes. The form holds no control character, so it is also what makes a
@@ -67,7 +68,7 @@ fn escape_with(raw: &[u8], also: Also) -> String {
             let space = c.is_whitespace() && also == Also::SlashAndSpace;
             if c == '\\' {
                 out.push_str("\\\\");
-            } else if c.is_control() || slash || space {
+            } else if c.is_control() || reorders_text(c) || slash || space {
                 hex(&mut out, c.encode_utf8(&mut [0; 4]).as_bytes());
             } else {
                 out.push(c);
@@ -76,6 +77,17 @@ fn escape_with(raw: &[u8], also: Also) -> String {
         hex(&mut out, chunk.invalid());
     }
     out
+}
+
+/// Whether `c` changes how the text around it is laid out: the bidirectional
+/// embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069)
+/// and the line and paragraph separators (U+2028, U+2029).
+///
+/// None is a control character to `char::is_control`, and each lets a name
+/// be shown as something other than it is: `cod\u{202e}gpj.exe` displays as
+/// `codexe.jpg`. A listing has to show the name that would be typed.
+const fn reorders_text(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
 }
 
 /// The bytes a typed name stands for.
@@ -319,13 +331,26 @@ mod tests {
     /// control character, and is plain text.
     #[test]
     fn every_name_round_trips() {
-        let mut names: Vec<Vec<u8>> =
-            vec![b"caf\xe9".to_vec(), b"\xff\xfe".to_vec(), b"a\\b".to_vec(), b"\\x41".to_vec(), b"\\".to_vec(), b"\\\\".to_vec(), b"tab\there".to_vec(), b"\x1b[2Jowned\r\n".to_vec(), b"a/b\0c".to_vec(), "\u{9b}31m".as_bytes().to_vec(), b"trailing\\x4".to_vec(), Vec::new()];
+        let mut names: Vec<Vec<u8>> = vec![
+            b"caf\xe9".to_vec(),
+            b"\xff\xfe".to_vec(),
+            b"a\\b".to_vec(),
+            b"\\x41".to_vec(),
+            b"\\".to_vec(),
+            b"\\\\".to_vec(),
+            b"tab\there".to_vec(),
+            b"\x1b[2Jowned\r\n".to_vec(),
+            b"a/b\0c".to_vec(),
+            "\u{9b}31m".as_bytes().to_vec(),
+            "cod\u{202e}gpj.exe".as_bytes().to_vec(),
+            b"trailing\\x4".to_vec(),
+            Vec::new(),
+        ];
         names.push((0..=255u8).collect());
         for raw in &names {
             for shown in [escape(raw), escape_typed(raw), escape_path(raw)] {
                 assert_eq!(&unescape(&shown), raw, "{shown:?}");
-                assert!(!shown.chars().any(char::is_control), "{shown:?}");
+                assert!(!shown.chars().any(|c| c.is_control() || reorders_text(c)), "{shown:?}");
             }
             assert!(!escape_typed(raw).chars().any(char::is_whitespace));
             // A name is one component of a typed path, whatever it holds.
@@ -343,6 +368,11 @@ mod tests {
         assert_eq!(escape(b"my file"), "my file");
         assert_eq!(escape_typed(b"my file"), "my\\x20file");
         assert_eq!(escape(b"a/b"), "a\\x2fb");
+        // A right-to-left override would show `cod\u{202e}gpj.exe` as
+        // `codexe.jpg`; the listing shows what is there.
+        assert_eq!(escape("cod\u{202e}gpj.exe".as_bytes()), "cod\\xe2\\x80\\xaegpj.exe");
+        assert_eq!(unescape("cod\\xe2\\x80\\xaegpj.exe"), "cod\u{202e}gpj.exe".as_bytes());
+        assert_eq!(escape("a\u{2028}b\u{2066}c".as_bytes()), "a\\xe2\\x80\\xa8b\\xe2\\x81\\xa6c");
         assert_eq!(escape_path(b"/tmp/caf\xe9"), "/tmp/caf\\xe9");
         assert_eq!(unescape("caf\\xE9"), b"caf\xe9");
         assert_eq!(unescape("my\\x20file"), b"my file");
