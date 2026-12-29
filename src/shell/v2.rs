@@ -301,7 +301,8 @@ impl ShellOps for V2Ops {
 
     #[cfg(target_os = "linux")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
-        let sa = shell_setattr_to_v2(&attrs);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let sa = shell_setattr_to_v2(&attrs, now)?;
         let _ = self.client.setattr(&to_v2_fh(fh), &sa).await.map_err(|e| v2err_to_anyhow(&e))?;
         // Fetch fresh attrs after the change.
         let a = self.client.getattr(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))?;
@@ -324,47 +325,58 @@ impl ShellOps for V2Ops {
 }
 
 fn v2_sattr_mode(mode: u32) -> Nfs2SetAttr {
-    use nfs_v2::wire::{SATTR_UNCHANGED, Timeval};
-    let unchanged_time = Timeval { seconds: SATTR_UNCHANGED, useconds: SATTR_UNCHANGED };
-    Nfs2SetAttr { mode, uid: SATTR_UNCHANGED, gid: SATTR_UNCHANGED, size: SATTR_UNCHANGED, atime: unchanged_time, mtime: unchanged_time }
+    Nfs2SetAttr { mode, ..Nfs2SetAttr::UNCHANGED }
 }
 
 fn v2_sattr_owner(uid: Option<u32>, gid: Option<u32>) -> Nfs2SetAttr {
-    use nfs_v2::wire::{SATTR_UNCHANGED, Timeval};
-    let unchanged_time = Timeval { seconds: SATTR_UNCHANGED, useconds: SATTR_UNCHANGED };
-    Nfs2SetAttr { mode: SATTR_UNCHANGED, uid: uid.unwrap_or(SATTR_UNCHANGED), gid: gid.unwrap_or(SATTR_UNCHANGED), size: SATTR_UNCHANGED, atime: unchanged_time, mtime: unchanged_time }
+    use nfs_v2::wire::SATTR_UNCHANGED;
+    Nfs2SetAttr { uid: uid.unwrap_or(SATTR_UNCHANGED), gid: gid.unwrap_or(SATTR_UNCHANGED), ..Nfs2SetAttr::UNCHANGED }
 }
 
-#[cfg(target_os = "linux")]
-/// Convert a `ShellSetAttr` to the NFSv2 `Nfs2SetAttr` wire type.
+/// Convert a `ShellSetAttr` to the NFSv2 `sattr` (RFC 1094 sec. 2.3.6), in
+/// which a field of all ones is left as it is.
 ///
-/// Fields set to `None` use the `SATTR_UNCHANGED` sentinel (RFC 1094 S2.3.6).
-/// NFSv2 has no "set to server time" -- `ShellTimeSpec::Now` sets the time to
-/// the epoch as an approximation; callers should avoid `Now` on v2.
-fn shell_setattr_to_v2(attrs: &ShellSetAttr) -> Nfs2SetAttr {
+/// A size the 32-bit field cannot hold is refused: sent as "unchanged" it
+/// would report a truncation that did not happen. `ShellTimeSpec::Now` goes
+/// out as [`Timeval::server_time`], the convention NFSv2 has in place of
+/// NFSv3's `SET_TO_SERVER_TIME`, carrying this machine's clock for a server
+/// that does not follow it.
+///
+/// [`Timeval::server_time`]: nfs_v2::wire::Timeval::server_time
+#[cfg(target_os = "linux")]
+fn shell_setattr_to_v2(attrs: &ShellSetAttr, now: u64) -> anyhow::Result<Nfs2SetAttr> {
     use nfs_v2::wire::{SATTR_UNCHANGED, Timeval};
-    let unchanged_time = Timeval { seconds: SATTR_UNCHANGED, useconds: SATTR_UNCHANGED };
-    let atime = match attrs.atime {
-        Some(ShellTimeSpec::At(s, ns)) => Timeval { seconds: u32::try_from(s).unwrap_or(0), useconds: ns / 1000 },
-        Some(ShellTimeSpec::Now) => {
-            // NFSv2 has no SET_TO_SERVER_TIME; use 0 as a best-effort marker.
-            Timeval { seconds: 0, useconds: 0 }
-        },
-        None => unchanged_time,
+    let size = match attrs.size {
+        None => SATTR_UNCHANGED,
+        Some(size) => u32::try_from(size).ok().filter(|&s| s != SATTR_UNCHANGED).ok_or_else(|| anyhow::Error::new(crate::shell::ops::ShellError::FBig).context(format!("a size of {size} does not fit NFSv2's 32 bits")))?,
     };
-    let mtime = match attrs.mtime {
-        Some(ShellTimeSpec::At(s, ns)) => Timeval { seconds: u32::try_from(s).unwrap_or(0), useconds: ns / 1000 },
-        Some(ShellTimeSpec::Now) => Timeval { seconds: 0, useconds: 0 },
-        None => unchanged_time,
+    let time = |spec: Option<ShellTimeSpec>| match spec {
+        Some(ShellTimeSpec::At(seconds, nanos)) => Timeval { seconds: v2_seconds(seconds), useconds: nanos / 1000 },
+        Some(ShellTimeSpec::Now) => Timeval::server_time(v2_seconds(now)),
+        None => Timeval::UNCHANGED,
     };
-    Nfs2SetAttr { mode: attrs.mode.unwrap_or(SATTR_UNCHANGED), uid: attrs.uid.unwrap_or(SATTR_UNCHANGED), gid: attrs.gid.unwrap_or(SATTR_UNCHANGED), size: attrs.size.map_or(SATTR_UNCHANGED, |s| u32::try_from(s).unwrap_or(SATTR_UNCHANGED)), atime, mtime }
+    Ok(Nfs2SetAttr { mode: attrs.mode.unwrap_or(SATTR_UNCHANGED), uid: attrs.uid.unwrap_or(SATTR_UNCHANGED), gid: attrs.gid.unwrap_or(SATTR_UNCHANGED), size, atime: time(attrs.atime), mtime: time(attrs.mtime) })
+}
+
+/// Seconds for a `timeval`, which holds 32 unsigned bits and so ends in 2106
+/// (RFC 1094 sec. 2.3.4). A later time becomes the last one `sattr` can
+/// carry, which is one short of all ones: all ones means "leave as it is".
+#[cfg(target_os = "linux")]
+fn v2_seconds(seconds: u64) -> u32 {
+    u32::try_from(seconds).unwrap_or(u32::MAX).min(u32::MAX - 1)
 }
 
 // --- Free helper functions for credential-escalated operations ---------------
 
+/// Whether the server refused the caller: the one failure the credential
+/// ladder is worth walking for.
+///
+/// Read from the status [`v2err_to_anyhow`] put under the message, not from
+/// the message: a file name in an error must not be able to pass for a
+/// refusal.
 fn is_v2_acces(e: &anyhow::Error) -> bool {
-    let msg = format!("{e:#}");
-    msg.contains("ACCES") || msg.contains("PERM")
+    use crate::shell::ops::ShellError;
+    matches!(e.downcast_ref::<ShellError>(), Some(ShellError::Acces | ShellError::Perm))
 }
 
 async fn getattr_owner_v2(client: &Nfs2Client, fh: &Nfs2FileHandle) -> Option<((u32, u32), u32)> {
@@ -396,9 +408,10 @@ async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Resul
 /// Largest READ or WRITE payload in NFSv2 (`NFS_MAXDATA`, RFC 1094 sec. 3.5).
 const NFS2_MAXDATA: u32 = 8192;
 
-/// An NFSv2 file offset: the protocol's offsets are 32-bit.
+/// An NFSv2 file offset: the protocol's offsets are 32-bit. One past them
+/// is `EFBIG` to FUSE, not a failed read or write.
 fn v2_offset(offset: u64) -> anyhow::Result<u32> {
-    u32::try_from(offset).map_err(|_| anyhow::anyhow!("offset {offset} is beyond NFSv2's 32-bit file offsets"))
+    u32::try_from(offset).map_err(|_| anyhow::Error::new(crate::shell::ops::ShellError::FBig).context(format!("offset {offset} is beyond NFSv2's 32-bit file offsets")))
 }
 
 async fn read_at_v2(client: &Nfs2Client, fh: &Nfs2FileHandle, offset: u64, count: u32) -> anyhow::Result<ReadReply> {
@@ -443,6 +456,68 @@ impl crate::shell::complete::RemoteCompleter for V2RemoteCompleter {
                 Some(fh.0.to_vec())
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nfs_v2::Nfs2Error;
+    use nfs_v2::wire::{Nfs2Stat, SATTR_UNCHANGED, Timeval};
+
+    use super::*;
+    use crate::shell::ops::ShellError;
+
+    /// The ladder walks on a refusal and on nothing else, and tells one by
+    /// the status under the message, never by the message.
+    #[test]
+    fn a_refusal_is_read_from_the_status() {
+        type Fault = Nfs2Error<std::io::Error>;
+        assert!(is_v2_acces(&v2err_to_anyhow(&Fault::Status(Nfs2Stat::Acces))));
+        assert!(is_v2_acces(&v2err_to_anyhow(&Fault::Status(Nfs2Stat::Perm))));
+        assert!(!is_v2_acces(&v2err_to_anyhow(&Fault::Status(Nfs2Stat::NoEnt))));
+        assert!(!is_v2_acces(&v2err_to_anyhow(&Fault::Status(Nfs2Stat::Stale))));
+        // A name that spells a refusal is not one.
+        assert!(!is_v2_acces(&anyhow::anyhow!("lookup NFSERR_ACCES_PERM.txt: no such file")));
+        assert!(!is_v2_acces(&v2err_to_anyhow(&Fault::Rpc(std::io::Error::other("ACCES PERM")))));
+    }
+
+    #[test]
+    fn an_offset_past_32_bits_is_too_big() {
+        assert_eq!(v2_offset(u64::from(u32::MAX)).expect("fits"), u32::MAX);
+        let err = v2_offset(u64::from(u32::MAX) + 1).expect_err("does not fit");
+        assert!(matches!(err.downcast_ref::<ShellError>(), Some(ShellError::FBig)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn setattr_maps_to_what_sattr_can_say() {
+        const NOW: u64 = 1_800_000_000;
+        // Nothing asked for changes nothing.
+        assert_eq!(shell_setattr_to_v2(&ShellSetAttr::default(), NOW).expect("empty"), Nfs2SetAttr::UNCHANGED);
+
+        // "Now" is the server-time convention carrying this machine's clock,
+        // not the epoch.
+        let touch = ShellSetAttr { atime: Some(ShellTimeSpec::Now), mtime: Some(ShellTimeSpec::Now), ..ShellSetAttr::default() };
+        let sattr = shell_setattr_to_v2(&touch, NOW).expect("touch");
+        assert_eq!(sattr.mtime, Timeval { seconds: 1_800_000_000, useconds: 1_000_000 });
+        assert_eq!(sattr.atime, sattr.mtime);
+        assert_eq!((sattr.mode, sattr.size), (SATTR_UNCHANGED, SATTR_UNCHANGED));
+
+        // An explicit time is sent in microseconds; one past 2106 becomes the
+        // last a timeval can carry without meaning "unchanged".
+        let at = ShellSetAttr { mtime: Some(ShellTimeSpec::At(1_700_000_000, 123_456_789)), atime: Some(ShellTimeSpec::At(u64::from(u32::MAX) + 5, 0)), ..ShellSetAttr::default() };
+        let sattr = shell_setattr_to_v2(&at, NOW).expect("times");
+        assert_eq!(sattr.mtime, Timeval { seconds: 1_700_000_000, useconds: 123_456 });
+        assert_eq!(sattr.atime, Timeval { seconds: u32::MAX - 1, useconds: 0 });
+
+        // A size is 32 bits, and all ones is not a size.
+        let truncate = |size| shell_setattr_to_v2(&ShellSetAttr { size: Some(size), ..ShellSetAttr::default() }, NOW);
+        assert_eq!(truncate(0).expect("zero").size, 0);
+        assert_eq!(truncate(u64::from(u32::MAX) - 1).expect("largest").size, u32::MAX - 1);
+        for too_big in [u64::from(u32::MAX), u64::from(u32::MAX) + 1, u64::MAX] {
+            let err = truncate(too_big).expect_err("does not fit");
+            assert!(matches!(err.downcast_ref::<ShellError>(), Some(ShellError::FBig)), "{too_big}");
+        }
     }
 }
 
