@@ -53,13 +53,15 @@ fn from_v2_fh(fh: &Nfs2FileHandle) -> ShellHandle {
 fn v2_info(a: &Nfs2FileAttr) -> ShellFileInfo {
     ShellFileInfo {
         file_type: match a.ftype {
+            // A FIFO has no type in NFSv2 and arrives as a character device
+            // numbered all ones.
+            _ if a.is_fifo() => ShellFileType::Fifo,
             FType::Regular => ShellFileType::Regular,
             FType::Directory => ShellFileType::Directory,
             FType::Block => ShellFileType::Block,
             FType::Character => ShellFileType::Character,
             FType::Symlink => ShellFileType::Symlink,
             FType::Socket => ShellFileType::Socket,
-            FType::Fifo => ShellFileType::Fifo,
             FType::NonFile | FType::Bad | _ => ShellFileType::Unknown,
         },
         mode: a.mode,
@@ -79,10 +81,24 @@ fn v2_info(a: &Nfs2FileAttr) -> ShellFileInfo {
         ctime_nsecs: a.ctime.useconds.saturating_mul(1000),
         // NFSv2 reports disk usage in 512-byte blocks (RFC 1094 S2.3.5).
         used: u64::from(a.blocks) * 512,
-        // Old Linux dev_t encoding: major = bits 15:8, minor = bits 7:0.
-        rdev: ((a.rdev >> 8) & 0xFF, a.rdev & 0xFF),
+        rdev: v2_device(a),
         fsid: u64::from(a.fsid),
     }
+}
+
+/// The major and minor numbers in an NFSv2 `rdev`.
+///
+/// RFC 1094 sec. 2.3.5 calls the field the device number and gives it no
+/// layout. This is the Linux one (`new_decode_dev` in
+/// `include/linux/kdev_t.h`): the major in bits 8 to 19 and the minor in
+/// bits 0 to 7 and 20 to 31, which for numbers under 256 is also the old
+/// 8-and-8 layout. Only a device has one: everything else carries all ones
+/// from the Linux server.
+fn v2_device(a: &Nfs2FileAttr) -> (u32, u32) {
+    if !matches!(a.ftype, FType::Block | FType::Character) || a.is_fifo() {
+        return (0, 0);
+    }
+    ((a.rdev & 0x000f_ff00) >> 8, (a.rdev & 0xff) | ((a.rdev >> 12) & 0x000f_ff00))
 }
 
 fn v2err_to_anyhow<E: std::fmt::Display>(e: &nfs_v2::Nfs2Error<E>) -> anyhow::Error {
@@ -479,6 +495,22 @@ mod tests {
         // A name that spells a refusal is not one.
         assert!(!is_v2_acces(&anyhow::anyhow!("lookup NFSERR_ACCES_PERM.txt: no such file")));
         assert!(!is_v2_acces(&v2err_to_anyhow(&Fault::Rpc(std::io::Error::other("ACCES PERM")))));
+    }
+
+    /// What the Linux server sends for a FIFO, a device and a plain file.
+    #[test]
+    fn attributes_tell_a_fifo_from_a_device() {
+        use nfs_v2::wire::{FType, NFS2_FIFO_DEV, Nfs2FileAttr};
+        let t = Timeval { seconds: 0, useconds: 0 };
+        let attrs = |ftype, rdev| Nfs2FileAttr { ftype, mode: 0o644, nlink: 1, uid: 0, gid: 0, size: 0, blocksize: 4096, rdev, blocks: 0, fsid: 1, fileid: 2, atime: t, mtime: t, ctime: t };
+        let fifo = v2_info(&attrs(FType::Character, NFS2_FIFO_DEV));
+        assert_eq!((fifo.file_type, fifo.rdev), (ShellFileType::Fifo, (0, 0)));
+        // /dev/null is 1:3; a minor past 255 uses the high bits.
+        let null = v2_info(&attrs(FType::Character, 0x0103));
+        assert_eq!((null.file_type, null.rdev), (ShellFileType::Character, (1, 3)));
+        assert_eq!(v2_info(&attrs(FType::Block, (259 << 8) | 0x05 | (0x3 << 20))).rdev, (259, 0x305));
+        let file = v2_info(&attrs(FType::Regular, NFS2_FIFO_DEV));
+        assert_eq!((file.file_type, file.rdev), (ShellFileType::Regular, (0, 0)));
     }
 
     #[test]

@@ -221,9 +221,11 @@ impl std::fmt::Display for Nfs2Stat {
 
 /// NFSv2 file type.
 ///
-/// RFC 1094 S2.3.2 defines values 0-5. The Linux kernel header (nfs2.h)
-/// extends these with NF2SOCK (6), NF2BAD (7), and NF2FIFO (8), which a
-/// real Linux knfsd v2 server returns for socket and FIFO inodes.
+/// RFC 1094 S2.3.2 defines values 0-5. The Linux kernel header
+/// (`include/uapi/linux/nfs2.h`) extends these with NF2SOCK (6), NF2BAD (7)
+/// and NF2FIFO (8). The Linux server sends 6 for a socket. It never sends 8:
+/// a FIFO goes out as NFCHR with the device number [`NFS2_FIFO_DEV`], which
+/// is what [`Nfs2FileAttr::is_fifo`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u32)]
@@ -431,6 +433,26 @@ impl Nfs2FileAttr {
     /// Zero-valued attributes for error response branches where no attrs are on the wire.
     const fn zeroed() -> Self {
         Self { ftype: FType::NonFile, mode: 0, nlink: 0, uid: 0, gid: 0, size: 0, blocksize: 0, rdev: 0, blocks: 0, fsid: 0, fileid: 0, atime: Timeval { seconds: 0, useconds: 0 }, mtime: Timeval { seconds: 0, useconds: 0 }, ctime: Timeval { seconds: 0, useconds: 0 } }
+    }
+}
+
+/// The device number that marks an NFCHR entry as a FIFO: all ones.
+///
+/// NFSv2 has no file type for a FIFO (RFC 1094 sec. 2.3.2), so servers send
+/// one as a character device with this number, and clients turn it back. The
+/// Linux server writes all ones for everything that is not a device
+/// (`svcxdr_encode_fattr` in `fs/nfsd/nfsxdr.c`, whose type table maps a FIFO
+/// to NFCHR) and the Linux client reads the pair as a FIFO (`decode_fattr`
+/// in `fs/nfs/nfs2xdr.c`).
+pub const NFS2_FIFO_DEV: u32 = 0xFFFF_FFFF;
+
+impl Nfs2FileAttr {
+    /// Whether these are the attributes of a FIFO: the type 8 of the Linux
+    /// header, or the character device numbered [`NFS2_FIFO_DEV`] that
+    /// servers send in practice.
+    #[must_use]
+    pub const fn is_fifo(&self) -> bool {
+        matches!(self.ftype, FType::Fifo) || (matches!(self.ftype, FType::Character) && self.rdev == NFS2_FIFO_DEV)
     }
 }
 
@@ -1626,6 +1648,20 @@ mod tests {
         let mut repacked = Vec::new();
         _ = attr.pack(&mut repacked).unwrap();
         assert_eq!(repacked, GOLDEN);
+    }
+
+    /// A FIFO has no type of its own in RFC 1094: it arrives as a character
+    /// device with the device number all ones, and a real character device
+    /// does not.
+    #[test]
+    fn a_fifo_is_a_character_device_numbered_all_ones() {
+        let t = Timeval { seconds: 0, useconds: 0 };
+        let attrs = |ftype, rdev| Nfs2FileAttr { ftype, mode: 0o010_644, nlink: 1, uid: 0, gid: 0, size: 0, blocksize: 4096, rdev, blocks: 0, fsid: 1, fileid: 2, atime: t, mtime: t, ctime: t };
+        assert!(attrs(FType::Character, NFS2_FIFO_DEV).is_fifo());
+        assert!(attrs(FType::Fifo, 0).is_fifo());
+        assert!(!attrs(FType::Character, 0x0103).is_fifo());
+        assert!(!attrs(FType::Regular, NFS2_FIFO_DEV).is_fifo());
+        assert!(!attrs(FType::Socket, NFS2_FIFO_DEV).is_fifo());
     }
 
     /// Golden vector: `DirOpRes` error branch (RFC 1094 diropres union).
