@@ -31,6 +31,9 @@ pub const ROOT: [u8; 8] = 1u64.to_be_bytes();
 /// The file system the root is on.
 pub const ROOT_FSID: u64 = 7;
 
+/// How many times the test transport sends a call again when asked to.
+const RESENDS: u32 = 4;
+
 /// What the server does that a well-behaved client must cope with.
 #[derive(Clone, Copy, Debug)]
 pub struct Behaviour {
@@ -98,6 +101,10 @@ struct State {
     cookie_verf: [u8; 8],
     /// Calls left until one gets no reply; `None` when none is to fail.
     fail_in: Option<u32>,
+    /// Calls still to be answered `NFS3ERR_JUKEBOX`.
+    jukebox: u32,
+    /// Whether the call being served is one of them.
+    busy: bool,
 }
 
 /// The server. Clone-free: tests hold it in an `Arc` or borrow it.
@@ -123,7 +130,7 @@ impl Server {
     pub fn new(behaviour: Behaviour) -> Self {
         let mut nodes = BTreeMap::new();
         nodes.insert(1, Node { kind: Kind::Dir(BTreeMap::new()), parent: 1, mode: 0o755, uid: 0, gid: 0, nlink: 2, ctime: 1, create_verf: None, fsid: ROOT_FSID });
-        Self { state: Mutex::new(State { nodes, next_id: 2, clock: 1, behaviour, write_verf: [0x11; 8], cookie_verf: [0x22; 8], fail_in: None }), calls: Mutex::new(Vec::new()) }
+        Self { state: Mutex::new(State { nodes, next_id: 2, clock: 1, behaviour, write_verf: [0x11; 8], cookie_verf: [0x22; 8], fail_in: None, jukebox: 0, busy: false }), calls: Mutex::new(Vec::new()) }
     }
 
     /// The procedure numbers called so far, in order.
@@ -144,6 +151,12 @@ impl Server {
     /// Make the next call fail in the transport, with no reply at all.
     pub fn fail_next_rpc(&self) {
         self.fail_rpc_in(1);
+    }
+
+    /// Answer the next `calls` calls with `NFS3ERR_JUKEBOX` (RFC 1813
+    /// sec. 2.6): the request was started and is to be sent again later.
+    pub fn jukebox(&self, calls: u32) {
+        self.state.lock().unwrap().jukebox = calls;
     }
 
     /// Make the `calls`-th call from now fail in the transport.
@@ -200,6 +213,22 @@ impl RpcTransport for Server {
         self.serve(prog, vers, procedure, args)
     }
 
+    /// A transport with a resend policy: the call is made again, at once,
+    /// while the client's `again` says the reply asks for that.
+    async fn call_checked<C, R>(&self, prog: u32, vers: u32, procedure: u32, args: &C, again: fn(&R) -> bool) -> Result<R, Fault>
+    where
+        C: Pack + Send + Sync,
+        R: Unpack,
+    {
+        for _ in 0..RESENDS {
+            match self.serve(prog, vers, procedure, args) {
+                Ok(reply) if again(&reply) => {},
+                other => return other,
+            }
+        }
+        self.serve(prog, vers, procedure, args)
+    }
+
     async fn call_as<C, R>(&self, _cred: opaque_auth<'static>, prog: u32, vers: u32, procedure: u32, args: &C) -> Result<R, Fault>
     where
         C: Pack + Send + Sync,
@@ -233,6 +262,11 @@ impl State {
     /// The node a handle names: eight bytes, or it is not one of ours
     /// (`BADHANDLE`); a number we know, or the object is gone (`STALE`).
     fn id(&self, fh: &nfs_fh3) -> Result<u64, Refused> {
+        // Every procedure resolves a handle first, so this is where a server
+        // that is not ready refuses all of them alike.
+        if self.busy {
+            return Err(nfsstat3::NFS3ERR_JUKEBOX);
+        }
         let bytes: [u8; 8] = fh.data.as_ref().try_into().map_err(|_| nfsstat3::NFS3ERR_BADHANDLE)?;
         let id = u64::from_be_bytes(bytes);
         if self.nodes.contains_key(&id) { Ok(id) } else { Err(nfsstat3::NFS3ERR_STALE) }
@@ -339,6 +373,16 @@ impl State {
     }
 
     fn dispatch(&mut self, procedure: u32, request: &[u8]) -> Vec<u8> {
+        self.busy = procedure != 0 && self.jukebox > 0;
+        if self.busy {
+            self.jukebox -= 1;
+        }
+        let reply = self.serve(procedure, request);
+        self.busy = false;
+        reply
+    }
+
+    fn serve(&mut self, procedure: u32, request: &[u8]) -> Vec<u8> {
         match procedure {
             0 => encode(&Void),
             1 => self.getattr(&args(request)),
@@ -656,7 +700,7 @@ impl State {
     }
 
     fn readdirplus(&mut self, a: &READDIRPLUS3args) -> Vec<u8> {
-        if !self.behaviour.readdirplus {
+        if !self.behaviour.readdirplus && !self.busy {
             return encode(&READDIRPLUS3res::Err((nfsstat3::NFS3ERR_NOTSUPP, READDIRPLUS3resfail::default())));
         }
         encode(&match self.page(&a.dir, a.cookie, a.cookieverf) {

@@ -5,12 +5,24 @@
 //! struct.  Deliberately no retry, caching, or handle management: those are
 //! policy decisions the caller owns.
 //!
+//! One protocol fact is passed down to the transport, which may have such a
+//! policy: `NFS3ERR_JUKEBOX` asks for the request to be sent again later
+//! (RFC 1813 sec. 2.6). The procedures whose request can be sent twice
+//! without changing its outcome go out through
+//! [`RpcTransport::call_checked`] with that status named as the reply to
+//! repeat on. The others do not: MKDIR, SYMLINK, MKNOD, REMOVE, RMDIR, RENAME,
+//! LINK, a GUARDED CREATE and a guarded SETATTR report a different result the
+//! second time if the first attempt took effect after all (`NFS3ERR_EXIST`,
+//! `NFS3ERR_NOENT`, `NFS3ERR_NOT_SYNC`), so their JUKEBOX is the caller's to
+//! see. A transport without a retry policy sends every call once.
+//!
 //! [RFC 1813]: https://www.rfc-editor.org/rfc/rfc1813
 
 use crate::wire::{
     ACCESS3args, ACCESS3res, COMMIT3args, COMMIT3res, CREATE3args, CREATE3res, FSINFO3args, FSINFO3res, FSSTAT3args, FSSTAT3res, GETATTR3args, GETATTR3res, LINK3args, LINK3res, LOOKUP3args, LOOKUP3res, MKDIR3args, MKDIR3res, MKNOD3args, MKNOD3res, NFS_PROGRAM, PATHCONF3args, PATHCONF3res, PROGRAM,
     READ3args, READ3res, READDIR3args, READDIR3res, READDIRPLUS3args, READDIRPLUS3res, READLINK3args, READLINK3res, REMOVE3args, REMOVE3res, RENAME3args, RENAME3res, RMDIR3args, RMDIR3res, SETATTR3args, SETATTR3res, SYMLINK3args, SYMLINK3res, VERSION, WRITE3args, WRITE3res,
 };
+use crate::wire::{Nfs3Option, Nfs3Result, createhow3, nfsstat3};
 use onc_xdr::{Pack, Unpack, Void};
 
 use onc_rpc_client::RpcTransport;
@@ -61,7 +73,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn getattr(&self, args: &GETATTR3args) -> Result<GETATTR3res, T::Error> {
-        self.call::<GETATTR3args, GETATTR3res>(NFS_PROGRAM::NFSPROC3_GETATTR, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_GETATTR, args).await
     }
 
     /// `SETATTR` -- set file attributes (RFC 1813 sec. 3.3.2).
@@ -71,7 +83,12 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn setattr(&self, args: &SETATTR3args) -> Result<SETATTR3res, T::Error> {
-        self.call::<SETATTR3args, SETATTR3res>(NFS_PROGRAM::NFSPROC3_SETATTR, args).await
+        // Guarded, a second attempt would be refused with NFS3ERR_NOT_SYNC if
+        // the first had moved the ctime it is guarded by.
+        match args.guard {
+            Nfs3Option::None => self.call_resendable(NFS_PROGRAM::NFSPROC3_SETATTR, args).await,
+            _ => self.call::<SETATTR3args, SETATTR3res>(NFS_PROGRAM::NFSPROC3_SETATTR, args).await,
+        }
     }
 
     /// `LOOKUP` -- resolve one path component to a file handle
@@ -82,7 +99,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn lookup(&self, args: &LOOKUP3args<'_>) -> Result<LOOKUP3res, T::Error> {
-        self.call::<LOOKUP3args<'_>, LOOKUP3res>(NFS_PROGRAM::NFSPROC3_LOOKUP, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_LOOKUP, args).await
     }
 
     /// `ACCESS` -- ask which operations the caller may perform
@@ -97,7 +114,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn access(&self, args: &ACCESS3args) -> Result<ACCESS3res, T::Error> {
-        self.call::<ACCESS3args, ACCESS3res>(NFS_PROGRAM::NFSPROC3_ACCESS, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_ACCESS, args).await
     }
 
     /// `READLINK` -- read a symbolic link's target (RFC 1813 sec. 3.3.5).
@@ -107,7 +124,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn readlink(&self, args: &READLINK3args) -> Result<READLINK3res<'static>, T::Error> {
-        self.call::<READLINK3args, READLINK3res<'_>>(NFS_PROGRAM::NFSPROC3_READLINK, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_READLINK, args).await
     }
 
     /// `READ` -- read from a file (RFC 1813 sec. 3.3.6).
@@ -117,7 +134,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn read(&self, args: &READ3args) -> Result<READ3res<'static>, T::Error> {
-        self.call::<READ3args, READ3res<'_>>(NFS_PROGRAM::NFSPROC3_READ, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_READ, args).await
     }
 
     /// `WRITE` -- write to a file (RFC 1813 sec. 3.3.7).
@@ -127,7 +144,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn write(&self, args: &WRITE3args<'_>) -> Result<WRITE3res, T::Error> {
-        self.call::<WRITE3args<'_>, WRITE3res>(NFS_PROGRAM::NFSPROC3_WRITE, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_WRITE, args).await
     }
 
     /// `CREATE` -- create a regular file (RFC 1813 sec. 3.3.8).
@@ -137,7 +154,13 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn create(&self, args: &CREATE3args<'_>) -> Result<CREATE3res, T::Error> {
-        self.call::<CREATE3args<'_>, CREATE3res>(NFS_PROGRAM::NFSPROC3_CREATE, args).await
+        // UNCHECKED accepts a file that is already there, and EXCLUSIVE one
+        // made with the same verifier; GUARDED would answer NFS3ERR_EXIST to
+        // its own earlier attempt.
+        match args.how {
+            createhow3::GUARDED(_) => self.call::<CREATE3args<'_>, CREATE3res>(NFS_PROGRAM::NFSPROC3_CREATE, args).await,
+            _ => self.call_resendable(NFS_PROGRAM::NFSPROC3_CREATE, args).await,
+        }
     }
 
     /// `MKDIR` -- create a directory (RFC 1813 sec. 3.3.9).
@@ -218,7 +241,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn readdir(&self, args: &READDIR3args) -> Result<READDIR3res<'static>, T::Error> {
-        self.call::<READDIR3args, READDIR3res<'_>>(NFS_PROGRAM::NFSPROC3_READDIR, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_READDIR, args).await
     }
 
     /// `READDIRPLUS` -- list a directory with attributes and file handles
@@ -233,7 +256,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn readdirplus(&self, args: &READDIRPLUS3args) -> Result<READDIRPLUS3res<'static>, T::Error> {
-        self.call::<READDIRPLUS3args, READDIRPLUS3res<'_>>(NFS_PROGRAM::NFSPROC3_READDIRPLUS, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_READDIRPLUS, args).await
     }
 
     /// `FSSTAT` -- dynamic filesystem statistics, such as free space
@@ -244,7 +267,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn fsstat(&self, args: &FSSTAT3args) -> Result<FSSTAT3res, T::Error> {
-        self.call::<FSSTAT3args, FSSTAT3res>(NFS_PROGRAM::NFSPROC3_FSSTAT, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_FSSTAT, args).await
     }
 
     /// `FSINFO` -- static filesystem limits, such as maximum read and write
@@ -255,7 +278,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn fsinfo(&self, args: &FSINFO3args) -> Result<FSINFO3res, T::Error> {
-        self.call::<FSINFO3args, FSINFO3res>(NFS_PROGRAM::NFSPROC3_FSINFO, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_FSINFO, args).await
     }
 
     /// `PATHCONF` -- POSIX pathname limits for a filesystem object
@@ -266,7 +289,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn pathconf(&self, args: &PATHCONF3args) -> Result<PATHCONF3res, T::Error> {
-        self.call::<PATHCONF3args, PATHCONF3res>(NFS_PROGRAM::NFSPROC3_PATHCONF, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_PATHCONF, args).await
     }
 
     /// `COMMIT` -- flush previously written unstable data to stable storage
@@ -277,7 +300,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns the transport's error when the call gets no reply that decodes. A non-OK NFS status
     /// is not an error here: it arrives inside the `Ok` reply.
     pub async fn commit(&self, args: &COMMIT3args) -> Result<COMMIT3res, T::Error> {
-        self.call::<COMMIT3args, COMMIT3res>(NFS_PROGRAM::NFSPROC3_COMMIT, args).await
+        self.call_resendable(NFS_PROGRAM::NFSPROC3_COMMIT, args).await
     }
 
     /// Issue one NFSv3 procedure call against program 100003, version 3.
@@ -296,6 +319,24 @@ impl<T: RpcTransport> Nfs3Client<T> {
             tracing::debug!(procedure = %proc, error = %e, "NFSv3 call failed");
         })
     }
+
+    /// [`call`](Self::call) for a request that may be sent twice: the
+    /// transport is told that an `NFS3ERR_JUKEBOX` reply asks for that.
+    async fn call_resendable<C, Ok, Fail>(&self, proc: NFS_PROGRAM, args: &C) -> Result<Nfs3Result<Ok, Fail>, T::Error>
+    where
+        Nfs3Result<Ok, Fail>: Unpack,
+        C: Pack + Send + Sync,
+    {
+        self.transport.call_checked::<C, Nfs3Result<Ok, Fail>>(PROGRAM, VERSION, proc as u32, args, asks_again::<Ok, Fail>).await.inspect_err(|e| {
+            tracing::debug!(procedure = %proc, error = %e, "NFSv3 call failed");
+        })
+    }
+}
+
+/// Whether a reply is the server asking for the request again
+/// (`NFS3ERR_JUKEBOX`, RFC 1813 sec. 2.6).
+fn asks_again<Ok, Fail>(reply: &Nfs3Result<Ok, Fail>) -> bool {
+    matches!(reply, Nfs3Result::Err((nfsstat3::NFS3ERR_JUKEBOX, _)))
 }
 
 #[cfg(test)]

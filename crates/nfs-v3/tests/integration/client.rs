@@ -485,6 +485,72 @@ async fn a_bad_handle_and_a_stale_one_are_told_apart() {
     assert!(c.create_dir(&root(), "", mode(0o755)).await.expect_err("refused").is_permission_denied());
 }
 
+/// `NFS3ERR_JUKEBOX` asks for the request again (RFC 1813 sec. 2.6). The
+/// client tells the transport so for the procedures whose request can be sent
+/// twice without changing its outcome, and a transport with a resend policy,
+/// as the test server's is, then serves them. The others are sent once and
+/// their JUKEBOX is the caller's to see: had the first attempt taken effect
+/// after all, the second would report `EXIST`, `NOENT` or `NOT_SYNC` for the
+/// caller's own request.
+#[tokio::test]
+async fn jukebox_is_resent_only_where_that_is_safe() {
+    let c = client(Behaviour::default());
+    let file = c.create_file(&root(), "f", mode(0o644)).await.expect("create").expect("a handle");
+    c.create_symlink(&root(), "l", "f", mode(0o777)).await.expect("symlink");
+    let (link, _) = c.resolve(&root(), "l").await.expect("lookup");
+    let ctime = c.attrs(&file).await.expect("getattr").ctime;
+
+    // Answered JUKEBOX twice, then served: three calls of the same procedure.
+    macro_rules! resent {
+        ($procedure:expr, $call:expr) => {{
+            c.transport().clear_calls();
+            c.transport().jukebox(2);
+            let outcome = $call.await;
+            assert!(outcome.is_ok(), "procedure {}: {:?}", $procedure, outcome.err());
+            assert_eq!(c.transport().calls(), [$procedure; 3], "procedure {}", $procedure);
+        }};
+    }
+    resent!(1, c.attrs(&file));
+    resent!(2, c.set_attrs(&file, mode(0o640)));
+    resent!(3, c.resolve(&root(), "f"));
+    resent!(4, c.check_access(&file, access::READ));
+    resent!(5, c.read_link(&link));
+    resent!(6, c.read_at(&file, 0, 16));
+    resent!(7, c.write_at(&file, 0, b"data", WriteStable::FileSync));
+    resent!(8, c.create_file(&root(), "f", mode(0o644)));
+    resent!(8, c.create_file_exclusive(&root(), "x", [7; 8]));
+    resent!(16, c.list_names_page(&root(), 0, cookieverf3::default()));
+    resent!(17, c.list_dir_page(&root(), 0, cookieverf3::default()));
+    resent!(18, c.stat_fs(&root()));
+    resent!(19, c.info_fs(&root()));
+    resent!(20, c.path_conf(&root()));
+    resent!(21, c.commit_range(&file, 0, 0));
+
+    // Sent once, and the status passed on.
+    macro_rules! once {
+        ($procedure:expr, $call:expr) => {{
+            c.transport().clear_calls();
+            c.transport().jukebox(2);
+            assert_eq!(status($call.await), Nfs3Error::Jukebox, "procedure {}", $procedure);
+            assert_eq!(c.transport().calls(), [$procedure], "procedure {}", $procedure);
+            c.transport().jukebox(0);
+        }};
+    }
+    once!(2, c.set_attrs_guarded(&file, mode(0o600), ctime));
+    once!(8, c.create_file_guarded(&root(), "g", mode(0o644)));
+    once!(9, c.create_dir(&root(), "d", mode(0o755)));
+    once!(10, c.create_symlink(&root(), "l2", "f", mode(0o777)));
+    once!(11, c.make_node(&root(), "p", SpecialFile::Fifo, mode(0o600)));
+    once!(12, c.unlink(&root(), "f"));
+    once!(13, c.remove_dir(&root(), "d"));
+    once!(14, c.rename_entry(&root(), "f", &root(), "h"));
+    once!(15, c.hard_link(&file, &root(), "h"));
+    // Nothing the server refused took effect.
+    assert!(c.resolve(&root(), "f").await.is_ok());
+    assert!(c.resolve(&root(), "h").await.expect_err("never created").is_not_found());
+    assert!(Nfs3Error::Jukebox.is_transient());
+}
+
 /// A call that gets no reply is a transport failure and carries no status.
 #[tokio::test]
 async fn a_transport_failure_is_not_a_status() {
