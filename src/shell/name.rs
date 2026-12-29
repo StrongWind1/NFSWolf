@@ -319,7 +319,8 @@ mod tests {
     /// control character, and is plain text.
     #[test]
     fn every_name_round_trips() {
-        let mut names: Vec<Vec<u8>> = vec![b"caf\xe9".to_vec(), b"\xff\xfe".to_vec(), b"a\\b".to_vec(), b"\\x41".to_vec(), b"\\".to_vec(), b"\\\\".to_vec(), b"tab\there".to_vec(), b"\x1b[2Jowned\r\n".to_vec(), b"a/b\0c".to_vec(), "\u{9b}31m".as_bytes().to_vec(), b"trailing\\x4".to_vec(), Vec::new()];
+        let mut names: Vec<Vec<u8>> =
+            vec![b"caf\xe9".to_vec(), b"\xff\xfe".to_vec(), b"a\\b".to_vec(), b"\\x41".to_vec(), b"\\".to_vec(), b"\\\\".to_vec(), b"tab\there".to_vec(), b"\x1b[2Jowned\r\n".to_vec(), b"a/b\0c".to_vec(), "\u{9b}31m".as_bytes().to_vec(), b"trailing\\x4".to_vec(), Vec::new()];
         names.push((0..=255u8).collect());
         for raw in &names {
             for shown in [escape(raw), escape_typed(raw), escape_path(raw)] {
