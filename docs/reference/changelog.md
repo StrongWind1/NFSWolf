@@ -21,6 +21,12 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Resend on `NFS3ERR_JUKEBOX` in the pooled transport for every subcommand, for the requests that are safe to send twice; `RpcTransport::call_checked` carries the predicate
 - Classify escape probes by status instead of error text (an NFSv4 denial was never recognised), and stop reporting `root_squash`, "read-only" or "access denied" from a failed call
 - Make `escape`'s WebNFS and `NFSPROC_ROOT` seeds connect without MOUNT, and send a real multi-component LOOKUP in the NFSv2 public-handle check
+- Carry file names and link targets as bytes from the wire to the shell and the FUSE mount, over NFSv2, NFSv3 and NFSv4: a name that is not UTF-8 is shown and typed with `\xNN` escapes, and is no longer lost or mistaken for another
+- Name files saved by `get` and `get -r` by the remote name's bytes on Unix, and by a percent-encoded name elsewhere that no reserved character or device name survives
+- Breaking (`nfs-v2`): names and link targets are `Vec<u8>` in the wire types, and `readdir` returns `DirPage` with the `eof` flag; add `list_dir`, `write_all`, `readlink_raw`, `Nfs2SetAttr::UNCHANGED`, `Timeval::server_time` and `Nfs2FileAttr::is_fifo`
+- Breaking (`nfs-v4`): every `component4` and `linktext4` is `Vec<u8>`; `CreateType4::LnkRaw` is removed; add `readlink_raw`, `list_dir_raw`, `listxattrs_raw` and `raw_name` on `Nfs4DirEntry`
+- Fix NFSv2 over FUSE: `touch` set times to 1970, a truncate past 4 GiB was reported as done, a FIFO was listed as a character device 255:255, and device numbers past 255 were misread
+- Tell a refusal by its status in the NFSv2 and NFSv4 credential ladders, not by the error text
 - Check every `nfs-v2` encoding against the XDR of RFC 1094; bound NFSv2 tab completion against a server that never ends a listing
 - Check every `nfs-v3` and `nfs-mount` encoding against the XDR of RFC 1813 and RFC 1094 Appendix A, run the NFSv3 client end to end against an in-process server, and add live tests (`NFS_TEST_HOST`, `NFS_TEST_EXPORT`) that pass against Linux knfsd and, reading only, against Windows Server
 - List a directory with READDIR when an NFSv3 server answers READDIRPLUS with `NFS3ERR_NOTSUPP`, and start a listing over once after `NFS3ERR_BAD_COOKIE`

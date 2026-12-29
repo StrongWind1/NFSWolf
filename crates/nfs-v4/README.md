@@ -209,9 +209,15 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 | Type | Description |
 |------|-------------|
 | `Nfs4FileInfo` | Domain-level file attributes, each an `Option` (type, size, mode, `owner` / `owner_group` strings, link count, fileid, fsid, change, times) |
-| `Nfs4DirEntry` | Directory entry: name, cookie, optional file handle, optional `Nfs4FileInfo` |
+| `Nfs4DirEntry` | Directory entry: `name` (text for display) and `raw_name` (the bytes as sent), cookie, optional file handle, optional `Nfs4FileInfo` |
 | `Nfs4FileType` | File type enum (Regular, Directory, Symlink, BlockDev, CharDev, Socket, Fifo, NamedAttr, AttrDir) |
 | `ChangeInfo4` | Change info (before/after change IDs, atomicity flag) |
+
+### Names are bytes
+
+A `component4` is an `opaque<>` under its typedefs and a `linktext4` is one outright (RFC 7530 sec. 2.1). Servers that do not limit names to UTF-8 are "very common" and treat them as uninterpreted bytes (sec. 12.3); they are told to leave a name as received and to compare names octet by octet (sec. 12.8). A server that does limit names to UTF-8 may answer `NFS4ERR_INVAL` to one that is not (sec. 12.7). So every name and link target in `ArgOp`, `ResOpData` and the callback types is a `Vec<u8>`, and every client and `CompoundBuilder` method that takes a name takes any byte string, `&str` included.
+
+The methods that return names for display (`readlink`, `list_dir`, `listxattrs`, and `Nfs4DirEntry::name`) replace invalid UTF-8 with U+FFFD. To act on a listed entry, use the bytes: `Nfs4DirEntry::raw_name`, `readlink_raw`, `list_dir_raw`, `listxattrs_raw`. Owner and group strings, tags, network addresses and server names stay text.
 
 ### Constants
 

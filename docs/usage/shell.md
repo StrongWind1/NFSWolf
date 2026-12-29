@@ -112,6 +112,32 @@ The ladder prunes itself based on mode bits: if `mode & 0o007 == 0`, the observe
 
 Tab completion works for both command names and remote file/directory paths. The shell maintains a directory cache that is refreshed after every `cd`, so Tab produces accurate results without an extra round trip on the first press.
 
+### Names that are not text
+
+A file name on an NFS server is a string of bytes. NFSv2 and NFSv3 name no character set for it, and NFSv4, which prefers UTF-8, lets a server accept names that are not (RFC 7530 sec. 12.8). A share that was filled from Latin-1 or Shift-JIS clients holds names that are not valid UTF-8, and a hostile server can send names with terminal control sequences in them.
+
+The shell keeps every name as the bytes the server sent and has one text form for showing and typing them:
+
+| In the name | Shown and typed as |
+|-------------|--------------------|
+| Printable UTF-8 | itself |
+| A backslash | `\\` |
+| A control character, a byte that is not valid UTF-8, or a `/` inside a name | `\xNN`, one per byte |
+
+```text
+nfswolf:/> ls
+-rw-r--r--   1000   1000   12  2026-12-29 15:25:28  caf\xe9.txt
+-rw-r--r--   1000   1000   12  2026-12-29 15:25:28  my file
+nfswolf:/> cat caf\xe9.txt
+nfswolf:/> mv my\x20file renamed
+```
+
+Nothing else is an escape: a backslash followed by anything but `\` or `xNN` is a backslash. Commands that take one path read the rest of the line, so a space in a name needs no escape there; commands that take two paths split on white space, so write the space as `\x20`. Tab completion inserts names in this form, spaces included. The same form works in `-c` commands and scripts.
+
+`get` and `get -r` save a file under the remote name's own bytes on Unix. On other systems the local name is percent-encoded so that no reserved character, trailing dot or device name reaches the local file system. The FUSE mount (`nfswolf mount`) passes names between the kernel and the server untouched.
+
+Export paths are still text. An export whose path is not UTF-8 is listed with replacement characters by `scan` and `analyze` and cannot be named on the command line; reach it with `--handle`.
+
 ### Readline key bindings
 
 Standard readline key bindings are supported: Ctrl-A (beginning of line), Ctrl-E (end of line), Ctrl-R (reverse history search), Ctrl-W (delete word), up/down arrow (history navigation).
