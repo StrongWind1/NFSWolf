@@ -650,13 +650,13 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
                 if count >= MAX_CHILDREN_PER_EXPORT {
                     break;
                 }
-                if entry.name == "." || entry.name == ".." {
+                if entry.name == b"." || entry.name == b".." {
                     continue;
                 }
                 stealth.wait().await;
                 if let Ok((child, _)) = v2_client.lookup(&v2_fh, &entry.name).await {
                     let child_fh = FileHandle::from_bytes(&child.0);
-                    let label = format!("READDIR+LOOKUP v2 child '{}' from {export_path}", entry.name);
+                    let label = format!("READDIR+LOOKUP v2 child '{}' from {export_path}", crate::shell::name::escape(&entry.name));
                     if seen.insert(child_fh.as_bytes().to_vec()) {
                         seeds.push(EscapeSeed { handle: child_fh, source: label, is_root: false, nfs_version: Some(2) });
                     }
@@ -1184,7 +1184,9 @@ async fn list_tree_top_children(tt: &VerifiedTreeTop, addr: SocketAddr, export: 
         let v2_fh = nfs_v2::wire::Nfs2FileHandle::from_bytes(fh.as_bytes());
         stealth.wait().await;
         if let Ok(entries) = v2.readdir(&v2_fh, 0, 8192).await {
-            return entries.iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name.clone()).collect();
+            // These names are only matched against the well-known ones of a
+            // root file system, so text is enough.
+            return entries.iter().filter(|e| e.name != b"." && e.name != b"..").map(|e| String::from_utf8_lossy(&e.name).into_owned()).collect();
         }
     }
 

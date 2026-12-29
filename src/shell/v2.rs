@@ -6,7 +6,7 @@ use nfs_v2::wire::{FHSIZE, FType, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr};
 
 use crate::proto::nfs2::{Nfs2Client, PooledNfs2 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation, utf8_name};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
 
@@ -98,7 +98,6 @@ fn v2err_to_anyhow<E: std::fmt::Display>(e: &nfs_v2::Nfs2Error<E>) -> anyhow::Er
 
 impl ShellOps for V2Ops {
     async fn lookup(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
-        let name = utf8_name(name)?;
         // LOOKUP needs search permission on `dir`: escalate like any refusal.
         let v2dir = to_v2_fh(dir);
         let (fh, attrs) = try_with_escalation(
@@ -109,7 +108,7 @@ impl ShellOps for V2Ops {
             is_v2_acces,
             |id| {
                 let c = self.make_v2(&id);
-                let name = name.to_owned();
+                let name = name.to_vec();
                 async move { c.lookup(&v2dir, &name).await.map_err(|e| v2err_to_anyhow(&e)) }
             },
             "NFS2ERR_ACCES: lookup denied (exhausted credential ladder)",
@@ -193,7 +192,6 @@ impl ShellOps for V2Ops {
     }
 
     async fn create_file(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
-        let name = utf8_name(name)?;
         // Size 0 truncates a file that already exists: CREATE applies the
         // attributes to it (RFC 1094 sec. 2.2.10).
         let attrs = Nfs2SetAttr { size: 0, ..v2_sattr_mode(mode) };
@@ -202,37 +200,29 @@ impl ShellOps for V2Ops {
     }
 
     async fn mkdir(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
-        let name = utf8_name(name)?;
         let attrs = v2_sattr_mode(mode);
         let (fh, _) = self.client.mkdir(&to_v2_fh(dir), name, &attrs).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(from_v2_fh(&fh))
     }
 
     async fn remove(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
         self.client.remove(&to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn rmdir(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
         self.client.rmdir(&to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn rename(&self, from_dir: &ShellHandle, from: &[u8], to_dir: &ShellHandle, to: &[u8]) -> anyhow::Result<()> {
-        let from = utf8_name(from)?;
-        let to = utf8_name(to)?;
         self.client.rename(&to_v2_fh(from_dir), from, &to_v2_fh(to_dir), to).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn symlink(&self, dir: &ShellHandle, name: &[u8], target: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
-        let target = utf8_name(target)?;
         let attrs = v2_sattr_mode(0o777);
         self.client.symlink(&to_v2_fh(dir), name, target, &attrs).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
         self.client.link(&to_v2_fh(fh), &to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
@@ -244,7 +234,7 @@ impl ShellOps for V2Ops {
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<Vec<u8>> {
-        self.client.readlink(&to_v2_fh(fh)).await.map(String::into_bytes).map_err(|e| v2err_to_anyhow(&e))
+        self.client.readlink_raw(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
@@ -402,7 +392,7 @@ async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Resul
             Ok((fh, attrs)) => (Some(v2_info(&attrs)), Some(from_v2_fh(&fh))),
             Err(_) => (None, None),
         };
-        result.push(ShellEntry::new(e.name.clone().into_bytes(), info, handle));
+        result.push(ShellEntry::new(e.name.clone(), info, handle));
     }
     Ok(result)
 }
@@ -443,7 +433,7 @@ async fn v2_readdir_all_names(client: &Nfs2Client, dir: &Nfs2FileHandle) -> Vec<
         let Ok(entries) = client.readdir(dir, cookie, 4096).await else { break };
         let Some(next) = entries.last().map(|e| e.cookie) else { break };
         seen = seen.saturating_add(entries.len());
-        names.extend(entries.into_iter().map(|e| e.name.into_bytes()).filter(|name| name != b"." && name != b".."));
+        names.extend(entries.into_iter().map(|e| e.name).filter(|name| name != b"." && name != b".."));
         if next == cookie || seen >= MAX_COMPLETION_ENTRIES {
             break;
         }
@@ -465,9 +455,17 @@ impl crate::shell::complete::RemoteCompleter for V2RemoteCompleter {
 
     fn resolve_path(&self, start: &[u8], components: &[Vec<u8>]) -> Option<Vec<u8>> {
         let client = Arc::clone(&self.client);
-        let fh = Nfs2FileHandle::from_bytes(start);
-        let path = components.iter().map(|c| std::str::from_utf8(c)).collect::<Result<Vec<_>, _>>().ok()?.join("/");
-        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.lookup_path(&fh, &path).await.ok().map(|(fh, _)| fh.0.to_vec()) }))
+        let mut fh = Nfs2FileHandle::from_bytes(start);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                // One LOOKUP per component, each sent whole: a component may
+                // hold a `/` that the typed path wrote as an escape.
+                for component in components {
+                    fh = client.lookup(&fh, component).await.ok()?.0;
+                }
+                Some(fh.0.to_vec())
+            })
+        })
     }
 }
 

@@ -124,12 +124,12 @@ fn readlink() {
     // each amount of padding, and the longest the RFC allows (`MAXPATHLEN`,
     // sec. 3.5).
     let (v, res) = good::<readlinkres>("NFSPROC_READLINK", &[], |r| r.status);
-    assert_eq!(res.data, v.string("data"));
+    assert_eq!(res.data, v.bytes("data"));
     v.finish();
     for target in [String::new(), "/".to_owned(), "/a".to_owned(), "/ab".to_owned(), "../caf\u{e9}".to_owned(), "t".repeat(MAXPATHLEN)] {
         let (v, res) = good::<readlinkres>("NFSPROC_READLINK", &[("data", &format!("str:{target}"))], |r| r.status);
-        assert_eq!(res.data, target);
-        assert_eq!(res.data, v.string("data"));
+        assert_eq!(res.data, target.as_bytes());
+        assert_eq!(res.data, v.bytes("data"));
         v.finish();
     }
     fails::<readlinkres>("NFSPROC_READLINK", |r| r.status);
@@ -201,7 +201,7 @@ fn entries_eq(v: &Vector, res: &readdirres) -> usize {
     while v.present(&path) {
         let entry = entries.next().expect("an entry the reference sent");
         assert_eq!(entry.fileid, v.u32(&at(&path, "fileid")), "{path}.fileid");
-        assert_eq!(entry.name, v.string(&at(&path, "name")), "{path}.name");
+        assert_eq!(entry.name, v.bytes(&at(&path, "name")), "{path}.name");
         assert_eq!(entry.cookie, cookie(v, &at(&path, "cookie")), "{path}.cookie");
         path.push_str(".nextentry");
         count += 1;
@@ -249,29 +249,27 @@ fn statfs() {
     fails::<StatFsRes>("NFSPROC_STATFS", |r| r.status);
 }
 
-/// What this suite cannot show to be right. A `filename` and a `path` are
-/// strings of bytes on the wire (sec. 2.3.7 and 2.3.8), and a server sends
-/// whatever bytes its file system holds. The crate keeps both as `String`
-/// and decodes them with `onc_xdr::unpack_string`, which replaces bytes that
-/// are not UTF-8: such a name is not the name the server sent, and it does
-/// not encode back to it. Every other test here uses names that are UTF-8.
+/// A `filename` and a `path` are strings of bytes on the wire (sec. 2.3.7
+/// and 2.3.8), and a server sends whatever bytes its file system holds. A
+/// name that is not UTF-8 is decoded as the bytes it is, and encodes back to
+/// the reply it came from.
 #[test]
-fn a_name_that_is_not_utf8_is_replaced_not_kept() {
+fn a_name_that_is_not_utf8_is_kept() {
     // "caf" and 0xE9: an e-acute in Latin-1, and not UTF-8.
     let v = result("NFSPROC_READDIR", &[("readdirok.entries.name", "hex:636166e9"), ("readdirok.entries.nextentry.?", "0")]);
     let (res, used) = readdirres::unpack(&mut Cursor::new(&v.bytes)).expect("unpack");
     assert_eq!(used, v.bytes.len());
-    assert_eq!(res.entries[0].name, "caf\u{fffd}");
-    assert_ne!(res.entries[0].name.as_bytes(), v.bytes("readdirok.entries.name"));
+    assert_eq!(res.entries[0].name, b"caf\xe9");
+    assert_eq!(res.entries[0].name, v.bytes("readdirok.entries.name"));
     let mut again = Vec::new();
     res.pack(&mut again).expect("pack");
-    assert_ne!(again, v.bytes);
+    assert_eq!(again, v.bytes);
 
     let v = result("NFSPROC_READLINK", &[("data", "hex:2f746d702fe9ff")]);
     let (res, used) = readlinkres::unpack(&mut Cursor::new(&v.bytes)).expect("unpack");
     assert_eq!(used, v.bytes.len());
-    assert_eq!(res.data, "/tmp/\u{fffd}\u{fffd}");
-    assert_ne!(res.data.as_bytes(), v.bytes("data"));
+    assert_eq!(res.data, b"/tmp/\xe9\xff");
+    assert_eq!(res.data, v.bytes("data"));
 }
 
 // ---------------------------------------------------------------------------

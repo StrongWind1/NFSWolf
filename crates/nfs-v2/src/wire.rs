@@ -502,6 +502,27 @@ impl Unpack for Nfs2SetAttr {
     }
 }
 
+// --- Names ---
+
+// A `filename` and a `path` are XDR strings (RFC 1094 sec. 2.3.7 and 2.3.8),
+// and an XDR string is a counted run of bytes (RFC 4506 sec. 4.11). The RFC
+// names no character set, and a server sends whatever bytes its file system
+// holds, so both are kept as bytes: text would lose the ones that are not
+// UTF-8, and the name sent back would be a different name.
+
+fn name_packed_size(name: &[u8]) -> usize {
+    Opaque::borrowed(name).packed_size()
+}
+
+fn pack_name(name: &[u8], out: &mut impl Write) -> onc_xdr::Result<usize> {
+    Opaque::borrowed(name).pack(out)
+}
+
+fn unpack_name(input: &mut impl Read) -> onc_xdr::Result<(Vec<u8>, usize)> {
+    let (name, n) = Opaque::unpack(input)?;
+    Ok((name.into_owned(), n))
+}
+
 // --- Directory operation types ---
 
 /// Arguments for LOOKUP and CREATE (fhandle + filename).
@@ -509,23 +530,23 @@ impl Unpack for Nfs2SetAttr {
 pub struct DirOpArgs {
     /// Parent directory handle.
     pub dir: Nfs2FileHandle,
-    /// Filename within the directory.
-    pub name: String,
+    /// Filename within the directory, as the bytes to send.
+    pub name: Vec<u8>,
 }
 
 impl Pack for DirOpArgs {
     fn packed_size(&self) -> usize {
-        FHSIZE + onc_xdr::string_packed_size(&self.name)
+        FHSIZE + name_packed_size(&self.name)
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.dir.pack(out)? + onc_xdr::pack_string(&self.name, out)?)
+        Ok(self.dir.pack(out)? + pack_name(&self.name, out)?)
     }
 }
 
 impl Unpack for DirOpArgs {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let (dir, n0) = Nfs2FileHandle::unpack(input)?;
-        let (name, n1) = onc_xdr::unpack_string(input)?;
+        let (name, n1) = unpack_name(input)?;
         Ok((Self { dir, name }, n0 + n1))
     }
 }
@@ -770,8 +791,8 @@ impl Unpack for ReaddirArgs {
 pub struct ReaddirEntry {
     /// Inode number.
     pub fileid: u32,
-    /// File name.
-    pub name: String,
+    /// File name, as the bytes the server sent.
+    pub name: Vec<u8>,
     /// Cookie for resuming enumeration after this entry.
     pub cookie: u32,
 }
@@ -779,7 +800,7 @@ pub struct ReaddirEntry {
 impl Unpack for ReaddirEntry {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let (fileid, n0) = u32::unpack(input)?;
-        let (name, n1) = onc_xdr::unpack_string(input)?;
+        let (name, n1) = unpack_name(input)?;
         let (cookie, n2) = u32::unpack(input)?;
         Ok((Self { fileid, name, cookie }, n0 + n1 + n2))
     }
@@ -787,10 +808,10 @@ impl Unpack for ReaddirEntry {
 
 impl Pack for ReaddirEntry {
     fn packed_size(&self) -> usize {
-        4 + onc_xdr::string_packed_size(&self.name) + 4
+        4 + name_packed_size(&self.name) + 4
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.fileid.pack(out)? + onc_xdr::pack_string(&self.name, out)? + self.cookie.pack(out)?)
+        Ok(self.fileid.pack(out)? + pack_name(&self.name, out)? + self.cookie.pack(out)?)
     }
 }
 
@@ -950,23 +971,24 @@ impl Unpack for linkargs {
 #[derive(Debug)]
 pub struct symlinkargs {
     pub from: DirOpArgs,
-    pub target: String,
+    /// The link's target, as the bytes to store.
+    pub target: Vec<u8>,
     pub attrs: Nfs2SetAttr,
 }
 
 impl Pack for symlinkargs {
     fn packed_size(&self) -> usize {
-        self.from.packed_size() + onc_xdr::string_packed_size(&self.target) + self.attrs.packed_size()
+        self.from.packed_size() + name_packed_size(&self.target) + self.attrs.packed_size()
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.from.pack(out)? + onc_xdr::pack_string(&self.target, out)? + self.attrs.pack(out)?)
+        Ok(self.from.pack(out)? + pack_name(&self.target, out)? + self.attrs.pack(out)?)
     }
 }
 
 impl Unpack for symlinkargs {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let (from, n0) = DirOpArgs::unpack(input)?;
-        let (target, n1) = onc_xdr::unpack_string(input)?;
+        let (target, n1) = unpack_name(input)?;
         let (attrs, n2) = Nfs2SetAttr::unpack(input)?;
         Ok((Self { from, target, attrs }, n0 + n1 + n2))
     }
@@ -976,7 +998,8 @@ impl Unpack for symlinkargs {
 #[derive(Debug)]
 pub struct readlinkres {
     pub status: Nfs2Stat,
-    pub data: String,
+    /// The link's target, as the bytes the server holds.
+    pub data: Vec<u8>,
 }
 
 impl Unpack for readlinkres {
@@ -985,23 +1008,23 @@ impl Unpack for readlinkres {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let (status, n0) = Nfs2Stat::unpack(input)?;
         if status != Nfs2Stat::Ok {
-            return Ok((Self { status, data: String::new() }, n0));
+            return Ok((Self { status, data: Vec::new() }, n0));
         }
-        let (data, n1) = onc_xdr::unpack_string(input)?;
+        let (data, n1) = unpack_name(input)?;
         Ok((Self { status, data }, n0 + n1))
     }
 }
 
 impl Pack for readlinkres {
     fn packed_size(&self) -> usize {
-        if self.status == Nfs2Stat::Ok { 4 + onc_xdr::string_packed_size(&self.data) } else { 4 }
+        if self.status == Nfs2Stat::Ok { 4 + name_packed_size(&self.data) } else { 4 }
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
         let n = self.status.pack(out)?;
         if self.status != Nfs2Stat::Ok {
             return Ok(n);
         }
-        Ok(n + onc_xdr::pack_string(&self.data, out)?)
+        Ok(n + pack_name(&self.data, out)?)
     }
 }
 
@@ -1255,7 +1278,7 @@ mod tests {
 
     #[test]
     fn diropargs_pack_includes_handle_and_string() {
-        let args = DirOpArgs { dir: Nfs2FileHandle::from_bytes(&[0; 32]), name: "test".to_owned() };
+        let args = DirOpArgs { dir: Nfs2FileHandle::from_bytes(&[0; 32]), name: b"test".to_vec() };
         let mut buf = Vec::new();
         let n = args.pack(&mut buf).unwrap();
         // 32 (handle) + 4 (string len) + 4 (data "test") = 40 bytes

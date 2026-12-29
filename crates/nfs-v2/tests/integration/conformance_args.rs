@@ -51,9 +51,14 @@ fn name_in_a_directory(procedure_name: &str) {
     for name in names() {
         let v = arguments(procedure_name, &[("name", &format!("str:{name}"))]);
         let args = dirop(&v, "");
-        assert_eq!(args.name, name);
+        assert_eq!(args.name, name.as_bytes());
         check(&v, &args);
     }
+    // A name is bytes (sec. 2.3.7): one that is not UTF-8 is sent as it is.
+    let v = arguments(procedure_name, &[("name", "hex:636166e9ff")]);
+    let args = dirop(&v, "");
+    assert_eq!(args.name, b"caf\xe9\xff");
+    check(&v, &args);
 }
 
 /// CREATE and MKDIR take a `createargs` (sec. 2.2.10 and 2.2.15).
@@ -156,13 +161,19 @@ fn symlink() {
     // The default target is two bytes, so it is padded; then an empty one
     // and the longest the RFC allows (`MAXPATHLEN`, sec. 3.5).
     let v = arguments("NFSPROC_SYMLINK", &[]);
-    check(&v, &symlinkargs { from: dirop(&v, "from"), target: v.string("to"), attrs: sattr(&v, "attributes") });
+    check(&v, &symlinkargs { from: dirop(&v, "from"), target: v.bytes("to"), attrs: sattr(&v, "attributes") });
     for target in [String::new(), "t".repeat(MAXPATHLEN)] {
         let v = arguments("NFSPROC_SYMLINK", &[("to", &format!("str:{target}"))]);
-        let args = symlinkargs { from: dirop(&v, "from"), target: v.string("to"), attrs: sattr(&v, "attributes") };
-        assert_eq!(args.target, target);
+        let args = symlinkargs { from: dirop(&v, "from"), target: v.bytes("to"), attrs: sattr(&v, "attributes") };
+        assert_eq!(args.target, target.as_bytes());
         check(&v, &args);
     }
+    // A target is a `path`, which the server stores without reading it
+    // (sec. 2.3.8): bytes that are not UTF-8 go out as they are.
+    let v = arguments("NFSPROC_SYMLINK", &[("to", "hex:2f746d702fe9ff")]);
+    let args = symlinkargs { from: dirop(&v, "from"), target: v.bytes("to"), attrs: sattr(&v, "attributes") };
+    assert_eq!(args.target, b"/tmp/\xe9\xff");
+    check(&v, &args);
 }
 
 #[test]
@@ -199,7 +210,7 @@ fn statfs() {
 #[test]
 fn a_name_and_data_over_the_rfcs_sizes_are_encoded_as_given() {
     let handle = Nfs2FileHandle([0xAB; 32]);
-    let args = DirOpArgs { dir: handle, name: "n".repeat(MAXNAMLEN + 1) };
+    let args = DirOpArgs { dir: handle, name: vec![b'n'; MAXNAMLEN + 1] };
     let mut buf = Vec::new();
     args.pack(&mut buf).expect("pack");
     assert_eq!(buf.len(), 32 + 4 + 256);

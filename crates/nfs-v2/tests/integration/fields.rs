@@ -55,7 +55,7 @@ pub fn sattr(v: &Vector, path: &str) -> Nfs2SetAttr {
 }
 
 pub fn dirop(v: &Vector, path: &str) -> DirOpArgs {
-    DirOpArgs { dir: fh(v, &at(path, "dir")), name: v.string(&at(path, "name")) }
+    DirOpArgs { dir: fh(v, &at(path, "dir")), name: v.bytes(&at(path, "name")) }
 }
 
 pub fn time_eq(v: &Vector, path: &str, t: Timeval) {
