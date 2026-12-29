@@ -28,6 +28,9 @@ use crate::spec::spec;
 /// The root directory's handle.
 pub const ROOT: [u8; 8] = 1u64.to_be_bytes();
 
+/// The file system the root is on.
+pub const ROOT_FSID: u64 = 7;
+
 /// What the server does that a well-behaved client must cope with.
 #[derive(Clone, Copy, Debug)]
 pub struct Behaviour {
@@ -46,11 +49,21 @@ pub struct Behaviour {
     /// How many times a continued directory listing is refused with
     /// `NFS3ERR_BAD_COOKIE`, as if the directory had changed (sec. 3.3.16).
     pub bad_cookies: u32,
+    /// A name that is created as the root of another file system mounted
+    /// there. READDIRPLUS sends such an entry with neither attributes nor a
+    /// handle, as the Linux server does for a mount point, and LOOKUP answers
+    /// with the mounted file system's root: another `fsid`.
+    pub mount_point: Option<&'static str>,
+    /// Whether a LOOKUP reply carries the object's attributes. They are a
+    /// `post_op_attr`, which a server may leave out (sec. 3.3.3).
+    pub lookup_attrs: bool,
+    /// A name whose LOOKUP is refused with `NFS3ERR_ACCES`.
+    pub deny_lookup: Option<&'static str>,
 }
 
 impl Default for Behaviour {
     fn default() -> Self {
-        Self { readdirplus: true, plus_details: true, page: 3, max_read: usize::MAX, max_write: usize::MAX, bad_cookies: 0 }
+        Self { readdirplus: true, plus_details: true, page: 3, max_read: usize::MAX, max_write: usize::MAX, bad_cookies: 0, mount_point: None, lookup_attrs: true, deny_lookup: None }
     }
 }
 
@@ -72,6 +85,8 @@ struct Node {
     ctime: u32,
     /// The verifier of the exclusive CREATE that made the file.
     create_verf: Option<[u8; 8]>,
+    /// The file system the object is on.
+    fsid: u64,
 }
 
 struct State {
@@ -81,7 +96,8 @@ struct State {
     behaviour: Behaviour,
     write_verf: [u8; 8],
     cookie_verf: [u8; 8],
-    fail_rpc: bool,
+    /// Calls left until one gets no reply; `None` when none is to fail.
+    fail_in: Option<u32>,
 }
 
 /// The server. Clone-free: tests hold it in an `Arc` or borrow it.
@@ -106,8 +122,8 @@ impl std::error::Error for Fault {}
 impl Server {
     pub fn new(behaviour: Behaviour) -> Self {
         let mut nodes = BTreeMap::new();
-        nodes.insert(1, Node { kind: Kind::Dir(BTreeMap::new()), parent: 1, mode: 0o755, uid: 0, gid: 0, nlink: 2, ctime: 1, create_verf: None });
-        Self { state: Mutex::new(State { nodes, next_id: 2, clock: 1, behaviour, write_verf: [0x11; 8], cookie_verf: [0x22; 8], fail_rpc: false }), calls: Mutex::new(Vec::new()) }
+        nodes.insert(1, Node { kind: Kind::Dir(BTreeMap::new()), parent: 1, mode: 0o755, uid: 0, gid: 0, nlink: 2, ctime: 1, create_verf: None, fsid: ROOT_FSID });
+        Self { state: Mutex::new(State { nodes, next_id: 2, clock: 1, behaviour, write_verf: [0x11; 8], cookie_verf: [0x22; 8], fail_in: None }), calls: Mutex::new(Vec::new()) }
     }
 
     /// The procedure numbers called so far, in order.
@@ -127,7 +143,12 @@ impl Server {
 
     /// Make the next call fail in the transport, with no reply at all.
     pub fn fail_next_rpc(&self) {
-        self.state.lock().unwrap().fail_rpc = true;
+        self.fail_rpc_in(1);
+    }
+
+    /// Make the `calls`-th call from now fail in the transport.
+    pub fn fail_rpc_in(&self, calls: u32) {
+        self.state.lock().unwrap().fail_in = Some(calls);
     }
 
     /// Check a call against RFC 1813 and serve it: `None` when the test
@@ -146,8 +167,11 @@ impl Server {
         }
         self.calls.lock().unwrap().push(procedure);
         let mut state = self.state.lock().unwrap();
-        if std::mem::take(&mut state.fail_rpc) {
-            return (p.name.clone(), None);
+        if let Some(left) = state.fail_in {
+            state.fail_in = (left > 1).then(|| left - 1);
+            if left <= 1 {
+                return (p.name.clone(), None);
+            }
         }
         let reply = state.dispatch(procedure, &request);
         drop(state);
@@ -232,7 +256,7 @@ impl State {
             Kind::Symlink(target) => (ftype3::NF3LNK, target.len() as u64, specdata3::default()),
             Kind::Special(kind, dev) => (*kind, 0, *dev),
         };
-        fattr3 { type_, mode: n.mode, nlink: n.nlink, uid: n.uid, gid: n.gid, size, used: size, rdev, fsid: 7, fileid: id, atime: time(n.ctime), mtime: time(n.ctime), ctime: time(n.ctime) }
+        fattr3 { type_, mode: n.mode, nlink: n.nlink, uid: n.uid, gid: n.gid, size, used: size, rdev, fsid: n.fsid, fileid: id, atime: time(n.ctime), mtime: time(n.ctime), ctime: time(n.ctime) }
     }
 
     fn post(&self, id: u64) -> post_op_attr {
@@ -292,7 +316,11 @@ impl State {
         self.next_id += 1;
         let nlink = if matches!(kind, Kind::Dir(_)) { 2 } else { 1 };
         self.clock += 1;
-        self.nodes.insert(id, Node { kind, parent: dir, mode, uid: 0, gid: 0, nlink, ctime: self.clock, create_verf: None });
+        // A new object is on its directory's file system, unless its name is
+        // the one that stands for a file system mounted there.
+        let mounted = self.behaviour.mount_point.is_some_and(|mount| mount.as_bytes() == name);
+        let fsid = if mounted { self.node(dir).fsid + 1 } else { self.node(dir).fsid };
+        self.nodes.insert(id, Node { kind, parent: dir, mode, uid: 0, gid: 0, nlink, ctime: self.clock, create_verf: None, fsid });
         self.dir_mut(dir).insert(name.to_vec(), id);
         self.touch(dir);
         id
@@ -366,8 +394,11 @@ impl State {
             Ok(id) => id,
             Err(status) => return encode(&LOOKUP3res::Err((status, LOOKUP3resfail::default()))),
         };
+        if self.behaviour.deny_lookup.is_some_and(|name| name.as_bytes() == a.what.name.as_ref()) {
+            return encode(&LOOKUP3res::Err((nfsstat3::NFS3ERR_ACCES, LOOKUP3resfail { dir_attributes: self.post(dir) })));
+        }
         encode(&match self.child(dir, a.what.name.as_ref()) {
-            Ok(id) => LOOKUP3res::Ok(LOOKUP3resok { object: handle(id), obj_attributes: self.post(id), dir_attributes: self.post(dir) }),
+            Ok(id) => LOOKUP3res::Ok(LOOKUP3resok { object: handle(id), obj_attributes: if self.behaviour.lookup_attrs { self.post(id) } else { Nfs3Option::None }, dir_attributes: self.post(dir) }),
             Err(status) => LOOKUP3res::Err((status, LOOKUP3resfail { dir_attributes: self.post(dir) })),
         })
     }
@@ -630,10 +661,15 @@ impl State {
         }
         encode(&match self.page(&a.dir, a.cookie, a.cookieverf) {
             Ok((dir, page, eof)) => {
-                let details = self.behaviour.plus_details;
+                let here = self.node(dir).fsid;
                 let entries = page
                     .into_iter()
-                    .map(|(name, id, cookie)| entryplus3 { fileid: id, name: filename3(Opaque::owned(name)), cookie, name_attributes: if details { self.post(id) } else { Nfs3Option::None }, name_handle: if details { Nfs3Option::Some(handle(id)) } else { Nfs3Option::None } })
+                    .map(|(name, id, cookie)| {
+                        // An entry on another file system is a mount point,
+                        // and is sent bare whatever the rest look like.
+                        let details = self.behaviour.plus_details && self.node(id).fsid == here;
+                        entryplus3 { fileid: id, name: filename3(Opaque::owned(name)), cookie, name_attributes: if details { self.post(id) } else { Nfs3Option::None }, name_handle: if details { Nfs3Option::Some(handle(id)) } else { Nfs3Option::None } }
+                    })
                     .collect();
                 READDIRPLUS3res::Ok(READDIRPLUS3resok { dir_attributes: self.post(dir), cookieverf: cookieverf3(self.cookie_verf), reply: dirlistplus3 { entries: List(entries), eof } })
             },

@@ -8,10 +8,10 @@
 //! checked by the server against the RFC's XDR before it is served.
 
 use nfs_v3::wire::{MKNOD3args, Nfs3Option, cookieverf3, diropargs3, filename3, ftype3, mknoddata3, nfs_fh3, sattr3, stable_how};
-use nfs_v3::{FileHandle, FileType, Nfs3Client, Nfs3Error, Nfs3Fault, NfsTime, PathConf, SpecialFile, WriteStable, access};
+use nfs_v3::{FileHandle, FileType, FillStats, Nfs3Client, Nfs3Error, Nfs3Fault, NfsTime, PathConf, SpecialFile, WriteStable, access};
 use onc_xdr::Opaque;
 
-use crate::server::{Behaviour, Fault, ROOT, Server, expect_ok};
+use crate::server::{Behaviour, Fault, ROOT, ROOT_FSID, Server, expect_ok};
 
 type Client = Nfs3Client<Server>;
 
@@ -148,6 +148,103 @@ async fn a_stale_cookie_restarts_the_listing_once() {
     let c = client(Behaviour { page: 3, bad_cookies: 2, ..Behaviour::default() });
     populate(&c, 6).await;
     assert_eq!(status(c.list_dir_capped(&root(), 100).await), Nfs3Error::BadCookie);
+}
+
+/// A listing is completed with one LOOKUP for each entry that came without
+/// attributes or a handle, and with none for the entries that came whole.
+#[tokio::test]
+async fn bare_entries_are_completed_by_lookup() {
+    let c = client(Behaviour { plus_details: false, page: 10, ..Behaviour::default() });
+    populate(&c, 3).await;
+    let listing = c.list_dir_filled(&root(), 100, usize::MAX).await.expect("list");
+    assert!(!listing.by_readdir && !listing.truncated);
+    assert_eq!(listing.fill, FillStats { bare: 3, filled: 3, refused: 0, over_limit: 0 });
+    // One READDIRPLUS, a GETATTR for `.`, a LOOKUP for each file, and
+    // nothing for `..`.
+    assert_eq!(c.transport().calls(), [17, 1, 3, 3, 3]);
+    for entry in listing.entries.iter().filter(|e| e.name != "." && e.name != "..") {
+        let (looked_up, _) = c.resolve(&root(), &entry.raw_name).await.expect("lookup");
+        assert_eq!(entry.handle.as_ref(), Some(&looked_up), "{}", entry.name);
+        assert_eq!(entry.attrs.expect("attributes").fileid, entry.fileid);
+    }
+    // `.` is the directory itself; `..` stays as the server sent it.
+    let dot = listing.entries.iter().find(|e| e.name == ".").expect("the entry");
+    assert_eq!((dot.handle.as_ref(), dot.attrs.map(|a| a.file_type)), (Some(&root()), Some(FileType::Directory)));
+    let dotdot = listing.entries.iter().find(|e| e.name == "..").expect("the entry");
+    assert!(dotdot.attrs.is_none() && dotdot.handle.is_none());
+
+    // A server that sends every entry whole costs nothing more.
+    let c = client(Behaviour { page: 10, ..Behaviour::default() });
+    populate(&c, 3).await;
+    let listing = c.list_dir_filled(&root(), 100, usize::MAX).await.expect("list");
+    assert_eq!(listing.fill, FillStats::default());
+    assert_eq!(c.transport().calls(), [17]);
+}
+
+/// The Linux server sends an entry that is a mount point bare. Its LOOKUP
+/// answers with the root of the file system mounted there, which is what
+/// shows that the export reaches into another file system.
+#[tokio::test]
+async fn a_mount_point_is_seen_through_lookup() {
+    let c = client(Behaviour { mount_point: Some("mnt"), page: 10, ..Behaviour::default() });
+    c.create_dir(&root(), "plain", mode(0o755)).await.expect("mkdir");
+    c.create_dir(&root(), "mnt", mode(0o755)).await.expect("mkdir");
+    c.transport().clear_calls();
+
+    let bare = c.list_dir(&root(), 100).await.expect("list");
+    let mnt = bare.iter().find(|e| e.name == "mnt").expect("the entry");
+    assert!(mnt.attrs.is_none() && mnt.handle.is_none(), "READDIRPLUS says nothing about a mount point");
+    assert!(bare.iter().find(|e| e.name == "plain").expect("the entry").attrs.is_some());
+    c.transport().clear_calls();
+
+    let listing = c.list_dir_filled(&root(), 100, usize::MAX).await.expect("list");
+    assert_eq!(listing.fill, FillStats { bare: 1, filled: 1, refused: 0, over_limit: 0 });
+    assert_eq!(c.transport().calls(), [17, 3]);
+    let fsid = |name: &str| listing.entries.iter().find(|e| e.name == name).and_then(|e| e.attrs).expect("attributes").fsid;
+    assert_eq!(fsid("plain"), ROOT_FSID);
+    assert_ne!(fsid("mnt"), ROOT_FSID, "the mounted file system's own fsid");
+}
+
+/// On a server without READDIRPLUS every entry needs its LOOKUP, and the
+/// caller's limit on them holds.
+#[tokio::test]
+async fn a_readdir_listing_is_completed_within_the_limit() {
+    let c = client(Behaviour { readdirplus: false, page: 10, ..Behaviour::default() });
+    populate(&c, 5).await;
+    let listing = c.list_dir_filled(&root(), 100, 2).await.expect("list");
+    assert!(listing.by_readdir);
+    assert_eq!(listing.fill, FillStats { bare: 5, filled: 2, refused: 0, over_limit: 3 });
+    assert_eq!(c.transport().calls(), [17, 16, 1, 3, 3]);
+    assert_eq!(listing.entries.iter().filter(|e| e.name.starts_with('f') && e.handle.is_some()).count(), 2);
+}
+
+/// A LOOKUP reply may leave the attributes out; a GETATTR then fetches them.
+/// A refused LOOKUP leaves its entry bare and the rest are still completed. A
+/// call that gets no reply ends the fill: half a listing is not passed off as
+/// a whole one.
+#[tokio::test]
+async fn filling_copes_with_what_lookup_answers() {
+    let c = client(Behaviour { plus_details: false, lookup_attrs: false, page: 10, ..Behaviour::default() });
+    populate(&c, 2).await;
+    let listing = c.list_dir_filled(&root(), 100, usize::MAX).await.expect("list");
+    assert_eq!(listing.fill.filled, 2);
+    assert_eq!(c.transport().calls(), [17, 1, 3, 1, 3, 1]);
+    assert!(listing.entries.iter().filter(|e| e.name.starts_with('f')).all(|e| e.attrs.is_some() && e.handle.is_some()));
+
+    let c = client(Behaviour { plus_details: false, deny_lookup: Some("f00"), page: 10, ..Behaviour::default() });
+    populate(&c, 2).await;
+    let listing = c.list_dir_filled(&root(), 100, usize::MAX).await.expect("list");
+    assert_eq!(listing.fill, FillStats { bare: 2, filled: 1, refused: 1, over_limit: 0 });
+    let refused = listing.entries.iter().find(|e| e.name == "f00").expect("the entry");
+    assert!(refused.attrs.is_none() && refused.handle.is_none());
+
+    let c = client(Behaviour { plus_details: false, page: 10, ..Behaviour::default() });
+    populate(&c, 3).await;
+    // The listing, the GETATTR for `.`, one LOOKUP, and then the call that
+    // gets no reply.
+    c.transport().fail_rpc_in(4);
+    let failed = c.list_dir_filled(&root(), 100, usize::MAX).await.expect_err("no reply");
+    assert!(matches!(failed, Nfs3Fault::Rpc(_)), "{failed:?}");
 }
 
 // ---------------------------------------------------------------------------

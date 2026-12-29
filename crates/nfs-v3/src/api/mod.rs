@@ -6,7 +6,7 @@
 
 mod ops;
 
-pub use ops::{Capped, DirPage, NamePage, Nfs3Fault, ReadChunk, WriteAck};
+pub use ops::{Capped, DirPage, FillStats, Listing, NamePage, Nfs3Fault, ReadChunk, WriteAck};
 
 use crate::wire::{fattr3, ftype3, nfs_fh3, nfstime3, stable_how};
 use onc_xdr::Opaque;

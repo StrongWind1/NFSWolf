@@ -154,6 +154,36 @@ pub struct NamePage {
     pub cookieverf: cookieverf3,
 }
 
+/// A directory listing in which every entry was given its attributes and its
+/// handle where the server would supply them; see
+/// [`list_dir_filled`](Nfs3Client::list_dir_filled).
+#[derive(Debug, Clone)]
+pub struct Listing {
+    /// The entries; never more than the cap.
+    pub entries: Vec<DirEntryPlus>,
+    /// Whether the server had more entries than the cap allowed.
+    pub truncated: bool,
+    /// Whether the listing was made with READDIR because the server has no
+    /// READDIRPLUS.
+    pub by_readdir: bool,
+    /// What completing the entries took.
+    pub fill: FillStats,
+}
+
+/// What [`fill_entries`](Nfs3Client::fill_entries) did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FillStats {
+    /// Entries that arrived without attributes or without a handle.
+    pub bare: usize,
+    /// Of those, the ones a LOOKUP completed.
+    pub filled: usize,
+    /// Of those, the ones whose LOOKUP the server refused; they stay bare.
+    pub refused: usize,
+    /// Of those, the ones left bare because the caller's limit on LOOKUPs was
+    /// reached.
+    pub over_limit: usize,
+}
+
 /// Convert a wire result into a domain result, flattening both failure shapes.
 ///
 /// `from_nfsstat3` returns `None` only for `NFS3_OK`, which cannot appear in
@@ -626,6 +656,12 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
     pub async fn list_dir_capped(&self, dir: &FileHandle, max_entries: usize) -> Result<Capped<Vec<DirEntryPlus>>, Nfs3Fault<T::Error>> {
+        Ok(self.list_dir_inner(dir, max_entries).await?.0)
+    }
+
+    /// [`list_dir_capped`](Self::list_dir_capped), and whether READDIR had to
+    /// stand in for READDIRPLUS.
+    async fn list_dir_inner(&self, dir: &FileHandle, max_entries: usize) -> Result<(Capped<Vec<DirEntryPlus>>, bool), Nfs3Fault<T::Error>> {
         let mut plus = true;
         let mut restarted = false;
         let mut out = Vec::new();
@@ -661,9 +697,93 @@ impl<T: RpcTransport> Nfs3Client<T> {
                 // Entries were dropped, or the server had pages left to send.
                 let truncated = out.len() > max_entries || !done;
                 out.truncate(max_entries);
-                return Ok(Capped { value: out, truncated });
+                return Ok((Capped { value: out, truncated }, !plus));
             }
         }
+    }
+
+    /// Complete the entries of a listing that came without attributes or
+    /// without a handle, with one LOOKUP each.
+    ///
+    /// READDIR gives neither, and READDIRPLUS may leave either out of any
+    /// entry (`post_op_attr` and `post_op_fh3`, RFC 1813 sec. 3.3.17). Servers
+    /// do: the Linux server sends an entry that is a mount point bare, and a
+    /// LOOKUP of that name answers with the root of the file system mounted
+    /// there. `..` is left alone: it may name a directory outside what was
+    /// listed. `.` is `dir` itself, so it gets `dir` as its handle and one
+    /// GETATTR for its attributes, outside the count and the limit.
+    ///
+    /// At most `max_lookups` LOOKUPs are sent, with a GETATTR after one whose
+    /// reply carried no attributes. An entry the server refuses to look up
+    /// stays bare and is counted; so is one past the limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when a call gets no reply that decodes. A status is not an error
+    /// here: the entry it was for stays as it was.
+    pub async fn fill_entries(&self, dir: &FileHandle, entries: &mut [DirEntryPlus], max_lookups: usize) -> Result<FillStats, Nfs3Fault<T::Error>> {
+        let mut stats = FillStats::default();
+        for entry in entries.iter_mut() {
+            if (entry.attrs.is_some() && entry.handle.is_some()) || entry.raw_name == b".." {
+                continue;
+            }
+            if entry.raw_name == b"." {
+                match self.attrs(dir).await {
+                    Ok(attrs) => entry.attrs = Some(attrs),
+                    Err(Nfs3Fault::Status(_)) => {},
+                    Err(e) => return Err(e),
+                }
+                entry.handle = Some(dir.clone());
+                continue;
+            }
+            stats.bare += 1;
+            if stats.filled + stats.refused >= max_lookups {
+                stats.over_limit += 1;
+                continue;
+            }
+            let (fh, attrs) = match self.resolve(dir, &entry.raw_name).await {
+                Ok(found) => found,
+                Err(Nfs3Fault::Status(_)) => {
+                    stats.refused += 1;
+                    continue;
+                },
+                Err(e) => return Err(e),
+            };
+            // What LOOKUP says replaces what the listing said: for a mount
+            // point the two describe different objects, and the handle
+            // belongs to LOOKUP's.
+            let attrs = match attrs {
+                Some(attrs) => Some(attrs),
+                None => match self.attrs(&fh).await {
+                    Ok(attrs) => Some(attrs),
+                    Err(Nfs3Fault::Status(_)) => entry.attrs,
+                    Err(e) => return Err(e),
+                },
+            };
+            entry.attrs = attrs;
+            entry.handle = Some(fh);
+            stats.filled += 1;
+        }
+        Ok(stats)
+    }
+
+    /// List a directory so that every entry has its attributes and its
+    /// handle: [`list_dir_capped`](Self::list_dir_capped), then
+    /// [`fill_entries`](Self::fill_entries).
+    ///
+    /// `max_entries` bounds the listing and `max_lookups` the LOOKUPs spent
+    /// on completing it. On a server without READDIRPLUS every entry needs
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when a call gets no reply that decodes, and `Nfs3Fault::Status`
+    /// when the server refuses the listing itself.
+    pub async fn list_dir_filled(&self, dir: &FileHandle, max_entries: usize, max_lookups: usize) -> Result<Listing, Nfs3Fault<T::Error>> {
+        let (listed, by_readdir) = self.list_dir_inner(dir, max_entries).await?;
+        let mut entries = listed.value;
+        let fill = self.fill_entries(dir, &mut entries, max_lookups).await?;
+        Ok(Listing { entries, truncated: listed.truncated, by_readdir, fill })
     }
 
     /// Read a whole file, up to `max_bytes`.
