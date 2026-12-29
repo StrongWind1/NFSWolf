@@ -98,7 +98,7 @@ fn fault_to_anyhow<E: std::fmt::Display>(e: &Nfs3Fault<E>) -> anyhow::Error {
 }
 
 impl ShellOps for V3Ops {
-    async fn lookup(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+    async fn lookup(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         // LOOKUP needs search permission on `dir`, so a directory the caller
         // cannot enter is retried through the ladder like any other refusal.
         let dir3 = to_v3_fh(dir);
@@ -128,12 +128,13 @@ impl ShellOps for V3Ops {
         Ok((from_v3_fh(&fh), v3_info(&attrs)))
     }
 
-    async fn lookup_path(&self, start: &ShellHandle, path: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+    async fn lookup_path(&self, start: &ShellHandle, components: &[Vec<u8>]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         // One escalating LOOKUP per component, so every directory on the
-        // path gets the ladder rather than only the last one.
+        // path gets the ladder rather than only the last one. `..` goes to
+        // the server like any other name (RFC 1813 sec. 3.3.3).
         let mut cur = start.clone();
         let mut info = None;
-        for component in path.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        for component in components {
             let (fh, attrs) = self.lookup(&cur, component).await?;
             cur = fh;
             info = Some(attrs);
@@ -219,7 +220,7 @@ impl ShellOps for V3Ops {
         sizes
     }
 
-    async fn create_file(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn create_file(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
         if let Some(fh) = self.nfs3.create_file(&to_v3_fh(dir), name, sattr3_new_file(mode)).await.map_err(|e| fault_to_anyhow(&e))? {
             return Ok(from_v3_fh(&fh));
         }
@@ -227,7 +228,7 @@ impl ShellOps for V3Ops {
         Ok(from_v3_fh(&fh))
     }
 
-    async fn mkdir(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn mkdir(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
         if let Some(fh) = self.nfs3.create_dir(&to_v3_fh(dir), name, sattr3_with_mode(mode)).await.map_err(|e| fault_to_anyhow(&e))? {
             return Ok(from_v3_fh(&fh));
         }
@@ -235,27 +236,27 @@ impl ShellOps for V3Ops {
         Ok(from_v3_fh(&fh))
     }
 
-    async fn remove(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn remove(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
         self.nfs3.unlink(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))
     }
 
-    async fn rmdir(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn rmdir(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
         self.nfs3.remove_dir(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))
     }
 
-    async fn rename(&self, from_dir: &ShellHandle, from: &str, to_dir: &ShellHandle, to: &str) -> anyhow::Result<()> {
+    async fn rename(&self, from_dir: &ShellHandle, from: &[u8], to_dir: &ShellHandle, to: &[u8]) -> anyhow::Result<()> {
         self.nfs3.rename_entry(&to_v3_fh(from_dir), from, &to_v3_fh(to_dir), to).await.map_err(|e| fault_to_anyhow(&e))
     }
 
-    async fn symlink(&self, dir: &ShellHandle, name: &str, target: &str) -> anyhow::Result<()> {
+    async fn symlink(&self, dir: &ShellHandle, name: &[u8], target: &[u8]) -> anyhow::Result<()> {
         self.nfs3.create_symlink(&to_v3_fh(dir), name, target, sattr3_with_mode(0o777)).await.map_err(|e| fault_to_anyhow(&e))
     }
 
-    async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
         self.nfs3.hard_link(&to_v3_fh(fh), &to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))
     }
 
-    async fn mknod(&self, dir: &ShellHandle, name: &str, dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn mknod(&self, dir: &ShellHandle, name: &[u8], dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> anyhow::Result<ShellHandle> {
         let kind = match dev_type {
             ShellDeviceType::Char => SpecialFile::Character { major, minor },
             ShellDeviceType::Block => SpecialFile::Block { major, minor },
@@ -272,8 +273,8 @@ impl ShellOps for V3Ops {
         Ok(from_v3_fh(&fh))
     }
 
-    async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
-        self.nfs3.read_link(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))
+    async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<Vec<u8>> {
+        self.nfs3.read_link_raw(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
@@ -376,22 +377,30 @@ struct Nfs3RemoteCompleter {
 }
 
 impl crate::shell::complete::RemoteCompleter for Nfs3RemoteCompleter {
-    fn list_dir_entries(&self, handle: &[u8]) -> Vec<String> {
+    fn list_dir_entries(&self, handle: &[u8]) -> Vec<Vec<u8>> {
         let nfs3 = Arc::clone(&self.nfs3);
         let fh = FileHandle::from_bytes(handle);
         tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { list_names_v3(&nfs3, &fh).await }))
     }
 
-    fn resolve_path(&self, start: &[u8], path: &str) -> Option<Vec<u8>> {
+    fn resolve_path(&self, start: &[u8], components: &[Vec<u8>]) -> Option<Vec<u8>> {
         let nfs3 = Arc::clone(&self.nfs3);
-        let fh = FileHandle::from_bytes(start);
-        let path = path.to_owned();
-        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { nfs3.walk(&fh, &path).await.ok().map(|(fh, _)| fh.as_bytes().to_vec()) }))
+        let mut fh = FileHandle::from_bytes(start);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                // One LOOKUP per component, each sent whole: a component may
+                // hold a `/` that the typed path wrote as an escape.
+                for component in components {
+                    fh = nfs3.resolve(&fh, component).await.ok()?.0;
+                }
+                Some(fh.as_bytes().to_vec())
+            })
+        })
     }
 }
 
 fn to_shell_entries(entries: Vec<DirEntryPlus>) -> Vec<ShellEntry> {
-    entries.into_iter().map(|e| ShellEntry { name: e.name, info: e.attrs.as_ref().map(v3_info), handle: e.handle.as_ref().map(from_v3_fh) }).collect()
+    entries.into_iter().map(|e| ShellEntry::new(e.raw_name, e.attrs.as_ref().map(v3_info), e.handle.as_ref().map(from_v3_fh))).collect()
 }
 
 /// Attributes for `create_file`: the mode, and size 0.
@@ -428,9 +437,9 @@ async fn list_dir_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> anyhow::Result<V
 
 /// The names in a directory and nothing else, for tab completion: no LOOKUP
 /// is spent on entries that came without attributes.
-async fn list_names_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> Vec<String> {
+async fn list_names_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> Vec<Vec<u8>> {
     let Ok(listing) = nfs3.list_dir_capped(dir_fh, MAX_DIR_ENTRIES).await else { return Vec::new() };
-    listing.value.into_iter().map(|e| e.name).filter(|name| name != "." && name != "..").collect()
+    listing.value.into_iter().map(|e| e.raw_name).filter(|name| name != b"." && name != b"..").collect()
 }
 
 /// [`fault_to_anyhow`] with the procedure named in front of the message.

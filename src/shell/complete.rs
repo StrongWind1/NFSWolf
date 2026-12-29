@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct TabCache {
     /// Handle bytes for the directory whose entries are cached (version-neutral).
     pub cwd: Vec<u8>,
-    /// Entry names in `cwd`, excluding `.` and `..`.
-    pub entries: Vec<String>,
+    /// Entry names in `cwd`, excluding `.` and `..`, as the server's bytes.
+    pub entries: Vec<Vec<u8>>,
 }
 
 /// Version-neutral interface for listing remote NFS directories.
@@ -21,12 +21,13 @@ pub(crate) struct TabCache {
 /// synchronously from rustyline's `complete()` callback; implementations
 /// must bridge to async internally (via `block_in_place` / `block_on`).
 pub(crate) trait RemoteCompleter: Send + Sync {
-    /// List entry names in the directory identified by `handle` bytes.
-    fn list_dir_entries(&self, handle: &[u8]) -> Vec<String>;
+    /// List entry names in the directory identified by `handle` bytes. The
+    /// names are the server's bytes; the completer writes them as text.
+    fn list_dir_entries(&self, handle: &[u8]) -> Vec<Vec<u8>>;
 
-    /// Resolve a relative multi-component path from `start` handle,
-    /// returning the target directory's handle bytes.
-    fn resolve_path(&self, start: &[u8], path: &str) -> Option<Vec<u8>>;
+    /// Walk `components` from the `start` handle, returning the target
+    /// directory's handle bytes.
+    fn resolve_path(&self, start: &[u8], components: &[Vec<u8>]) -> Option<Vec<u8>>;
 }
 
 /// Rustyline helper providing command, remote-path, and local-path completion.
@@ -130,7 +131,7 @@ fn complete_remote_path(remote: &dyn RemoteCompleter, cache: &Mutex<TabCache>, e
         let dir_handle = if rel.is_empty() {
             start
         } else {
-            match remote.resolve_path(&start, rel) {
+            match remote.resolve_path(&start, &super::name::components(rel)) {
                 Some(fh) => fh,
                 None => return Vec::new(),
             }
@@ -140,7 +141,26 @@ fn complete_remote_path(remote: &dyn RemoteCompleter, cache: &Mutex<TabCache>, e
         cache.lock().map_or_else(|e| e.into_inner().entries.clone(), |g| g.entries.clone())
     };
 
-    let mut matches: Vec<String> = entries.into_iter().filter(|e| e.starts_with(name_prefix) && e != "." && e != "..").collect();
+    candidates(&entries, name_prefix)
+}
+
+/// The entries the typed prefix can become, in the form to type them.
+///
+/// A candidate is the name's escaped text with white space escaped too, since
+/// the shell splits its arguments on white space: a completed name is always
+/// one argument that names the entry it came from. The prefix matches by the
+/// bytes it stands for, so `caf\xE9` finds what is shown as `caf\xe9`, or by
+/// its text, so a half-typed escape still completes.
+fn candidates(entries: &[Vec<u8>], name_prefix: &str) -> Vec<String> {
+    let prefix_bytes = super::name::unescape(name_prefix);
+    let mut matches: Vec<String> = entries
+        .iter()
+        .filter(|raw| raw.as_slice() != b"." && raw.as_slice() != b"..")
+        .filter_map(|raw| {
+            let typed = super::name::escape_typed(raw);
+            (raw.starts_with(&prefix_bytes) || typed.starts_with(name_prefix)).then_some(typed)
+        })
+        .collect();
     matches.sort();
     matches
 }
@@ -195,6 +215,25 @@ impl rustyline::Helper for ShellCompleter {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A completed name is one argument, whatever bytes it holds, and typed
+    /// back it is the entry it came from.
+    #[test]
+    fn candidates_are_typed_names() {
+        let entries = [b"caf\xe9.txt".to_vec(), b"my file".to_vec(), b"plain".to_vec(), b"a\\b".to_vec(), b".".to_vec(), b"..".to_vec()];
+        let all = candidates(&entries, "");
+        assert_eq!(all, ["a\\\\b", "caf\\xe9.txt", "my\\x20file", "plain"]);
+        for (typed, raw) in all.iter().zip([&entries[3], &entries[0], &entries[1], &entries[2]]) {
+            assert!(!typed.contains(char::is_whitespace));
+            assert_eq!(&crate::shell::name::unescape(typed), raw);
+        }
+        // The prefix matches by the bytes it stands for, or as text.
+        assert_eq!(candidates(&entries, "caf\\xE9"), ["caf\\xe9.txt"]);
+        assert_eq!(candidates(&entries, "caf\\x"), ["caf\\xe9.txt"]);
+        assert_eq!(candidates(&entries, "my"), ["my\\x20file"]);
+        assert_eq!(candidates(&entries, "my\\x20f"), ["my\\x20file"]);
+        assert_eq!(candidates(&entries, "z"), Vec::<String>::new());
+    }
 
     #[test]
     fn classify_get_remote_then_local() {

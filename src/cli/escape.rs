@@ -632,7 +632,7 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
         drop(v3.fill_entries(v3_fh, &mut children, MAX_CHILDREN_PER_EXPORT).await);
         for entry in &children {
             let Some(ref child_fh) = entry.handle else { continue };
-            let label = format!("v3 child '{}' from {export_path}", entry.name);
+            let label = format!("v3 child '{}' from {export_path}", crate::shell::name::escape(&entry.raw_name));
             if seen.insert(child_fh.as_bytes().to_vec()) {
                 seeds.push(EscapeSeed { handle: child_fh.clone(), source: label, is_root: false, nfs_version: Some(3) });
             }

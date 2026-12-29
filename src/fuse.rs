@@ -30,6 +30,7 @@
 //! so blocking them does not stall the runtime that drives the pool.
 
 use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -406,11 +407,14 @@ impl<O: ShellOps> NfsFuse<O> {
 
     /// LOOKUP with the credential-escalation ladder, with server-side
     /// symlink follow on success.
-    async fn try_lookup_with_ladder(&self, parent_fh: &ShellHandle, name: &str, parent_ino: u64) -> anyhow::Result<(ShellHandle, ShellFileInfo, u64)> {
+    ///
+    /// `name` is the kernel's bytes: a file name is not text on either side,
+    /// so none of the handlers below turns one into a `String`.
+    async fn try_lookup_with_ladder(&self, parent_fh: &ShellHandle, name: &[u8], parent_ino: u64) -> anyhow::Result<(ShellHandle, ShellFileInfo, u64)> {
         let (child_fh, info) = self
             .try_with_ladder(parent_ino, |ops: O| {
                 let parent_fh = parent_fh.clone();
-                let name = name.to_owned();
+                let name = name.to_vec();
                 async move { ops.lookup(&parent_fh, &name).await }
             })
             .await?;
@@ -426,10 +430,10 @@ impl<O: ShellOps> NfsFuse<O> {
     /// LOOKUP that resolves `(handle, attrs)` WITHOUT interning an inode.
     ///
     /// Used by the readdir null-attr/null-handle fix-up.
-    async fn lookup_no_intern(&self, parent_fh: &ShellHandle, name: &str, parent_ino: u64) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+    async fn lookup_no_intern(&self, parent_fh: &ShellHandle, name: &[u8], parent_ino: u64) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         self.try_with_ladder(parent_ino, |ops: O| {
             let parent_fh = parent_fh.clone();
-            let name = name.to_owned();
+            let name = name.to_vec();
             async move { ops.lookup(&parent_fh, &name).await }
         })
         .await
@@ -457,7 +461,10 @@ impl<O: ShellOps> NfsFuse<O> {
         let target = self.ops.readlink(&link_fh).await?;
 
         // Decide where to start resolving from.
-        let (start_ino, target_str) = if let Some(stripped) = target.strip_prefix('/') { (1u64, stripped.to_owned()) } else { (parent_ino, target) };
+        let (start_ino, target) = match target.strip_prefix(b"/") {
+            Some(stripped) => (1u64, stripped.to_vec()),
+            None => (parent_ino, target),
+        };
 
         // Walk components, handling `.` and `..`.
         let (mut cur_fh, mut cur_ino) = {
@@ -466,11 +473,11 @@ impl<O: ShellOps> NfsFuse<O> {
             (fh, start_ino)
         };
 
-        for component in target_str.split('/').filter(|c| !c.is_empty()) {
-            if component == "." {
+        for component in target.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
+            if component == b"." {
                 continue;
             }
-            if component == ".." {
+            if component == b".." {
                 let parent = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).parents.get(&cur_ino).copied().unwrap_or(1);
                 let parent_fh = self.fh_for_ino(parent).ok_or_else(|| anyhow::anyhow!("stale handle"))?;
                 cur_fh = parent_fh;
@@ -496,7 +503,7 @@ impl<O: ShellOps> NfsFuse<O> {
 
     /// Intern a new entry returned by create/mknod/mkdir/symlink,
     /// falling back to LOOKUP when the server omitted the handle or attrs.
-    fn intern_with_lookup_fallback(&self, parent_ino: u64, parent_fh: &ShellHandle, name: &str) -> Option<(ShellHandle, u64, ShellFileInfo)> {
+    fn intern_with_lookup_fallback(&self, parent_ino: u64, parent_fh: &ShellHandle, name: &[u8]) -> Option<(ShellHandle, u64, ShellFileInfo)> {
         let (fh, file_info, child_ino) = self.block(self.try_lookup_with_ladder(parent_fh, name, parent_ino)).ok()?;
         Some((fh, child_ino, file_info))
     }
@@ -519,7 +526,7 @@ impl<O: ShellOps> NfsFuse<O> {
                 }
             })?;
 
-        let entries: Vec<ReaddirEntry> = shell_entries.into_iter().take(Self::MAX_READDIR_ENTRIES).map(|e| (e.name.into_bytes(), e.info, e.handle)).collect();
+        let entries: Vec<ReaddirEntry> = shell_entries.into_iter().take(Self::MAX_READDIR_ENTRIES).map(|e| (e.raw, e.info, e.handle)).collect();
         Ok(entries)
     }
 }
@@ -529,8 +536,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, reply: ReplyEntry) {
         let parent_fh = get_fh!(self, parent.0, reply);
 
-        let name_str = name.to_string_lossy();
-        let result = self.block(self.try_lookup_with_ladder(&parent_fh, &name_str, parent.0));
+        let result = self.block(self.try_lookup_with_ladder(&parent_fh, name.as_bytes(), parent.0));
 
         match result {
             Ok((_child_fh, info, child_ino)) => {
@@ -608,11 +614,12 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
 
         match result {
             Ok(target) => {
-                if target.starts_with('/') {
-                    let rewritten = format!("{}{target}", self.mountpoint.trim_end_matches('/'));
-                    reply.data(rewritten.as_bytes());
+                if target.starts_with(b"/") {
+                    let mut rewritten = self.mountpoint.trim_end_matches('/').as_bytes().to_vec();
+                    rewritten.extend_from_slice(&target);
+                    reply.data(&rewritten);
                 } else {
-                    reply.data(target.as_bytes());
+                    reply.data(&target);
                 }
             },
             Err(e) => reply.error(errno_from(&e)),
@@ -625,7 +632,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         let parent_fh = get_fh!(self, parent.0, reply);
 
         let perms = mode_bits(mode);
-        let name_str = name.to_string_lossy().into_owned();
+        let name_str = name.as_bytes().to_vec();
 
         // Only the special file types are made here. Regular files arrive
         // through `create`, not here.
@@ -666,7 +673,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
-        let name_str = name.to_string_lossy().into_owned();
+        let name_str = name.as_bytes().to_vec();
         let perms = mode_bits(mode);
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
@@ -693,8 +700,8 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
-        let name_str = link_name.to_string_lossy().into_owned();
-        let target_str = target.to_string_lossy().into_owned();
+        let name_str = link_name.as_bytes().to_vec();
+        let target_str = target.as_os_str().as_bytes().to_vec();
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
             let parent_fh = parent_fh.clone();
@@ -725,7 +732,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
 
-        let name_str = name.to_string_lossy().into_owned();
+        let name_str = name.as_bytes().to_vec();
         let perms = mode_bits(mode);
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
@@ -754,7 +761,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, reply: ReplyEmpty) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
-        let name_str = name.to_string_lossy().into_owned();
+        let name_str = name.as_bytes().to_vec();
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
             let parent_fh = parent_fh.clone();
@@ -768,7 +775,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &std::ffi::OsStr, reply: ReplyEmpty) {
         require_write!(self, reply);
         let parent_fh = get_fh!(self, parent.0, reply);
-        let name_str = name.to_string_lossy().into_owned();
+        let name_str = name.as_bytes().to_vec();
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
             let parent_fh = parent_fh.clone();
@@ -795,8 +802,8 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
             reply.error(Errno::ENOENT);
             return;
         };
-        let from_name = name.to_string_lossy().into_owned();
-        let to_name = newname.to_string_lossy().into_owned();
+        let from_name = name.as_bytes().to_vec();
+        let to_name = newname.as_bytes().to_vec();
 
         let result = self.block(self.try_with_ladder(parent.0, |ops: O| {
             let from_dir = from_dir.clone();
@@ -815,7 +822,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
             reply.error(Errno::ENOENT);
             return;
         };
-        let newname_str = newname.to_string_lossy().into_owned();
+        let newname_str = newname.as_bytes().to_vec();
 
         let result = self.block(self.try_with_ladder(newparent.0, |ops: O| {
             let target_fh = target_fh.clone();
@@ -868,8 +875,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
             if offset >= entry_offset {
                 continue;
             }
-            let name_str = String::from_utf8_lossy(&name_bytes);
-            if name_str == "." || name_str == ".." {
+            if name_bytes == b"." || name_bytes == b".." {
                 continue;
             }
 
@@ -877,7 +883,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
             let mut entry_attrs = attrs_opt;
             let mut entry_fh = fh_opt;
             if (entry_attrs.is_none() || entry_fh.is_none())
-                && let Ok((fh2, attrs2)) = self.block(self.lookup_no_intern(&dir_fh, &name_str, ino.0))
+                && let Ok((fh2, attrs2)) = self.block(self.lookup_no_intern(&dir_fh, &name_bytes, ino.0))
             {
                 entry_fh = Some(fh2);
                 entry_attrs = Some(attrs2);
@@ -889,7 +895,7 @@ impl<O: ShellOps> Filesystem for NfsFuse<O> {
                 let known = entry_fh.as_ref().and_then(|fh| st.ino_for_handle(fh));
                 known.unwrap_or_else(|| st.alloc_transient_ino())
             };
-            if reply.add(INodeNo(entry_ino), entry_offset, kind, name_str.as_ref()) {
+            if reply.add(INodeNo(entry_ino), entry_offset, kind, std::ffi::OsStr::from_bytes(&name_bytes)) {
                 reply.ok();
                 return;
             }

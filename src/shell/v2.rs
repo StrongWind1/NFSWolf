@@ -6,7 +6,7 @@ use nfs_v2::wire::{FHSIZE, FType, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr};
 
 use crate::proto::nfs2::{Nfs2Client, PooledNfs2 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation, utf8_name};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
 
@@ -97,7 +97,8 @@ fn v2err_to_anyhow<E: std::fmt::Display>(e: &nfs_v2::Nfs2Error<E>) -> anyhow::Er
 }
 
 impl ShellOps for V2Ops {
-    async fn lookup(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+    async fn lookup(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+        let name = utf8_name(name)?;
         // LOOKUP needs search permission on `dir`: escalate like any refusal.
         let v2dir = to_v2_fh(dir);
         let (fh, attrs) = try_with_escalation(
@@ -118,12 +119,12 @@ impl ShellOps for V2Ops {
         Ok((from_v2_fh(&fh), v2_info(&attrs)))
     }
 
-    async fn lookup_path(&self, start: &ShellHandle, path: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+    async fn lookup_path(&self, start: &ShellHandle, components: &[Vec<u8>]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         // One escalating LOOKUP per component, so every directory on the
         // path gets the ladder rather than only the last one.
         let mut cur = start.clone();
         let mut info = None;
-        for component in path.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        for component in components {
             let (fh, attrs) = self.lookup(&cur, component).await?;
             cur = fh;
             info = Some(attrs);
@@ -191,7 +192,8 @@ impl ShellOps for V2Ops {
         std::future::ready(IoSizes { read: NFS2_MAXDATA, write: NFS2_MAXDATA })
     }
 
-    async fn create_file(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn create_file(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
+        let name = utf8_name(name)?;
         // Size 0 truncates a file that already exists: CREATE applies the
         // attributes to it (RFC 1094 sec. 2.2.10).
         let attrs = Nfs2SetAttr { size: 0, ..v2_sattr_mode(mode) };
@@ -199,42 +201,50 @@ impl ShellOps for V2Ops {
         Ok(from_v2_fh(&fh))
     }
 
-    async fn mkdir(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn mkdir(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
+        let name = utf8_name(name)?;
         let attrs = v2_sattr_mode(mode);
         let (fh, _) = self.client.mkdir(&to_v2_fh(dir), name, &attrs).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(from_v2_fh(&fh))
     }
 
-    async fn remove(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn remove(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
         self.client.remove(&to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
-    async fn rmdir(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn rmdir(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
         self.client.rmdir(&to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
-    async fn rename(&self, from_dir: &ShellHandle, from: &str, to_dir: &ShellHandle, to: &str) -> anyhow::Result<()> {
+    async fn rename(&self, from_dir: &ShellHandle, from: &[u8], to_dir: &ShellHandle, to: &[u8]) -> anyhow::Result<()> {
+        let from = utf8_name(from)?;
+        let to = utf8_name(to)?;
         self.client.rename(&to_v2_fh(from_dir), from, &to_v2_fh(to_dir), to).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
-    async fn symlink(&self, dir: &ShellHandle, name: &str, target: &str) -> anyhow::Result<()> {
+    async fn symlink(&self, dir: &ShellHandle, name: &[u8], target: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
+        let target = utf8_name(target)?;
         let attrs = v2_sattr_mode(0o777);
         self.client.symlink(&to_v2_fh(dir), name, target, &attrs).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
-    async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
         self.client.link(&to_v2_fh(fh), &to_v2_fh(dir), name).await.map_err(|e| v2err_to_anyhow(&e))
     }
 
-    fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+    fn mknod(&self, _dir: &ShellHandle, _name: &[u8], _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
         // NFSv2 has no MKNOD among its procedures (RFC 1094 sec. 2.2). Carry
         // the errno beneath the message so the FUSE adapter answers ENOTSUP
         // rather than EIO.
         std::future::ready(Err(anyhow::Error::new(super::ops::ShellError::NotSupp).context("MKNOD is not supported in NFSv2")))
     }
 
-    async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
-        self.client.readlink(&to_v2_fh(fh)).await.map_err(|e| v2err_to_anyhow(&e))
+    async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<Vec<u8>> {
+        self.client.readlink(&to_v2_fh(fh)).await.map(String::into_bytes).map_err(|e| v2err_to_anyhow(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
@@ -392,7 +402,7 @@ async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Resul
             Ok((fh, attrs)) => (Some(v2_info(&attrs)), Some(from_v2_fh(&fh))),
             Err(_) => (None, None),
         };
-        result.push(ShellEntry { name: e.name.clone(), info, handle });
+        result.push(ShellEntry::new(e.name.clone().into_bytes(), info, handle));
     }
     Ok(result)
 }
@@ -425,7 +435,7 @@ const MAX_COMPLETION_ENTRIES: usize = 100_000;
 /// is bounded by what it has read, not by what it has kept: a server that
 /// keeps sending a page of `.` and `..` would otherwise never let it end. A
 /// cookie that does not move on means the same page again, and ends it too.
-async fn v2_readdir_all_names(client: &Nfs2Client, dir: &Nfs2FileHandle) -> Vec<String> {
+async fn v2_readdir_all_names(client: &Nfs2Client, dir: &Nfs2FileHandle) -> Vec<Vec<u8>> {
     let mut names = Vec::new();
     let mut cookie = 0u32;
     let mut seen = 0usize;
@@ -433,7 +443,7 @@ async fn v2_readdir_all_names(client: &Nfs2Client, dir: &Nfs2FileHandle) -> Vec<
         let Ok(entries) = client.readdir(dir, cookie, 4096).await else { break };
         let Some(next) = entries.last().map(|e| e.cookie) else { break };
         seen = seen.saturating_add(entries.len());
-        names.extend(entries.into_iter().map(|e| e.name).filter(|name| name != "." && name != ".."));
+        names.extend(entries.into_iter().map(|e| e.name.into_bytes()).filter(|name| name != b"." && name != b".."));
         if next == cookie || seen >= MAX_COMPLETION_ENTRIES {
             break;
         }
@@ -447,16 +457,16 @@ struct V2RemoteCompleter {
 }
 
 impl crate::shell::complete::RemoteCompleter for V2RemoteCompleter {
-    fn list_dir_entries(&self, handle: &[u8]) -> Vec<String> {
+    fn list_dir_entries(&self, handle: &[u8]) -> Vec<Vec<u8>> {
         let client = Arc::clone(&self.client);
         let fh = Nfs2FileHandle::from_bytes(handle);
         tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { v2_readdir_all_names(&client, &fh).await }))
     }
 
-    fn resolve_path(&self, start: &[u8], path: &str) -> Option<Vec<u8>> {
+    fn resolve_path(&self, start: &[u8], components: &[Vec<u8>]) -> Option<Vec<u8>> {
         let client = Arc::clone(&self.client);
         let fh = Nfs2FileHandle::from_bytes(start);
-        let path = path.to_owned();
+        let path = components.iter().map(|c| std::str::from_utf8(c)).collect::<Result<Vec<_>, _>>().ok()?.join("/");
         tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.lookup_path(&fh, &path).await.ok().map(|(fh, _)| fh.0.to_vec()) }))
     }
 }

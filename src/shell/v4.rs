@@ -16,7 +16,7 @@ use onc_xdr::Pack;
 
 use crate::proto::nfs4::{Nfs4Client, PooledNfs4 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation, utf8_name};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr};
 
@@ -417,7 +417,8 @@ fn pack_settime4(out: &mut Vec<u8>, time: super::ops::ShellTimeSpec) {
 impl ShellOps for V4Ops {
     // -- Navigation --
 
-    async fn lookup(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+    async fn lookup(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
+        let name = utf8_name(name)?;
         // LOOKUP needs search permission on `dir`: escalate like any refusal.
         let dir_bytes = dir.as_bytes().to_vec();
         let (fh, info) = try_with_escalation(
@@ -440,8 +441,7 @@ impl ShellOps for V4Ops {
         Ok((ShellHandle(fh), info))
     }
 
-    async fn lookup_path(&self, start: &ShellHandle, path: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
-        let components: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    async fn lookup_path(&self, start: &ShellHandle, components: &[Vec<u8>]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         if components.is_empty() {
             let info = self.client.getattr(start.as_bytes()).await.map_err(|e| v4_err(&e))?;
             return Ok((start.clone(), v4_info(&info)));
@@ -452,9 +452,9 @@ impl ShellOps for V4Ops {
         let mut cur = start.clone();
         let last_idx = components.len() - 1;
         for (i, comp) in components.iter().enumerate() {
-            match *comp {
-                "." => {},
-                ".." => {
+            match comp.as_slice() {
+                b"." => {},
+                b".." => {
                     // NFSv4 LOOKUPP to navigate to parent.
                     let ops = vec![ArgOp::Putfh(cur.0.clone()), ArgOp::Lookupp, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())];
                     let res = self.client.compound(ops).await.map_err(rpc_err)?;
@@ -565,7 +565,8 @@ impl ShellOps for V4Ops {
 
     // -- Mutations --
 
-    async fn create_file(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn create_file(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
+        let name = utf8_name(name)?;
         // One retry: a lost session is replaced by a new incarnation, which
         // the server starts with a clean open-owner sequence.
         for _ in 0..2 {
@@ -576,40 +577,49 @@ impl ShellOps for V4Ops {
         anyhow::bail!("OPEN(CREATE) failed: the server rejected a newly established NFSv4 session")
     }
 
-    async fn mkdir(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn mkdir(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
+        let name = utf8_name(name)?;
         let (fh, _) = self.client.mkdir(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         // Set the requested mode -- CREATE with empty attrs leaves the server's default.
         drop(self.client.setattr(&fh, Stateid4::ANONYMOUS, fattr4_with_mode(mode)).await);
         Ok(ShellHandle(fh))
     }
 
-    async fn remove(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn remove(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
         let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
-    async fn rmdir(&self, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn rmdir(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
         // NFSv4 uses REMOVE for both files and directories (RFC 7530 S16.26).
         let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
-    async fn rename(&self, from_dir: &ShellHandle, from: &str, to_dir: &ShellHandle, to: &str) -> anyhow::Result<()> {
+    async fn rename(&self, from_dir: &ShellHandle, from: &[u8], to_dir: &ShellHandle, to: &[u8]) -> anyhow::Result<()> {
+        let from = utf8_name(from)?;
+        let to = utf8_name(to)?;
         let _cinfo = self.client.rename(from_dir.as_bytes(), from, to_dir.as_bytes(), to).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
-    async fn symlink(&self, dir: &ShellHandle, name: &str, target: &str) -> anyhow::Result<()> {
+    async fn symlink(&self, dir: &ShellHandle, name: &[u8], target: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
+        let target = utf8_name(target)?;
         let _new = self.client.symlink(dir.as_bytes(), name, target).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
-    async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &str) -> anyhow::Result<()> {
+    async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
+        let name = utf8_name(name)?;
         let _cinfo = self.client.link(fh.as_bytes(), dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
-    async fn mknod(&self, dir: &ShellHandle, name: &str, dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> anyhow::Result<ShellHandle> {
+    async fn mknod(&self, dir: &ShellHandle, name: &[u8], dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> anyhow::Result<ShellHandle> {
+        let name = utf8_name(name)?;
         let objtype = match dev_type {
             ShellDeviceType::Char => CreateType4::Chr { specdata1: major, specdata2: minor },
             ShellDeviceType::Block => CreateType4::Blk { specdata1: major, specdata2: minor },
@@ -629,8 +639,8 @@ impl ShellOps for V4Ops {
         }
     }
 
-    async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
-        self.client.readlink(fh.as_bytes()).await.map_err(|e| v4_err(&e))
+    async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<Vec<u8>> {
+        self.client.readlink(fh.as_bytes()).await.map(String::into_bytes).map_err(|e| v4_err(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
@@ -805,7 +815,7 @@ async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &She
     let entries = rd_client.readdir_plus(dir.as_bytes()).await.map_err(|e| v4_err(&e))?;
 
     let dot_info = base_client.getattr(dir.as_bytes()).await.ok().map(|i| v4_info(&i));
-    let mut result = vec![ShellEntry { name: ".".to_owned(), info: dot_info, handle: Some(dir.clone()) }];
+    let mut result = vec![ShellEntry::new(b".".to_vec(), dot_info, Some(dir.clone()))];
 
     let dotdot_res = base_client.compound(vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Lookupp, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())]).await;
     if let Ok(res) = dotdot_res
@@ -819,11 +829,11 @@ async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &She
             ResOpData::Getattr(a) => Some(v4_info(&Nfs4FileInfo::from(*a.clone()))),
             _ => None,
         });
-        result.push(ShellEntry { name: "..".to_owned(), info, handle: fh.map(ShellHandle) });
+        result.push(ShellEntry::new(b"..".to_vec(), info, fh.map(ShellHandle)));
     }
 
     for e in entries {
-        result.push(ShellEntry { name: e.name, info: e.info.as_ref().map(v4_info), handle: e.fh.map(ShellHandle) });
+        result.push(ShellEntry::new(e.name.into_bytes(), e.info.as_ref().map(v4_info), e.fh.map(ShellHandle)));
     }
     Ok(result)
 }
@@ -861,16 +871,16 @@ struct V4RemoteCompleter {
 }
 
 impl crate::shell::complete::RemoteCompleter for V4RemoteCompleter {
-    fn list_dir_entries(&self, handle: &[u8]) -> Vec<String> {
+    fn list_dir_entries(&self, handle: &[u8]) -> Vec<Vec<u8>> {
         let client = Arc::clone(&self.client);
         let fh = handle.to_vec();
-        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.list_dir(&fh).await.unwrap_or_default() }))
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.list_dir(&fh).await.unwrap_or_default().into_iter().map(String::into_bytes).collect() }))
     }
 
-    fn resolve_path(&self, start: &[u8], path: &str) -> Option<Vec<u8>> {
+    fn resolve_path(&self, start: &[u8], components: &[Vec<u8>]) -> Option<Vec<u8>> {
         let client = Arc::clone(&self.client);
         let fh = start.to_vec();
-        let components: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let components: Vec<&str> = components.iter().map(|c| std::str::from_utf8(c)).collect::<Result<_, _>>().ok()?;
         tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.lookup_from_fh(&fh, &components).await.ok() }))
     }
 }
