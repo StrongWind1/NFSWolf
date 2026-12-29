@@ -7,3 +7,16 @@ directly from the RFC and contains no code derived from any upstream project.
 It builds on onc-xdr and onc-rpc-client, which do carry code derived from the
 Vaiz/nfs3 project <https://github.com/Vaiz/nfs3> (Unlicense); see the NOTICE
 file shipped with those crates.
+
+Test fixtures
+-------------
+
+tests/xdr/rfc1094-nfsv2.x holds the NFS XDR definitions of RFC 1094 ("NFS: Network File
+System Protocol Specification", Sun Microsystems, Inc., March 1989), from sections 2.2,
+2.3 and 3.5 of its text, so that the test suite can check this crate's encodings against
+the specification itself. RFC 1094 predates the XDR language of RFC 4506, so the file is
+a transcription; its header lists every way it differs from the RFC's text.
+
+RFC 1094 predates the IETF Trust's licence for code components and carries no copyright
+notice; its "Status of this Memo" reads "Distribution of this memo is unlimited". The
+file is used by the tests only and is not part of the published crate.

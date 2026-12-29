@@ -726,6 +726,7 @@ dependencies = [
  "onc-xdr",
  "tokio",
  "tracing",
+ "xdr-oracle",
 ]
 
 [[package]]

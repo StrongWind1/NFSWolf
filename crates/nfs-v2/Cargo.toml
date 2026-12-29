@@ -24,6 +24,11 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+xdr-oracle = { path = "../xdr-oracle" }
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
 
 [lints]
 workspace = true
