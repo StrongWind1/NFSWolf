@@ -1,15 +1,15 @@
 //! NFSv3 backend for the unified shell.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use nfs_v3::Nfs3Fault;
-use nfs_v3::wire::{MKNOD3args, Nfs3Option, Nfs3Result, devicedata3, diropargs3, filename3, mknoddata3, sattr3, set_atime, set_mtime, specdata3, stable_how};
-use onc_xdr::Opaque;
+use nfs_v3::wire::{Nfs3Option, sattr3, set_atime, set_mtime, stable_how};
+use nfs_v3::{Nfs3Error, Nfs3Fault, SpecialFile};
 
 use crate::proto::nfs3::types::{DirEntryPlus, FileAttrs, FileHandle, FileType};
 use crate::proto::nfs3::{Nfs3Client, PooledNfs3 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellError, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
 
@@ -76,16 +76,19 @@ fn v3_info(a: &FileAttrs) -> ShellFileInfo {
     }
 }
 
+/// Whether the server refused the caller: the one failure the credential
+/// ladder is worth walking for.
+///
+/// Read from the status [`fault_to_anyhow`] put under the message, not from
+/// the message: a file name or a path in an error must not be able to pass
+/// for a refusal.
 fn is_nfs_acces(e: &anyhow::Error) -> bool {
-    if let Some(fault) = e.downcast_ref::<Nfs3Fault<anyhow::Error>>() {
-        return fault.is_permission_denied();
-    }
-    let msg = format!("{e:#}");
-    msg.contains("NFS3ERR_ACCES") || msg.contains("NFS3ERR_PERM")
+    matches!(e.downcast_ref::<ShellError>(), Some(ShellError::Acces | ShellError::Perm))
 }
 
+/// An NFS status as an error that says what happened and still carries the
+/// status, so the ladder can tell a refusal and FUSE can answer its errno.
 fn fault_to_anyhow<E: std::fmt::Display>(e: &Nfs3Fault<E>) -> anyhow::Error {
-    use crate::shell::ops::ShellError;
     match e.status() {
         Some(nfs_err) => {
             let se: ShellError = nfs_err.into();
@@ -93,6 +96,39 @@ fn fault_to_anyhow<E: std::fmt::Display>(e: &Nfs3Fault<E>) -> anyhow::Error {
         },
         None => anyhow::anyhow!("{e}"),
     }
+}
+
+/// How many times a call answered `NFS3ERR_JUKEBOX` is sent again.
+const JUKEBOX_RETRIES: u32 = 4;
+
+/// The wait before the first of those; each later one is twice as long,
+/// 3.75 s in all.
+const JUKEBOX_FIRST_WAIT: Duration = Duration::from_millis(250);
+
+/// Send `call` again while the server answers `NFS3ERR_JUKEBOX`.
+///
+/// The status means the server has started on the request and cannot finish
+/// it yet: the client is to wait and send it again as a new call
+/// (RFC 1813 sec. 2.6). Each attempt here is a new RPC with its own
+/// transaction ID. Once the waits are used up the status is returned like
+/// any other.
+async fn retry_jukebox<T, E, F, Fut>(first_wait: Duration, call: F) -> Result<T, Nfs3Fault<E>>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<T, Nfs3Fault<E>>>,
+{
+    let mut wait = first_wait;
+    for _ in 0..JUKEBOX_RETRIES {
+        match call().await {
+            Err(Nfs3Fault::Status(Nfs3Error::Jukebox)) => {
+                tracing::debug!(?wait, "NFS3ERR_JUKEBOX, sending the call again");
+                tokio::time::sleep(wait).await;
+                wait = wait.saturating_mul(2);
+            },
+            other => return other,
+        }
+    }
+    call().await
 }
 
 impl ShellOps for V3Ops {
@@ -111,10 +147,10 @@ impl ShellOps for V3Ops {
                 let dir = dir3.clone();
                 let name = name.to_owned();
                 async move {
-                    let (fh, attrs_opt) = c.resolve(&dir, &name).await.map_err(|e| fault_to_anyhow(&e))?;
+                    let (fh, attrs_opt) = retry_jukebox(JUKEBOX_FIRST_WAIT, || c.resolve(&dir, &name)).await.map_err(|e| fault_to_anyhow(&e))?;
                     let attrs = match attrs_opt {
                         Some(a) => a,
-                        None => c.attrs(&fh).await.map_err(|e| fault_to_anyhow(&e))?,
+                        None => retry_jukebox(JUKEBOX_FIRST_WAIT, || c.attrs(&fh)).await.map_err(|e| fault_to_anyhow(&e))?,
                     };
                     Ok((fh, attrs))
                 }
@@ -144,7 +180,8 @@ impl ShellOps for V3Ops {
     }
 
     async fn getattr(&self, fh: &ShellHandle) -> anyhow::Result<ShellFileInfo> {
-        let attrs = self.nfs3.attrs(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?;
+        let fh3 = to_v3_fh(fh);
+        let attrs = retry_jukebox(JUKEBOX_FIRST_WAIT, || self.nfs3.attrs(&fh3)).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(v3_info(&attrs))
     }
 
@@ -188,12 +225,14 @@ impl ShellOps for V3Ops {
     }
 
     async fn write_chunk(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<u32> {
-        let ack = self.nfs3.write_at(&to_v3_fh(fh), offset, data, stable_how::FILE_SYNC).await.map_err(|e| fault_to_anyhow(&e))?;
+        let fh3 = to_v3_fh(fh);
+        let ack = retry_jukebox(JUKEBOX_FIRST_WAIT, || self.nfs3.write_at(&fh3, offset, data, stable_how::FILE_SYNC)).await.map_err(|e| fault_to_anyhow(&e))?;
         Ok(ack.count)
     }
 
     async fn write_unstable(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<WriteReply> {
-        let ack = self.nfs3.write_at(&to_v3_fh(fh), offset, data, stable_how::UNSTABLE).await.map_err(|e| fault_to_anyhow(&e))?;
+        let fh3 = to_v3_fh(fh);
+        let ack = retry_jukebox(JUKEBOX_FIRST_WAIT, || self.nfs3.write_at(&fh3, offset, data, stable_how::UNSTABLE)).await.map_err(|e| fault_to_anyhow(&e))?;
         // A server may commit more durably than asked (RFC 1813 sec. 3.3.7).
         let stable = ack.committed != stable_how::UNSTABLE;
         Ok(WriteReply { count: ack.count, stable, verifier: Some(ack.verifier) })
@@ -251,32 +290,20 @@ impl ShellOps for V3Ops {
     }
 
     async fn mknod(&self, dir: &ShellHandle, name: &str, dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> anyhow::Result<ShellHandle> {
-        let devdata = devicedata3 { dev_attributes: sattr3_with_mode(mode), spec: specdata3 { specdata1: major, specdata2: minor } };
-        let what = match dev_type {
-            ShellDeviceType::Char => mknoddata3::NF3CHR(devdata),
-            ShellDeviceType::Block => mknoddata3::NF3BLK(devdata),
+        let kind = match dev_type {
+            ShellDeviceType::Char => SpecialFile::Character { major, minor },
+            ShellDeviceType::Block => SpecialFile::Block { major, minor },
             #[cfg(target_os = "linux")]
-            ShellDeviceType::Fifo => mknoddata3::NF3FIFO(sattr3_with_mode(mode)),
+            ShellDeviceType::Fifo => SpecialFile::Fifo,
             #[cfg(target_os = "linux")]
-            ShellDeviceType::Socket => mknoddata3::NF3SOCK(sattr3_with_mode(mode)),
+            ShellDeviceType::Socket => SpecialFile::Socket,
         };
-        let args = MKNOD3args { where_: diropargs3 { dir: to_v3_fh(dir).to_nfs_fh3(), name: filename3(Opaque::owned(name.as_bytes().to_vec())) }, what };
-        match self.nfs3.mknod(&args).await {
-            Ok(Nfs3Result::Ok(ok)) => {
-                if let Nfs3Option::Some(fh) = ok.obj {
-                    Ok(ShellHandle(fh.data.into_owned()))
-                } else {
-                    // Server didn't return a handle; look it up.
-                    let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))?;
-                    Ok(from_v3_fh(&fh))
-                }
-            },
-            Ok(Nfs3Result::Err((status, _))) => {
-                let err = nfs_v3::Nfs3Error::from_nfsstat3(status).unwrap_or(nfs_v3::Nfs3Error::ServerFault);
-                Err(anyhow::anyhow!("{err}"))
-            },
-            Ok(_) | Err(_) => Err(anyhow::anyhow!("unexpected server response")),
+        if let Some(fh) = self.nfs3.make_node(&to_v3_fh(dir), name, kind, sattr3_with_mode(mode)).await.map_err(|e| fault_to_anyhow(&e))? {
+            return Ok(from_v3_fh(&fh));
         }
+        // The server left the handle out of its reply; look it up.
+        let (fh, _) = self.nfs3.resolve(&to_v3_fh(dir), name).await.map_err(|e| fault_to_anyhow(&e))?;
+        Ok(from_v3_fh(&fh))
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<String> {
@@ -284,12 +311,12 @@ impl ShellOps for V3Ops {
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
-        self.nfs3.set_attrs(&to_v3_fh(fh), sattr3_with_mode(mode)).await.map_err(|e| fault_to_anyhow(&e))
+        self.nfs3.set_attrs(&to_v3_fh(fh), sattr3_with_mode(mode)).await.map(drop).map_err(|e| fault_to_anyhow(&e))
     }
 
     async fn set_owner(&self, fh: &ShellHandle, uid: Option<u32>, gid: Option<u32>) -> anyhow::Result<()> {
         let attrs = sattr3 { mode: Nfs3Option::None, uid: uid.map_or(Nfs3Option::None, Nfs3Option::Some), gid: gid.map_or(Nfs3Option::None, Nfs3Option::Some), size: Nfs3Option::None, atime: set_atime::DONT_CHANGE, mtime: set_mtime::DONT_CHANGE };
-        self.nfs3.set_attrs(&to_v3_fh(fh), attrs).await.map_err(|e| fault_to_anyhow(&e))
+        self.nfs3.set_attrs(&to_v3_fh(fh), attrs).await.map(drop).map_err(|e| fault_to_anyhow(&e))
     }
 
     fn uid(&self) -> u32 {
@@ -346,9 +373,12 @@ impl ShellOps for V3Ops {
     #[cfg(target_os = "linux")]
     async fn setattr(&self, fh: &ShellHandle, attrs: ShellSetAttr) -> anyhow::Result<ShellFileInfo> {
         let sa = shell_setattr_to_sattr3(&attrs);
-        self.nfs3.set_attrs(&to_v3_fh(fh), sa).await.map_err(|e| fault_to_anyhow(&e))?;
-        // SETATTR3res carries only wcc data, not full fattr3 -- fetch fresh attrs.
-        let a = self.nfs3.attrs(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?;
+        // The reply's wcc_data carries the attributes after the change, when
+        // the server chose to send them (RFC 1813 sec. 3.3.2).
+        let a = match self.nfs3.set_attrs(&to_v3_fh(fh), sa).await.map_err(|e| fault_to_anyhow(&e))? {
+            Some(after) => after,
+            None => self.nfs3.attrs(&to_v3_fh(fh)).await.map_err(|e| fault_to_anyhow(&e))?,
+        };
         Ok(v3_info(&a))
     }
 
@@ -360,7 +390,9 @@ impl ShellOps for V3Ops {
 
     #[cfg(target_os = "linux")]
     async fn commit(&self, fh: &ShellHandle) -> anyhow::Result<()> {
-        self.nfs3.commit_range(&to_v3_fh(fh), 0, 0).await.map_err(|e| fault_to_anyhow(&e))
+        // The verifier matters only after unstable writes, which the
+        // transfer engine checks itself; FUSE writes FILE_SYNC.
+        self.nfs3.commit_range(&to_v3_fh(fh), 0, 0).await.map(drop).map_err(|e| fault_to_anyhow(&e))
     }
 
     #[cfg(target_os = "linux")]
@@ -405,9 +437,11 @@ fn to_shell_entries(entries: Vec<DirEntryPlus>) -> Vec<ShellEntry> {
 
 /// Attributes for `create_file`: the mode, and size 0.
 ///
-/// An UNCHECKED CREATE of a name that exists applies these attributes to the
-/// existing file (RFC 1813 sec. 3.3.8), so the size truncates it: a file
-/// replaced by a shorter one must not keep the old one's tail.
+/// An UNCHECKED CREATE of a name that exists succeeds (RFC 1813 sec. 3.3.8).
+/// The RFC does not say what the attributes then do to the existing file;
+/// servers in the BSD and Linux tradition apply the size and nothing else, so
+/// the size truncates it: a file replaced by a shorter one must not keep the
+/// old one's tail.
 fn sattr3_new_file(mode: u32) -> sattr3 {
     sattr3 { size: Nfs3Option::Some(0), ..sattr3_with_mode(mode) }
 }
@@ -418,21 +452,44 @@ fn sattr3_with_mode(mode: u32) -> sattr3 {
 
 const MAX_DIR_ENTRIES: usize = 1_000_000;
 
+/// List a directory with READDIRPLUS, or with READDIR where the server has
+/// no READDIRPLUS (`list_dir_capped` falls back on `NFS3ERR_NOTSUPP`).
+///
+/// READDIR gives a name and a file ID only, and READDIRPLUS may leave the
+/// attributes out of any entry, so an entry without them is looked up: the
+/// reply supplies the handle as well.
 async fn list_dir_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> anyhow::Result<Vec<DirEntryPlus>> {
-    let listing = nfs3.list_dir_capped(dir_fh, MAX_DIR_ENTRIES).await.map_err(|e| anyhow::anyhow!("READDIRPLUS: {e}"))?;
+    let listing = retry_jukebox(JUKEBOX_FIRST_WAIT, || nfs3.list_dir_capped(dir_fh, MAX_DIR_ENTRIES)).await.map_err(|e| labelled("READDIR", &e))?;
     if listing.truncated {
-        tracing::warn!(entries = listing.value.len(), "READDIRPLUS hit entry cap; listing truncated");
+        tracing::warn!(entries = listing.value.len(), "directory listing hit the entry cap; listing truncated");
     }
     let mut out = listing.value;
     for entry in &mut out {
         if entry.attrs.is_some() || entry.name == "." || entry.name == ".." {
             continue;
         }
-        if let Ok((_, Some(attrs))) = nfs3.resolve(dir_fh, &entry.name).await {
-            entry.attrs = Some(attrs);
+        // By the bytes the server sent: the display name of an entry that is
+        // not UTF-8 names nothing.
+        if let Ok((fh, attrs)) = nfs3.resolve(dir_fh, &entry.raw_name).await {
+            entry.attrs = match attrs {
+                Some(attrs) => Some(attrs),
+                None => nfs3.attrs(&fh).await.ok(),
+            };
+            let _ = entry.handle.get_or_insert(fh);
         }
     }
     Ok(out)
+}
+
+/// [`fault_to_anyhow`] with the procedure named in front of the message.
+fn labelled<E: std::fmt::Display>(what: &str, e: &Nfs3Fault<E>) -> anyhow::Error {
+    match e.status() {
+        Some(nfs_err) => {
+            let se: ShellError = nfs_err.into();
+            anyhow::Error::new(se).context(format!("{what}: {e}"))
+        },
+        None => anyhow::anyhow!("{what}: {e}"),
+    }
 }
 
 /// The preferred transfer size capped by the maximum, or whichever of the
@@ -448,7 +505,7 @@ fn preferred_within_max(pref: u32, max: u32) -> Option<u64> {
 }
 
 async fn read_at_v3(nfs3: &Nfs3Client, fh: &FileHandle, offset: u64, count: u32) -> anyhow::Result<ReadReply> {
-    let chunk = nfs3.read_at(fh, offset, count).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let chunk = retry_jukebox(JUKEBOX_FIRST_WAIT, || nfs3.read_at(fh, offset, count)).await.map_err(|e| fault_to_anyhow(&e))?;
     Ok(ReadReply { data: chunk.data, eof: chunk.eof })
 }
 
@@ -458,18 +515,98 @@ fn shell_setattr_to_sattr3(attrs: &ShellSetAttr) -> sattr3 {
     use nfs_v3::wire::nfstime3;
     let atime = match attrs.atime {
         Some(ShellTimeSpec::Now) => set_atime::SET_TO_SERVER_TIME,
-        Some(ShellTimeSpec::At(s, ns)) => set_atime::SET_TO_CLIENT_TIME(nfstime3 { seconds: u32::try_from(s).unwrap_or(0), nseconds: ns }),
+        Some(ShellTimeSpec::At(s, ns)) => set_atime::SET_TO_CLIENT_TIME(nfstime3 { seconds: clamp_seconds(s), nseconds: ns }),
         None => set_atime::DONT_CHANGE,
     };
     let mtime = match attrs.mtime {
         Some(ShellTimeSpec::Now) => set_mtime::SET_TO_SERVER_TIME,
-        Some(ShellTimeSpec::At(s, ns)) => set_mtime::SET_TO_CLIENT_TIME(nfstime3 { seconds: u32::try_from(s).unwrap_or(0), nseconds: ns }),
+        Some(ShellTimeSpec::At(s, ns)) => set_mtime::SET_TO_CLIENT_TIME(nfstime3 { seconds: clamp_seconds(s), nseconds: ns }),
         None => set_mtime::DONT_CHANGE,
     };
     sattr3 { mode: attrs.mode.map_or(Nfs3Option::None, Nfs3Option::Some), uid: attrs.uid.map_or(Nfs3Option::None, Nfs3Option::Some), gid: attrs.gid.map_or(Nfs3Option::None, Nfs3Option::Some), size: attrs.size.map_or(Nfs3Option::None, Nfs3Option::Some), atime, mtime }
 }
 
+/// Seconds for an `nfstime3`, which holds 32 unsigned bits and so ends in
+/// 2106 (RFC 1813 sec. 2.5). A later time becomes the last one it can hold,
+/// not 1970.
+#[cfg(target_os = "linux")]
+fn clamp_seconds(seconds: u64) -> u32 {
+    u32::try_from(seconds).unwrap_or(u32::MAX)
+}
+
 async fn getattr_owner(nfs3: &Nfs3Client, fh: &FileHandle) -> Option<((u32, u32), u32)> {
     let attrs = nfs3.attrs(fh).await.ok()?;
     Some(((attrs.uid, attrs.gid), attrs.mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    type Fault = Nfs3Fault<std::io::Error>;
+
+    /// A call answered JUKEBOX a few times and then served is served: each
+    /// attempt is a call of its own (RFC 1813 sec. 2.6).
+    #[tokio::test]
+    async fn a_jukebox_answer_is_tried_again() {
+        let calls = AtomicU32::new(0);
+        let served = retry_jukebox(Duration::from_millis(1), async || if calls.fetch_add(1, Ordering::SeqCst) < 2 { Err(Fault::Status(Nfs3Error::Jukebox)) } else { Ok(7) }).await;
+        assert_eq!(served.ok(), Some(7));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// A server that never gets there has its status passed on, after the
+    /// first attempt and every retry.
+    #[tokio::test]
+    async fn a_jukebox_answer_is_not_tried_forever() {
+        let calls = AtomicU32::new(0);
+        let refused: Result<(), Fault> = retry_jukebox(Duration::from_millis(1), async || {
+            let _ = calls.fetch_add(1, Ordering::SeqCst);
+            Err(Fault::Status(Nfs3Error::Jukebox))
+        })
+        .await;
+        assert_eq!(refused.err().and_then(|e| e.status()), Some(Nfs3Error::Jukebox));
+        assert_eq!(calls.load(Ordering::SeqCst), JUKEBOX_RETRIES + 1);
+    }
+
+    /// Any other answer, a refusal or a transport failure, is returned at
+    /// once: only JUKEBOX asks to be sent again.
+    #[tokio::test]
+    async fn nothing_else_is_tried_again() {
+        for fault in [Fault::Status(Nfs3Error::Acces), Fault::Status(Nfs3Error::Io), Fault::Rpc(std::io::Error::from(std::io::ErrorKind::ConnectionReset))] {
+            let calls = AtomicU32::new(0);
+            let fault = std::sync::Mutex::new(Some(fault));
+            let res: Result<(), Fault> = retry_jukebox(Duration::from_millis(1), async || {
+                let _ = calls.fetch_add(1, Ordering::SeqCst);
+                Err(fault.lock().ok().and_then(|mut f| f.take()).unwrap_or(Fault::Status(Nfs3Error::ServerFault)))
+            })
+            .await;
+            assert!(res.is_err());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// The ladder walks on a refusal and on nothing else, and tells one by
+    /// the status under the message, never by the message.
+    #[test]
+    fn a_refusal_is_read_from_the_status() {
+        assert!(is_nfs_acces(&fault_to_anyhow(&Fault::Status(Nfs3Error::Acces))));
+        assert!(is_nfs_acces(&fault_to_anyhow(&Fault::Status(Nfs3Error::Perm))));
+        assert!(is_nfs_acces(&labelled("READDIR", &Fault::Status(Nfs3Error::Acces))));
+        assert!(!is_nfs_acces(&fault_to_anyhow(&Fault::Status(Nfs3Error::NoEnt))));
+        assert!(!is_nfs_acces(&fault_to_anyhow(&Fault::Rpc(std::io::Error::other("NFS3ERR_ACCES in a hostile server's error text")))));
+        assert!(!is_nfs_acces(&anyhow::anyhow!("cannot open NFS3ERR_ACCES.txt")));
+        // The message still names the status for the operator.
+        assert_eq!(format!("{}", labelled("READDIR", &Fault::Status(Nfs3Error::Acces))), "READDIR: NFS3ERR_ACCES: permission denied");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_time_past_2106_is_the_last_one_not_1970() {
+        assert_eq!(clamp_seconds(1_700_000_000), 1_700_000_000);
+        assert_eq!(clamp_seconds(u64::from(u32::MAX)), u32::MAX);
+        assert_eq!(clamp_seconds(u64::from(u32::MAX) + 1), u32::MAX);
+    }
 }

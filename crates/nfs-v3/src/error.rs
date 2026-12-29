@@ -2,7 +2,7 @@
 //!
 //! The critical distinction for nfswolf is `NFS3ERR_STALE` (70) vs
 //! `NFS3ERR_BADHANDLE` (10001)  --  this oracle enables targeted handle
-//! brute-force (F-2.2, RFC 1813 S2.6).
+//! brute-force (F-2.2, RFC 1813 sec. 2.6).
 
 use core::fmt;
 
@@ -165,8 +165,20 @@ impl Nfs3Error {
         }
     }
 
-    /// Is this a transient error (for circuit breaker)?
-    /// Permission denials are NOT transient  --  they're expected during UID spraying.
+    /// Whether the status reports trouble on the server and not a decision
+    /// about the request: `NFS3ERR_IO`, `NFS3ERR_SERVERFAULT`,
+    /// `NFS3ERR_JUKEBOX`.
+    ///
+    /// Of the three only [`Jukebox`](Self::Jukebox) asks to be tried again
+    /// (RFC 1813 sec. 2.6): the server started the request and wants it
+    /// repeated later. `NFS3ERR_IO` is a hard error and `NFS3ERR_SERVERFAULT`
+    /// one the server could not map, so a repeat of either may fail the same
+    /// way. A permission denial is never transient: it is the expected answer
+    /// when probing identities.
+    ///
+    /// A status arrives inside a successful RPC reply, so none of this is
+    /// evidence about the connection. A caller that tracks a host's health
+    /// should count transport failures, not statuses.
     #[must_use]
     pub const fn is_transient(self) -> bool {
         matches!(self, Self::Io | Self::Jukebox | Self::ServerFault)
@@ -220,8 +232,8 @@ mod tests {
 
     #[test]
     fn nfs3_perm_is_not_transient() {
-        // Permission denials must never trip the circuit breaker  --  they're expected
-        // during UID spraying (DESIGN.md S11).
+        // A permission denial is a decision about the caller, the expected
+        // answer during UID spraying, and says nothing about server health.
         let e = Nfs3Error::from_nfsstat3(nfsstat3::NFS3ERR_PERM).expect("PERM must be Some");
         assert!(!e.is_transient(), "PERM is not a transient error");
         assert!(e.is_permission_denied());
@@ -236,7 +248,8 @@ mod tests {
 
     #[test]
     fn nfs3_io_is_transient() {
-        // I/O errors indicate a server problem and should trip the breaker.
+        // A hard error on the server (RFC 1813 sec. 2.6), not a decision about
+        // the request.
         let e = Nfs3Error::from_nfsstat3(nfsstat3::NFS3ERR_IO).expect("IO must be Some");
         assert!(e.is_transient(), "NFS3ERR_IO must be transient");
         assert!(!e.is_permission_denied());
@@ -244,7 +257,8 @@ mod tests {
 
     #[test]
     fn nfs3_jukebox_is_transient() {
-        // JUKEBOX = "resource temporarily unavailable"  --  a retry hint from the server.
+        // JUKEBOX: the server started the request and asks for it again later
+        // (RFC 1813 sec. 2.6).
         let e = Nfs3Error::from_nfsstat3(nfsstat3::NFS3ERR_JUKEBOX).expect("JUKEBOX must be Some");
         assert!(e.is_transient(), "NFS3ERR_JUKEBOX must be transient");
     }

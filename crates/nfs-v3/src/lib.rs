@@ -22,10 +22,12 @@
 //! Two are load-bearing for anything security-related:
 //!
 //! * **File handles are bearer tokens.** A handle obtained under one
-//!   credential keeps working under any other (RFC 1813 sec. 2.6). The server
-//!   does not re-check how you got it. Handles can therefore be reused across
-//!   identity switches instead of re-resolving paths, and a handle guessed or
-//!   constructed rather than looked up is just as valid.
+//!   credential keeps working under any other. A server that checks its
+//!   export list only at mount time does not re-check how you got it, so a
+//!   handle stolen or guessed gets past that check (RFC 2623 sec. 2.6).
+//!   Handles can therefore be reused across identity switches instead of
+//!   re-resolving paths, and a handle constructed rather than looked up is
+//!   just as valid.
 //! * **`ACCESS` is advisory.** The server answers what it believes the caller
 //!   may do and is not required to be right (RFC 1813 sec. 3.3.4). It may
 //!   permit an operation here and refuse it for real, or the reverse. Confirm
@@ -39,9 +41,9 @@ pub mod wire;
 mod error;
 mod raw;
 
-pub use api::{Capped, DirEntryPlus, DirPage, FileAttrs, FileHandle, FileType, FsInfo, FsStat, HexError, Nfs3Fault, NfsTime, ReadChunk, WriteAck, WriteStable, access, decode_hex};
 #[expect(deprecated, reason = "re-exported so existing paths keep compiling until the next major release")]
-pub use api::{CreateMode, DirEntry};
+pub use api::CreateMode;
+pub use api::{Capped, DirEntry, DirEntryPlus, DirPage, FileAttrs, FileHandle, FileType, FsInfo, FsStat, HexError, NamePage, Nfs3Fault, NfsTime, PathConf, ReadChunk, SpecialFile, WriteAck, WriteStable, access, decode_hex};
 pub use error::Nfs3Error;
 pub use raw::Nfs3Client;
 pub use wire::{PROGRAM, VERSION};

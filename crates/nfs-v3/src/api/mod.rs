@@ -6,9 +6,9 @@
 
 mod ops;
 
-pub use ops::{Capped, DirPage, Nfs3Fault, ReadChunk, WriteAck};
+pub use ops::{Capped, DirPage, NamePage, Nfs3Fault, ReadChunk, WriteAck};
 
-use crate::wire::{fattr3, ftype3, nfs_fh3, stable_how};
+use crate::wire::{fattr3, ftype3, nfs_fh3, nfstime3, stable_how};
 use onc_xdr::Opaque;
 
 /// Error returned when a hex string is not valid (odd length or non-hex chars).
@@ -62,8 +62,10 @@ pub fn decode_hex(s: &str) -> Result<Vec<u8>, HexError> {
 /// An opaque NFSv3 file handle -- at most 64 bytes (RFC 1813 sec. 2.4).
 ///
 /// The bytes are meaningful only to the server, but they are also a bearer
-/// token: a handle works under any credential, so possession alone grants
-/// whatever access the object allows (RFC 1813 sec. 2.6).
+/// token: a server that checks its export list only at mount time honours a
+/// handle whoever presents it, so a stolen or guessed handle gets past that
+/// check (RFC 2623 sec. 2.6). What the caller may then do is decided by the
+/// credential on each call, which AUTH_SYS lets the caller choose.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FileHandle(pub Vec<u8>);
 
@@ -224,7 +226,7 @@ impl FileAttrs {
 }
 
 /// NFS timestamp (seconds + nanoseconds since epoch).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NfsTime {
     /// Whole seconds since the Unix epoch.
     pub seconds: u32,
@@ -232,13 +234,35 @@ pub struct NfsTime {
     pub nseconds: u32,
 }
 
+impl From<nfstime3> for NfsTime {
+    fn from(t: nfstime3) -> Self {
+        Self { seconds: t.seconds, nseconds: t.nseconds }
+    }
+}
+
+impl From<NfsTime> for nfstime3 {
+    fn from(t: NfsTime) -> Self {
+        Self { seconds: t.seconds, nseconds: t.nseconds }
+    }
+}
+
 /// Directory entry from READDIRPLUS.
 #[derive(Debug, Clone)]
 pub struct DirEntryPlus {
     /// Server-assigned inode number.
     pub fileid: u64,
-    /// Entry name within the directory.
+    /// Entry name within the directory, for display.
+    ///
+    /// A name that is not UTF-8 has its invalid bytes replaced here, so it
+    /// may not name the entry any more; [`raw_name`](Self::raw_name) always
+    /// does.
     pub name: String,
+    /// The name exactly as the server sent it.
+    ///
+    /// `filename3` is a string of bytes with no encoding attached (RFC 1813
+    /// sec. 2.5). Pass these bytes, not [`name`](Self::name), to a later
+    /// LOOKUP, REMOVE or RENAME of an entry whose name is not UTF-8.
+    pub raw_name: Vec<u8>,
     /// Opaque position marker; pass it back to resume paging here.
     pub cookie: u64,
     /// Attributes, when the server chose to return them.
@@ -251,19 +275,66 @@ pub struct DirEntryPlus {
     pub handle: Option<FileHandle>,
 }
 
-/// Directory entry from READDIR.
+/// Directory entry from READDIR: a name and a file ID, nothing else.
 ///
-/// No method of this crate produces one: the domain API lists directories
-/// with READDIRPLUS ([`DirEntryPlus`]).
-#[deprecated(since = "2.0.0", note = "no method returns this type; directory listings use DirEntryPlus")]
+/// Returned by [`list_names_page`](crate::Nfs3Client::list_names_page).
 #[derive(Debug, Clone)]
 pub struct DirEntry {
     /// Server-assigned inode number.
     pub fileid: u64,
-    /// Entry name within the directory.
+    /// Entry name within the directory, for display; see
+    /// [`DirEntryPlus::name`].
     pub name: String,
+    /// The name exactly as the server sent it; see
+    /// [`DirEntryPlus::raw_name`].
+    pub raw_name: Vec<u8>,
     /// Opaque position marker; pass it back to resume paging here.
     pub cookie: u64,
+}
+
+/// POSIX pathname limits and filename behaviour, from `PATHCONF`
+/// (RFC 1813 sec. 3.3.20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathConf {
+    /// Most hard links an object may have.
+    pub linkmax: u32,
+    /// Longest filename component, in bytes.
+    pub name_max: u32,
+    /// Whether a name longer than `name_max` is refused with
+    /// `NFS3ERR_NAMETOOLONG`; when false the server truncates it silently.
+    pub no_trunc: bool,
+    /// Whether changing a file's owner or group is restricted to the
+    /// privileged user.
+    pub chown_restricted: bool,
+    /// Whether the server does not distinguish case when comparing names.
+    pub case_insensitive: bool,
+    /// Whether the server keeps the case of a name as it was created.
+    pub case_preserving: bool,
+}
+
+/// What `MKNOD` creates (RFC 1813 sec. 3.3.11), for
+/// [`make_node`](crate::Nfs3Client::make_node).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpecialFile {
+    /// Character device with these device numbers.
+    Character {
+        /// Major device number (`specdata1`).
+        major: u32,
+        /// Minor device number (`specdata2`).
+        minor: u32,
+    },
+    /// Block device with these device numbers.
+    Block {
+        /// Major device number (`specdata1`).
+        major: u32,
+        /// Minor device number (`specdata2`).
+        minor: u32,
+    },
+    /// Unix domain socket.
+    Socket,
+    /// Named pipe.
+    Fifo,
 }
 
 /// Dynamic filesystem statistics, from `FSSTAT` (RFC 1813 sec 3.3.18).
@@ -369,10 +440,12 @@ impl From<WriteStable> for stable_how {
 
 /// Create mode for CREATE operation.
 ///
-/// Nothing in this crate accepts it: [`create_file`](crate::Nfs3Client::create_file)
-/// always creates `UNCHECKED`, and an `EXCLUSIVE` create needs a verifier this
-/// enum cannot carry. Build a `createhow3` and call the raw `create` instead.
-#[deprecated(since = "2.0.0", note = "no method accepts this type; pass a createhow3 to the raw create() instead")]
+/// Nothing in this crate accepts it, because an `EXCLUSIVE` create needs a
+/// verifier this enum cannot carry. Each mode has its own method:
+/// [`create_file`](crate::Nfs3Client::create_file),
+/// [`create_file_guarded`](crate::Nfs3Client::create_file_guarded) and
+/// [`create_file_exclusive`](crate::Nfs3Client::create_file_exclusive).
+#[deprecated(since = "2.0.0", note = "no method accepts this type; use create_file, create_file_guarded or create_file_exclusive")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u32)]

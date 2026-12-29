@@ -15,12 +15,12 @@
 use onc_rpc_client::RpcTransport;
 use onc_xdr::Opaque;
 
-use super::{DirEntryPlus, FileAttrs, FileHandle, FileType};
+use super::{DirEntry, DirEntryPlus, FileAttrs, FileHandle, FileType, NfsTime, PathConf, SpecialFile};
 use crate::error::Nfs3Error;
 use crate::raw::Nfs3Client;
 use crate::wire::{
-    ACCESS3args, COMMIT3args, CREATE3args, FSINFO3args, FSSTAT3args, GETATTR3args, LINK3args, LOOKUP3args, MKDIR3args, Nfs3Option, Nfs3Result, PATHCONF3args, READ3args, READDIRPLUS3args, READLINK3args, REMOVE3args, RENAME3args, RMDIR3args, SETATTR3args, SYMLINK3args, WRITE3args, cookieverf3,
-    createhow3, diropargs3, filename3, nfspath3, post_op_attr, sattr3, stable_how, symlinkdata3,
+    ACCESS3args, COMMIT3args, CREATE3args, FSINFO3args, FSSTAT3args, GETATTR3args, LINK3args, LOOKUP3args, MKDIR3args, MKNOD3args, Nfs3Option, Nfs3Result, PATHCONF3args, READ3args, READDIR3args, READDIRPLUS3args, READLINK3args, REMOVE3args, RENAME3args, RMDIR3args, SETATTR3args, SYMLINK3args,
+    WRITE3args, cookieverf3, createhow3, createverf3, devicedata3, diropargs3, filename3, mknoddata3, nfspath3, post_op_attr, post_op_fh3, sattr3, specdata3, stable_how, symlinkdata3,
 };
 
 /// An NFSv3 operation did not succeed.
@@ -141,6 +141,19 @@ pub struct Capped<T> {
     pub truncated: bool,
 }
 
+/// One page of a READDIR listing: names and file IDs, no attributes.
+#[derive(Debug, Clone)]
+pub struct NamePage {
+    /// Entries in this page.
+    pub entries: Vec<DirEntry>,
+    /// Whether the directory is exhausted.
+    pub eof: bool,
+    /// Cursor for the next page.
+    pub cookie: u64,
+    /// Verifier the server expects echoed back on the next page.
+    pub cookieverf: cookieverf3,
+}
+
 /// Convert a wire result into a domain result, flattening both failure shapes.
 ///
 /// `from_nfsstat3` returns `None` only for `NFS3_OK`, which cannot appear in
@@ -162,9 +175,25 @@ fn opt_attrs(a: &post_op_attr) -> Option<FileAttrs> {
     }
 }
 
+/// The handle a creating procedure returned, if the server sent one.
+fn opt_handle(fh: &post_op_fh3) -> Option<FileHandle> {
+    match fh {
+        Nfs3Option::Some(fh) => Some(FileHandle::from_nfs_fh3(fh)),
+        Nfs3Option::None => None,
+    }
+}
+
 /// Build the `diropargs3` every directory-scoped procedure takes.
-fn dirop(dir: &FileHandle, name: &str) -> diropargs3<'static> {
-    diropargs3 { dir: dir.to_nfs_fh3(), name: filename3(Opaque::owned(name.as_bytes().to_vec())) }
+///
+/// The name goes out as the bytes given: `filename3` has no encoding
+/// (RFC 1813 sec. 2.5), and a server's names need not be UTF-8.
+fn dirop(dir: &FileHandle, name: &[u8]) -> diropargs3<'static> {
+    diropargs3 { dir: dir.to_nfs_fh3(), name: filename3(Opaque::owned(name.to_vec())) }
+}
+
+/// A name for display: UTF-8 where it is, replacement characters where not.
+fn display_name(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).into_owned()
 }
 
 impl<T: RpcTransport> Nfs3Client<T> {
@@ -188,15 +217,33 @@ impl<T: RpcTransport> Nfs3Client<T> {
         Ok(FileAttrs::from_fattr3(&ok.obj_attributes))
     }
 
-    /// Apply new attributes.
+    /// Apply new attributes. Returns the object's attributes after the
+    /// change, when the server sent them.
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn set_attrs(&self, fh: &FileHandle, attrs: sattr3) -> Result<(), Nfs3Fault<T::Error>> {
-        let _ = flatten(self.setattr(&SETATTR3args { object: fh.to_nfs_fh3(), new_attributes: attrs, guard: Nfs3Option::None }).await)?;
-        Ok(())
+    pub async fn set_attrs(&self, fh: &FileHandle, attrs: sattr3) -> Result<Option<FileAttrs>, Nfs3Fault<T::Error>> {
+        let ok = flatten(self.setattr(&SETATTR3args { object: fh.to_nfs_fh3(), new_attributes: attrs, guard: Nfs3Option::None }).await)?;
+        Ok(opt_attrs(&ok.obj_wcc.after))
+    }
+
+    /// Apply new attributes only if the object's ctime is still `ctime`.
+    ///
+    /// The guard of RFC 1813 sec. 3.3.2: the server compares `ctime` with
+    /// the object's own and answers `NFS3ERR_NOT_SYNC` when they differ, so
+    /// a change made since the caller last read the attributes is not
+    /// overwritten blindly. Returns the attributes after the change, when the
+    /// server sent them.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
+    /// when the server answers with a non-OK status.
+    pub async fn set_attrs_guarded(&self, fh: &FileHandle, attrs: sattr3, ctime: NfsTime) -> Result<Option<FileAttrs>, Nfs3Fault<T::Error>> {
+        let ok = flatten(self.setattr(&SETATTR3args { object: fh.to_nfs_fh3(), new_attributes: attrs, guard: Nfs3Option::Some(ctime.into()) }).await)?;
+        Ok(opt_attrs(&ok.obj_wcc.after))
     }
 
     /// Resolve one path component within a directory.
@@ -205,8 +252,8 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn resolve(&self, dir: &FileHandle, name: &str) -> Result<(FileHandle, Option<FileAttrs>), Nfs3Fault<T::Error>> {
-        let ok = flatten(self.lookup(&LOOKUP3args { what: dirop(dir, name) }).await)?;
+    pub async fn resolve(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(FileHandle, Option<FileAttrs>), Nfs3Fault<T::Error>> {
+        let ok = flatten(self.lookup(&LOOKUP3args { what: dirop(dir, name.as_ref()) }).await)?;
         Ok((FileHandle::from_nfs_fh3(&ok.object), opt_attrs(&ok.obj_attributes)))
     }
 
@@ -224,15 +271,28 @@ impl<T: RpcTransport> Nfs3Client<T> {
         Ok(ok.access)
     }
 
-    /// Read a symbolic link's target.
+    /// Read a symbolic link's target, for display.
+    ///
+    /// A target that is not UTF-8 has its invalid bytes replaced; use
+    /// [`read_link_raw`](Self::read_link_raw) to get it as sent.
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
     pub async fn read_link(&self, fh: &FileHandle) -> Result<String, Nfs3Fault<T::Error>> {
+        Ok(display_name(&self.read_link_raw(fh).await?))
+    }
+
+    /// Read a symbolic link's target as the bytes the server sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
+    /// when the server answers with a non-OK status.
+    pub async fn read_link_raw(&self, fh: &FileHandle) -> Result<Vec<u8>, Nfs3Fault<T::Error>> {
         let ok = flatten(self.readlink(&READLINK3args { symlink: fh.to_nfs_fh3() }).await)?;
-        Ok(String::from_utf8_lossy(ok.data.0.as_ref()).into_owned())
+        Ok(ok.data.0.into_owned())
     }
 
     /// Read up to `count` bytes at `offset`.
@@ -252,6 +312,9 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Write `data` at `offset`.
     ///
     /// `stable` takes either the wire `stable_how` or a [`WriteStable`](super::WriteStable).
+    /// The server may accept fewer bytes than given (RFC 1813 sec. 3.3.7):
+    /// [`count`](WriteAck::count) says how many, and the rest is the caller's
+    /// to send again.
     ///
     /// # Errors
     ///
@@ -263,18 +326,60 @@ impl<T: RpcTransport> Nfs3Client<T> {
         Ok(WriteAck { count: ok.count, committed: ok.committed, verifier: ok.verf.0 })
     }
 
-    /// Create a regular file.
+    /// Create a regular file, `UNCHECKED`: an existing file of that name is
+    /// not an error.
+    ///
+    /// RFC 1813 sec. 3.3.8 does not say what `attrs` do to a file that
+    /// already exists. Servers in the BSD and Linux tradition apply the size
+    /// and nothing else, so a size of 0 truncates it.
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn create_file(&self, dir: &FileHandle, name: &str, attrs: sattr3) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
-        let ok = flatten(self.create(&CREATE3args { where_: dirop(dir, name), how: createhow3::UNCHECKED(attrs) }).await)?;
-        Ok(match ok.obj {
-            Nfs3Option::Some(fh) => Some(FileHandle::from_nfs_fh3(&fh)),
-            Nfs3Option::None => None,
-        })
+    pub async fn create_file(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized), attrs: sattr3) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
+        self.create_how(dir, name.as_ref(), createhow3::UNCHECKED(attrs)).await
+    }
+
+    /// Create a regular file, `GUARDED`: fails with `NFS3ERR_EXIST` if the
+    /// name is taken.
+    ///
+    /// Not exactly-once (RFC 1813 sec. 3.3.8): if the reply is lost and the
+    /// request is sent again, the second can fail with `NFS3ERR_EXIST` though
+    /// the first created the file. [`create_file_exclusive`](Self::create_file_exclusive)
+    /// closes that gap.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
+    /// when the server answers with a non-OK status.
+    pub async fn create_file_guarded(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized), attrs: sattr3) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
+        self.create_how(dir, name.as_ref(), createhow3::GUARDED(attrs)).await
+    }
+
+    /// Create a regular file, `EXCLUSIVE`: fails with `NFS3ERR_EXIST` unless
+    /// the existing file was created with this same `verifier`.
+    ///
+    /// The server stores the verifier with the file, so sending the request
+    /// again with the same one succeeds, and anyone else's create fails
+    /// (RFC 1813 sec. 3.3.8). No attributes can be given, since the server may
+    /// keep the verifier in the file's own metadata: follow a successful
+    /// create with [`set_attrs`](Self::set_attrs) and trust no attribute
+    /// before that. A server that cannot keep the verifier answers
+    /// `NFS3ERR_NOTSUPP`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
+    /// when the server answers with a non-OK status.
+    pub async fn create_file_exclusive(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized), verifier: [u8; 8]) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
+        self.create_how(dir, name.as_ref(), createhow3::EXCLUSIVE(createverf3(verifier))).await
+    }
+
+    /// CREATE in whichever mode `how` names.
+    async fn create_how(&self, dir: &FileHandle, name: &[u8], how: createhow3) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
+        let ok = flatten(self.create(&CREATE3args { where_: dirop(dir, name), how }).await)?;
+        Ok(opt_handle(&ok.obj))
     }
 
     /// Create a directory.
@@ -283,12 +388,9 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn create_dir(&self, dir: &FileHandle, name: &str, attrs: sattr3) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
-        let ok = flatten(self.mkdir(&MKDIR3args { where_: dirop(dir, name), attributes: attrs }).await)?;
-        Ok(match ok.obj {
-            Nfs3Option::Some(fh) => Some(FileHandle::from_nfs_fh3(&fh)),
-            Nfs3Option::None => None,
-        })
+    pub async fn create_dir(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized), attrs: sattr3) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
+        let ok = flatten(self.mkdir(&MKDIR3args { where_: dirop(dir, name.as_ref()), attributes: attrs }).await)?;
+        Ok(opt_handle(&ok.obj))
     }
 
     /// Create a symbolic link pointing at `target`.
@@ -297,10 +399,29 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn create_symlink(&self, dir: &FileHandle, name: &str, target: &str, attrs: sattr3) -> Result<(), Nfs3Fault<T::Error>> {
-        let data = symlinkdata3 { symlink_attributes: attrs, symlink_data: nfspath3(Opaque::owned(target.as_bytes().to_vec())) };
-        drop(flatten(self.symlink(&SYMLINK3args { where_: dirop(dir, name), symlink: data }).await)?);
+    pub async fn create_symlink(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized), target: &(impl AsRef<[u8]> + ?Sized), attrs: sattr3) -> Result<(), Nfs3Fault<T::Error>> {
+        let data = symlinkdata3 { symlink_attributes: attrs, symlink_data: nfspath3(Opaque::owned(target.as_ref().to_vec())) };
+        drop(flatten(self.symlink(&SYMLINK3args { where_: dirop(dir, name.as_ref()), symlink: data }).await)?);
         Ok(())
+    }
+
+    /// Create a device node, socket or named pipe.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
+    /// when the server answers with a non-OK status: `NFS3ERR_BADTYPE` when it does not create
+    /// that type.
+    pub async fn make_node(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized), kind: SpecialFile, attrs: sattr3) -> Result<Option<FileHandle>, Nfs3Fault<T::Error>> {
+        let device = |major, minor| devicedata3 { dev_attributes: attrs, spec: specdata3 { specdata1: major, specdata2: minor } };
+        let what = match kind {
+            SpecialFile::Character { major, minor } => mknoddata3::NF3CHR(device(major, minor)),
+            SpecialFile::Block { major, minor } => mknoddata3::NF3BLK(device(major, minor)),
+            SpecialFile::Socket => mknoddata3::NF3SOCK(attrs),
+            SpecialFile::Fifo => mknoddata3::NF3FIFO(attrs),
+        };
+        let ok = flatten(self.mknod(&MKNOD3args { where_: dirop(dir, name.as_ref()), what }).await)?;
+        Ok(opt_handle(&ok.obj))
     }
 
     /// Remove a non-directory entry.
@@ -309,8 +430,8 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn unlink(&self, dir: &FileHandle, name: &str) -> Result<(), Nfs3Fault<T::Error>> {
-        let _ = flatten(self.remove(&REMOVE3args { object: dirop(dir, name) }).await)?;
+    pub async fn unlink(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs3Fault<T::Error>> {
+        let _ = flatten(self.remove(&REMOVE3args { object: dirop(dir, name.as_ref()) }).await)?;
         Ok(())
     }
 
@@ -320,8 +441,8 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn remove_dir(&self, dir: &FileHandle, name: &str) -> Result<(), Nfs3Fault<T::Error>> {
-        let _ = flatten(self.rmdir(&RMDIR3args { object: dirop(dir, name) }).await)?;
+    pub async fn remove_dir(&self, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs3Fault<T::Error>> {
+        let _ = flatten(self.rmdir(&RMDIR3args { object: dirop(dir, name.as_ref()) }).await)?;
         Ok(())
     }
 
@@ -331,8 +452,8 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn rename_entry(&self, from_dir: &FileHandle, from: &str, to_dir: &FileHandle, to: &str) -> Result<(), Nfs3Fault<T::Error>> {
-        let _ = flatten(self.rename(&RENAME3args { from: dirop(from_dir, from), to: dirop(to_dir, to) }).await)?;
+    pub async fn rename_entry(&self, from_dir: &FileHandle, from: &(impl AsRef<[u8]> + ?Sized), to_dir: &FileHandle, to: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs3Fault<T::Error>> {
+        let _ = flatten(self.rename(&RENAME3args { from: dirop(from_dir, from.as_ref()), to: dirop(to_dir, to.as_ref()) }).await)?;
         Ok(())
     }
 
@@ -342,38 +463,43 @@ impl<T: RpcTransport> Nfs3Client<T> {
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn hard_link(&self, fh: &FileHandle, dir: &FileHandle, name: &str) -> Result<(), Nfs3Fault<T::Error>> {
-        let _ = flatten(self.link(&LINK3args { file: fh.to_nfs_fh3(), link: dirop(dir, name) }).await)?;
+    pub async fn hard_link(&self, fh: &FileHandle, dir: &FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs3Fault<T::Error>> {
+        let _ = flatten(self.link(&LINK3args { file: fh.to_nfs_fh3(), link: dirop(dir, name.as_ref()) }).await)?;
         Ok(())
     }
 
-    /// Flush unstable writes to stable storage.
+    /// Flush unstable writes in a range to stable storage and return the
+    /// server's write verifier.
+    ///
+    /// A `count` of 0 flushes from `offset` to the end of the file
+    /// (RFC 1813 sec. 3.3.21). The data is only safe if the verifier equals
+    /// the one every `UNSTABLE` WRITE returned: a different one means the
+    /// server restarted in between and may have lost what it had not yet
+    /// written out, which must then be written again.
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn commit_range(&self, fh: &FileHandle, offset: u64, count: u32) -> Result<(), Nfs3Fault<T::Error>> {
-        let _ = flatten(self.commit(&COMMIT3args { file: fh.to_nfs_fh3(), offset, count }).await)?;
-        Ok(())
+    pub async fn commit_range(&self, fh: &FileHandle, offset: u64, count: u32) -> Result<[u8; 8], Nfs3Fault<T::Error>> {
+        let ok = flatten(self.commit(&COMMIT3args { file: fh.to_nfs_fh3(), offset, count }).await)?;
+        Ok(ok.verf.0)
     }
 
     /// Flush the whole file to stable storage and return the server's write
     /// verifier.
     ///
-    /// Sends COMMIT with offset 0 and count 0, which RFC 1813 S3.3.21 defines
-    /// as "flush from offset to the end of file". The `writeverf3` it returns
-    /// is what `UNSTABLE` writes are checked against, and if it changes
-    /// between two probes the server rebooted (or its volatile cache was
-    /// discarded), which is the reboot oracle.
+    /// [`commit_range`](Self::commit_range) from offset 0 with count 0. The
+    /// verifier is also a restart oracle: it is constant for one instance of
+    /// the server, so a change between two probes means the server restarted
+    /// (or discarded its volatile cache).
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
     pub async fn commit_verifier(&self, fh: &FileHandle) -> Result<[u8; 8], Nfs3Fault<T::Error>> {
-        let ok = flatten(self.commit(&COMMIT3args { file: fh.to_nfs_fh3(), offset: 0, count: 0 }).await)?;
-        Ok(ok.verf.0)
+        self.commit_range(fh, 0, 0).await
     }
 
     /// Dynamic filesystem statistics.
@@ -395,37 +521,32 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// when the server answers with a non-OK status.
     pub async fn info_fs(&self, fh: &FileHandle) -> Result<super::FsInfo, Nfs3Fault<T::Error>> {
         let ok = flatten(self.fsinfo(&FSINFO3args { fsroot: fh.to_nfs_fh3() }).await)?;
-        Ok(super::FsInfo {
-            rtmax: ok.rtmax,
-            rtpref: ok.rtpref,
-            rtmult: ok.rtmult,
-            wtmax: ok.wtmax,
-            wtpref: ok.wtpref,
-            wtmult: ok.wtmult,
-            dtpref: ok.dtpref,
-            max_file_size: ok.maxfilesize,
-            time_delta: super::NfsTime { seconds: ok.time_delta.seconds, nseconds: ok.time_delta.nseconds },
-            properties: ok.properties,
-        })
+        Ok(super::FsInfo { rtmax: ok.rtmax, rtpref: ok.rtpref, rtmult: ok.rtmult, wtmax: ok.wtmax, wtpref: ok.wtpref, wtmult: ok.wtmult, dtpref: ok.dtpref, max_file_size: ok.maxfilesize, time_delta: ok.time_delta.into(), properties: ok.properties })
     }
 
-    /// POSIX pathname limits for a filesystem object.
+    /// POSIX pathname limits and filename behaviour for a filesystem object.
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn path_conf(&self, fh: &FileHandle) -> Result<u32, Nfs3Fault<T::Error>> {
+    pub async fn path_conf(&self, fh: &FileHandle) -> Result<PathConf, Nfs3Fault<T::Error>> {
         let ok = flatten(self.pathconf(&PATHCONF3args { object: fh.to_nfs_fh3() }).await)?;
-        Ok(ok.linkmax)
+        Ok(PathConf { linkmax: ok.linkmax, name_max: ok.name_max, no_trunc: ok.no_trunc, chown_restricted: ok.chown_restricted, case_insensitive: ok.case_insensitive, case_preserving: ok.case_preserving })
     }
 
-    /// Read one page of a directory, with attributes and handles.
+    /// Read one page of a directory with READDIRPLUS: names, attributes and
+    /// handles.
+    ///
+    /// Start with a `cookie` of 0 and a zero `cookieverf`; for each later
+    /// page pass back the cookie and verifier of the page before
+    /// (RFC 1813 sec. 3.3.17).
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
-    /// when the server answers with a non-OK status.
+    /// when the server answers with a non-OK status: `NFS3ERR_NOTSUPP` from a server without
+    /// READDIRPLUS, `NFS3ERR_BAD_COOKIE` when the directory changed under the cookie.
     pub async fn list_dir_page(&self, dir: &FileHandle, cookie: u64, cookieverf: cookieverf3) -> Result<DirPage, Nfs3Fault<T::Error>> {
         let args = READDIRPLUS3args { dir: dir.to_nfs_fh3(), cookie, cookieverf, dircount: DIRCOUNT_HINT, maxcount: MAXCOUNT_HINT };
         let ok = flatten(self.readdirplus(&args).await)?;
@@ -433,18 +554,45 @@ impl<T: RpcTransport> Nfs3Client<T> {
         let mut last_cookie = cookie;
         for e in ok.reply.entries.0 {
             last_cookie = e.cookie;
-            entries.push(DirEntryPlus {
-                fileid: e.fileid,
-                name: String::from_utf8_lossy(e.name.0.as_ref()).into_owned(),
-                cookie: e.cookie,
-                attrs: opt_attrs(&e.name_attributes),
-                handle: match &e.name_handle {
-                    Nfs3Option::Some(fh) => Some(FileHandle::from_nfs_fh3(fh)),
-                    Nfs3Option::None => None,
-                },
-            });
+            let raw_name = e.name.0.into_owned();
+            entries.push(DirEntryPlus { fileid: e.fileid, name: display_name(&raw_name), raw_name, cookie: e.cookie, attrs: opt_attrs(&e.name_attributes), handle: opt_handle(&e.name_handle) });
         }
         Ok(DirPage { entries, eof: ok.reply.eof, cookie: last_cookie, cookieverf: ok.cookieverf })
+    }
+
+    /// Read one page of a directory with READDIR: names and file IDs only.
+    ///
+    /// What a server without READDIRPLUS still answers. Paging works as for
+    /// [`list_dir_page`](Self::list_dir_page) (RFC 1813 sec. 3.3.16).
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
+    /// when the server answers with a non-OK status.
+    pub async fn list_names_page(&self, dir: &FileHandle, cookie: u64, cookieverf: cookieverf3) -> Result<NamePage, Nfs3Fault<T::Error>> {
+        let args = READDIR3args { dir: dir.to_nfs_fh3(), cookie, cookieverf, count: MAXCOUNT_HINT };
+        let ok = flatten(self.readdir(&args).await)?;
+        let mut entries = Vec::new();
+        let mut last_cookie = cookie;
+        for e in ok.reply.entries.0 {
+            last_cookie = e.cookie;
+            let raw_name = e.name.0.into_owned();
+            entries.push(DirEntry { fileid: e.fileid, name: display_name(&raw_name), raw_name, cookie: e.cookie });
+        }
+        Ok(NamePage { entries, eof: ok.reply.eof, cookie: last_cookie, cookieverf: ok.cookieverf })
+    }
+
+    /// One page of a listing, by READDIRPLUS or by READDIR.
+    ///
+    /// A READDIR entry becomes a [`DirEntryPlus`] with neither attributes nor
+    /// a handle, which is also what READDIRPLUS may return for an entry.
+    async fn dir_page(&self, dir: &FileHandle, cookie: u64, cookieverf: cookieverf3, plus: bool) -> Result<DirPage, Nfs3Fault<T::Error>> {
+        if plus {
+            return self.list_dir_page(dir, cookie, cookieverf).await;
+        }
+        let page = self.list_names_page(dir, cookie, cookieverf).await?;
+        let entries = page.entries.into_iter().map(|e| DirEntryPlus { fileid: e.fileid, name: e.name, raw_name: e.raw_name, cookie: e.cookie, attrs: None, handle: None }).collect();
+        Ok(DirPage { entries, eof: page.eof, cookie: page.cookie, cookieverf: page.cookieverf })
     }
 
     /// Read a directory to completion, paging as needed.
@@ -465,16 +613,45 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// [`list_dir`](Self::list_dir), also reporting whether the cap cut the
     /// listing short.
     ///
+    /// Lists with READDIRPLUS. A server that answers it with
+    /// `NFS3ERR_NOTSUPP` (RFC 1813 sec. 3.3.17 lists that error for
+    /// READDIRPLUS and not for READDIR) is listed with READDIR instead, whose
+    /// entries carry no attributes and no handle. When the directory changes
+    /// between pages and the server rejects the cookie with
+    /// `NFS3ERR_BAD_COOKIE` (sec. 3.3.16), the listing starts over once from
+    /// the beginning; a second rejection is returned as the error.
+    ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
     pub async fn list_dir_capped(&self, dir: &FileHandle, max_entries: usize) -> Result<Capped<Vec<DirEntryPlus>>, Nfs3Fault<T::Error>> {
+        let mut plus = true;
+        let mut restarted = false;
         let mut out = Vec::new();
         let mut cookie = 0_u64;
         let mut verf = cookieverf3::default();
         loop {
-            let page = self.list_dir_page(dir, cookie, verf).await?;
+            let page = match self.dir_page(dir, cookie, verf, plus).await {
+                Ok(page) => page,
+                Err(Nfs3Fault::Status(Nfs3Error::NotSupp)) if plus => {
+                    plus = false;
+                    out.clear();
+                    cookie = 0;
+                    verf = cookieverf3::default();
+                    continue;
+                },
+                // A first page has no cookie to go stale, so only a later one
+                // is worth starting over for.
+                Err(Nfs3Fault::Status(Nfs3Error::BadCookie)) if cookie != 0 && !restarted => {
+                    restarted = true;
+                    out.clear();
+                    cookie = 0;
+                    verf = cookieverf3::default();
+                    continue;
+                },
+                Err(e) => return Err(e),
+            };
             let done = page.eof || page.entries.is_empty();
             // Echo the server's verifier so it can tell us the listing shifted.
             verf = page.cookieverf;
@@ -545,15 +722,18 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Walk a slash-separated path from `root`.
     ///
     /// Empty components are skipped, so a leading or doubled slash is harmless.
+    /// Every other component, `.` and `..` included, is sent to the server as
+    /// it is (RFC 1813 sec. 3.2), and symbolic links are not followed
+    /// (sec. 3.3.3).
     ///
     /// # Errors
     ///
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
-    pub async fn walk(&self, root: &FileHandle, path: &str) -> Result<(FileHandle, Option<FileAttrs>), Nfs3Fault<T::Error>> {
+    pub async fn walk(&self, root: &FileHandle, path: &(impl AsRef<[u8]> + ?Sized)) -> Result<(FileHandle, Option<FileAttrs>), Nfs3Fault<T::Error>> {
         let mut fh = root.clone();
         let mut attrs = None;
-        for component in path.split('/').filter(|c| !c.is_empty()) {
+        for component in path.as_ref().split(|&b| b == b'/').filter(|c| !c.is_empty()) {
             let (next, a) = self.resolve(&fh, component).await?;
             fh = next;
             attrs = a;
