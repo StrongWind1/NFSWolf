@@ -478,7 +478,7 @@ impl crate::shell::complete::RemoteCompleter for V2RemoteCompleter {
 #[cfg(test)]
 mod tests {
     use nfs_v2::Nfs2Error;
-    use nfs_v2::wire::{Nfs2Stat, SATTR_UNCHANGED, Timeval};
+    use nfs_v2::wire::{Nfs2Stat, Timeval};
 
     use super::*;
     use crate::shell::ops::ShellError;
@@ -523,6 +523,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn setattr_maps_to_what_sattr_can_say() {
+        use nfs_v2::wire::SATTR_UNCHANGED;
         const NOW: u64 = 1_800_000_000;
         // Nothing asked for changes nothing.
         assert_eq!(shell_setattr_to_v2(&ShellSetAttr::default(), NOW).expect("empty"), Nfs2SetAttr::UNCHANGED);
