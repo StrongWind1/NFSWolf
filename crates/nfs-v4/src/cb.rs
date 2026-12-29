@@ -160,8 +160,11 @@ pub struct Notify4 {
 /// A directory entry named by a notification (`notify_entry4`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotifyEntry4 {
-    /// The entry's name.
-    pub file: String,
+    /// The entry's name, as the bytes the server sent. A `component4` need
+    /// not be UTF-8 on a file system that holds other names (RFC 8881
+    /// sec. 14.4), and it has to match a READDIR entry's name byte for byte
+    /// to say which entry changed.
+    pub file: Vec<u8>,
     /// The attributes the delegation asked to be told about.
     pub attrs: Fattr4,
 }
@@ -251,7 +254,7 @@ pub enum DeviceNotification {
 }
 
 fn decode_entry<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<NotifyEntry4> {
-    Ok(NotifyEntry4 { file: d.string()?, attrs: d.get()? })
+    Ok(NotifyEntry4 { file: d.opaque()?, attrs: d.get()? })
 }
 
 fn decode_remove<R: Read>(d: &mut Dec<'_, R>) -> onc_xdr::Result<NotifyRemove4> {

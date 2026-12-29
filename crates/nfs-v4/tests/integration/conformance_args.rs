@@ -114,12 +114,12 @@ fn create_every_object_type() {
             2 => CreateType4::Dir,
             3 => CreateType4::Blk { specdata1: v.u32("opcreate.objtype.devdata.specdata1"), specdata2: v.u32("opcreate.objtype.devdata.specdata2") },
             4 => CreateType4::Chr { specdata1: v.u32("opcreate.objtype.devdata.specdata1"), specdata2: v.u32("opcreate.objtype.devdata.specdata2") },
-            5 => CreateType4::Lnk(v.string("opcreate.objtype.linkdata")),
+            5 => CreateType4::Lnk(v.bytes("opcreate.objtype.linkdata")),
             6 => CreateType4::Sock,
             7 => CreateType4::Fifo,
             other => panic!("ftype {other}"),
         };
-        check(&v, &ArgOp::Create { objtype, objname: v.string("opcreate.objname"), createattrs: fattr(&v, "opcreate.createattrs") });
+        check(&v, &ArgOp::Create { objtype, objname: v.bytes("opcreate.objname"), createattrs: fattr(&v, "opcreate.createattrs") });
     }
 }
 
@@ -140,19 +140,19 @@ fn getattr() {
 #[test]
 fn names() {
     let v = args("OP_LINK", &[]);
-    check(&v, &ArgOp::Link { newname: v.string("oplink.newname") });
+    check(&v, &ArgOp::Link { newname: v.bytes("oplink.newname") });
     let v = args("OP_LOOKUP", &[]);
-    check(&v, &ArgOp::Lookup(v.string("oplookup.objname")));
+    check(&v, &ArgOp::Lookup(v.bytes("oplookup.objname")));
     let v = args("OP_REMOVE", &[]);
-    check(&v, &ArgOp::Remove { target: v.string("opremove.target") });
+    check(&v, &ArgOp::Remove { target: v.bytes("opremove.target") });
     let v = args("OP_SECINFO", &[]);
-    check(&v, &ArgOp::Secinfo(v.string("opsecinfo.name")));
+    check(&v, &ArgOp::Secinfo(v.bytes("opsecinfo.name")));
     let v = args("OP_RENAME", &[]);
-    check(&v, &ArgOp::Rename { oldname: v.string("oprename.oldname"), newname: v.string("oprename.newname") });
+    check(&v, &ArgOp::Rename { oldname: v.bytes("oprename.oldname"), newname: v.bytes("oprename.newname") });
     // A name whose length is not a multiple of four exercises the padding.
     let v = args("OP_LOOKUP", &[("oplookup.objname", "str:passwd")]);
     assert_eq!(v.string("oplookup.objname"), "passwd");
-    check(&v, &ArgOp::Lookup("passwd".to_owned()));
+    check(&v, &ArgOp::Lookup(b"passwd".to_vec()));
 }
 
 #[test]
@@ -190,10 +190,10 @@ fn verify_and_nverify() {
 fn open_claim(v: &Vector) -> OpenClaim4 {
     let p = "opopen.claim";
     match v.u32(&format!("{p}.claim")) {
-        0 => OpenClaim4::Null(v.string(&format!("{p}.file"))),
+        0 => OpenClaim4::Null(v.bytes(&format!("{p}.file"))),
         1 => OpenClaim4::Previous(OpenDelegationType4::from_u32(v.u32(&format!("{p}.delegate_type")))),
-        2 => OpenClaim4::DelegateCur { delegate_stateid: sid(v, &format!("{p}.delegate_cur_info.delegate_stateid")), file: v.string(&format!("{p}.delegate_cur_info.file")) },
-        3 => OpenClaim4::DelegatePrev(v.string(&format!("{p}.file_delegate_prev"))),
+        2 => OpenClaim4::DelegateCur { delegate_stateid: sid(v, &format!("{p}.delegate_cur_info.delegate_stateid")), file: v.bytes(&format!("{p}.delegate_cur_info.file")) },
+        3 => OpenClaim4::DelegatePrev(v.bytes(&format!("{p}.file_delegate_prev"))),
         4 => OpenClaim4::Fh,
         5 => OpenClaim4::DelegCurFh(sid(v, &format!("{p}.oc_delegate_stateid"))),
         6 => OpenClaim4::DelegPrevFh,
@@ -695,16 +695,16 @@ fn clone() {
 #[test]
 fn extended_attributes() {
     let v = args("OP_GETXATTR", &[]);
-    check(&v, &ArgOp::Getxattr { name: v.string("opgetxattr.gxa_name") });
+    check(&v, &ArgOp::Getxattr { name: v.bytes("opgetxattr.gxa_name") });
     for (name, option) in [("SETXATTR4_EITHER", SetxattrOption4::Either), ("SETXATTR4_CREATE", SetxattrOption4::Create), ("SETXATTR4_REPLACE", SetxattrOption4::Replace)] {
         let v = args("OP_SETXATTR", &[("opsetxattr.sxa_option", name)]);
         assert_eq!(v.u32("opsetxattr.sxa_option"), option.as_u32());
-        check(&v, &ArgOp::Setxattr { option, key: v.string("opsetxattr.sxa_key"), value: v.bytes("opsetxattr.sxa_value") });
+        check(&v, &ArgOp::Setxattr { option, key: v.bytes("opsetxattr.sxa_key"), value: v.bytes("opsetxattr.sxa_value") });
     }
     let v = args("OP_LISTXATTRS", &[]);
     check(&v, &ArgOp::Listxattrs { cookie: v.u64("oplistxattrs.lxa_cookie"), maxcount: v.u32("oplistxattrs.lxa_maxcount") });
     let v = args("OP_REMOVEXATTR", &[]);
-    check(&v, &ArgOp::Removexattr { name: v.string("opremovexattr.rxa_name") });
+    check(&v, &ArgOp::Removexattr { name: v.bytes("opremovexattr.rxa_name") });
 }
 
 // ---------------------------------------------------------------------------
@@ -740,7 +740,7 @@ fn every_operation_of_the_rfc_union_is_covered() {
 #[test]
 fn compound_args() {
     let v = spec().generate("COMPOUND4args", &[("tag", "str:probe"), ("minorversion", "=2"), ("argarray.#", "3"), ("argarray[0].argop", "OP_PUTROOTFH"), ("argarray[1].argop", "OP_LOOKUP"), ("argarray[2].argop", "OP_GETFH")]);
-    let args = nfs_v4::ops::CompoundArgs { tag: v.string("tag"), minorversion: v.u32("minorversion"), ops: vec![ArgOp::Putrootfh, ArgOp::Lookup(v.string("argarray[1].oplookup.objname")), ArgOp::Getfh] };
+    let args = nfs_v4::ops::CompoundArgs { tag: v.string("tag"), minorversion: v.u32("minorversion"), ops: vec![ArgOp::Putrootfh, ArgOp::Lookup(v.bytes("argarray[1].oplookup.objname")), ArgOp::Getfh] };
     assert_eq!(v.len("argarray"), 3);
     for i in 0..3 {
         let _ = v.u32(&format!("argarray[{i}].argop"));

@@ -764,7 +764,7 @@ impl Analyzer {
             let mut ops = Vec::with_capacity(components.len() + 2);
             ops.push(ArgOp::Putrootfh);
             for &c in &components {
-                ops.push(ArgOp::Lookup(c.to_owned()));
+                ops.push(ArgOp::Lookup(c.as_bytes().to_vec()));
             }
             ops.push(ArgOp::Getfh);
             match client.compound(ops).await {
@@ -840,7 +840,7 @@ impl EscapeProbe for AnalyzerV4EscapeProbe {
     async fn probe_lookup(&self, dir: &[u8], name: &str) -> Result<Vec<u8>, ProbeRefusal> {
         use crate::proto::nfs4::types::{ArgOp, ResOpData};
         let mut client = self.client.lock().await;
-        let ops = vec![ArgOp::Putfh(dir.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh];
+        let ops = vec![ArgOp::Putfh(dir.to_vec()), ArgOp::Lookup(name.as_bytes().to_vec()), ArgOp::Getfh];
         let res = client.compound(ops).await.map_err(|_| ProbeRefusal::NoVerdict)?;
         if res.status != 0 {
             return Err(nfs_v4::wire::Nfs4Status::from_u32(res.status).into());
@@ -2479,7 +2479,7 @@ async fn check_nfs4_xattrs(addr: SocketAddr, nfs_port: u16, export_path: &str, f
 
     // The READDIR result is the last successful op.
     let xattr_names: Vec<String> = match res.results.last().map(|op| &op.data) {
-        Some(ResOpData::Readdir { entries, .. }) => entries.iter().map(|e| e.name.clone()).filter(|n| n != "." && n != "..").collect(),
+        Some(ResOpData::Readdir { entries, .. }) => entries.iter().map(|e| String::from_utf8_lossy(&e.name).into_owned()).filter(|n| n != "." && n != "..").collect(),
         _ => return,
     };
 
@@ -3297,14 +3297,14 @@ async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &
         let ops = vec![ArgOp::Putfh(parent_fh.clone()), ArgOp::Readdir { cookie: 0, cookieverf: [0; 8], dircount: 4096, maxcount: 65536, attr_request: AttrRequest::empty() }];
         let names: Vec<String> = match client.compound(ops).await {
             Ok(res) if res.status == 0 => match res.results.get(1).map(|op| &op.data) {
-                Some(ResOpData::Readdir { entries, .. }) => entries.iter().map(|e| e.name.clone()).filter(|n| n != "." && n != "..").collect(),
+                Some(ResOpData::Readdir { entries, .. }) => entries.iter().map(|e| String::from_utf8_lossy(&e.name).into_owned()).filter(|n| n != "." && n != "..").collect(),
                 _ => Vec::new(),
             },
             _ => Vec::new(),
         };
         for (name, path) in siblings_at_level(&components, depth, &names) {
             entries_seen += 1;
-            let ops = vec![ArgOp::Putfh(parent_fh.clone()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh];
+            let ops = vec![ArgOp::Putfh(parent_fh.clone()), ArgOp::Lookup(name.as_bytes().to_vec()), ArgOp::Getfh];
             if let Ok(res) = client.compound(ops).await
                 && res.status == 0
             {
@@ -3343,7 +3343,7 @@ async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &
 async fn nfs4_verify_root(client: &mut crate::proto::nfs4::compound::Nfs4DirectClient, fh: &[u8]) -> bool {
     use crate::proto::nfs4::types::ArgOp;
     for name in ["etc", "bin", "usr", "var", "lib"] {
-        let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh];
+        let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Lookup(name.as_bytes().to_vec()), ArgOp::Getfh];
         if let Ok(res) = client.compound(ops).await
             && res.status == 0
         {
@@ -3514,7 +3514,7 @@ async fn discover_v4_exports(addr: SocketAddr, nfs_port: u16, proxy: Option<&str
             }
 
             // LOOKUP + GETATTR(fsid) + GETFH on each child.
-            let ops = vec![ArgOp::Putfh(dir_fh.clone()), ArgOp::Lookup(name.clone()), ArgOp::Getattr(AttrRequest::fsid_only()), ArgOp::Getfh];
+            let ops = vec![ArgOp::Putfh(dir_fh.clone()), ArgOp::Lookup(name.as_bytes().to_vec()), ArgOp::Getattr(AttrRequest::fsid_only()), ArgOp::Getfh];
             let Ok(res) = client.compound(ops).await else { continue };
             if res.status != 0 {
                 continue;
@@ -3577,7 +3577,7 @@ async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<
     // A pseudo-FS directory returns NFS4ERR_WRONGSEC for SECINFO; a real export
     // returns auth flavors.  On a flat namespace, the root path itself is "/".
     let first_entry = real_entries.first()?;
-    let ops = vec![ArgOp::Putrootfh, ArgOp::Secinfo((*first_entry).clone())];
+    let ops = vec![ArgOp::Putrootfh, ArgOp::Secinfo(first_entry.as_bytes().to_vec())];
     let secinfo_ok = client.compound(ops).await.is_ok_and(|r| r.status == 0);
 
     if secinfo_ok {

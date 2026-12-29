@@ -174,7 +174,13 @@ fn access_control_lists() {
     }
 }
 
-fn pathname(v: &Vector, path: &str) -> Vec<String> {
+/// A `pathname4`: its components are names, so bytes.
+fn pathname(v: &Vector, path: &str) -> Vec<Vec<u8>> {
+    (0..v.len(path)).map(|i| v.bytes(&format!("{path}[{i}]"))).collect()
+}
+
+/// The server names of an `fs_location4`: text.
+fn servers(v: &Vector, path: &str) -> Vec<String> {
     (0..v.len(path)).map(|i| v.string(&format!("{path}[{i}]"))).collect()
 }
 
@@ -185,7 +191,7 @@ fn locations() {
     assert_eq!(l.fs_root.0, pathname(&v, "fs_root"));
     assert_eq!(l.locations.len(), v.len("locations"));
     for (i, loc) in l.locations.iter().enumerate() {
-        assert_eq!(loc.servers, pathname(&v, &format!("locations[{i}].server")));
+        assert_eq!(loc.servers, servers(&v, &format!("locations[{i}].server")));
         assert_eq!(loc.rootpath.0, pathname(&v, &format!("locations[{i}].rootpath")));
     }
     v.finish();

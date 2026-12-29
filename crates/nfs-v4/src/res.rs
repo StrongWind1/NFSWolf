@@ -25,8 +25,14 @@ use crate::xdr::Dec;
 pub struct DirEntry4 {
     /// Where a later READDIR resumes after this entry.
     pub cookie: u64,
-    /// The entry's name.
-    pub name: String,
+    /// The entry's name, exactly as the server sent it.
+    ///
+    /// Bytes, not text: `component4` is an `opaque<>` under its typedefs
+    /// (RFC 7530 sec. 2.1), and a server that does not interpret names
+    /// stores and compares them octet by octet (sec. 12.3, sec. 12.8). These
+    /// bytes name the entry in a later LOOKUP, REMOVE or RENAME; a decoded
+    /// and re-encoded string might not.
+    pub name: Vec<u8>,
     /// The attributes the request asked for, when the server returned any.
     pub attrs: Option<Fattr4Decoded>,
 }
@@ -98,8 +104,9 @@ pub enum ResOpData {
         /// True when this is the last page.
         eof: bool,
     },
-    /// READLINK: the link's target.
-    Readlink(String),
+    /// READLINK: the link's target, as bytes. `linktext4` is `opaque<>`
+    /// (RFC 7530 sec. 2.1) and its contents need not be UTF-8 (sec. 12.4).
+    Readlink(Vec<u8>),
     /// RENAME: the changes to both directories.
     RenameInfo {
         /// Change to the directory the name left.
@@ -310,8 +317,9 @@ pub enum ResOpData {
     Listxattrs {
         /// Where the next page resumes.
         cookie: u64,
-        /// The names, without namespace prefixes.
-        names: Vec<String>,
+        /// The names, without namespace prefixes, as bytes (`xattrkey4` is
+        /// a `component4`, RFC 8276 sec. 8.1).
+        names: Vec<Vec<u8>>,
         /// True when this is the last page.
         eof: bool,
     },
@@ -454,13 +462,14 @@ pub(crate) fn decode_ok<R: Read>(op_code: u32, d: &mut Dec<'_, R>) -> onc_xdr::R
             let mut entries = Vec::new();
             while d.bool()? {
                 let cookie = d.u64()?;
-                let name = d.string()?;
+                // component4: kept as the bytes sent, never decoded as text.
+                let name = d.opaque()?;
                 let attrs = decode_fattr(d)?;
                 entries.push(DirEntry4 { cookie, name, attrs: (!attrs.is_empty()).then_some(attrs) });
             }
             ResOpData::Readdir { cookieverf, entries, eof: d.bool()? }
         },
-        OP_READLINK => ResOpData::Readlink(d.string()?),
+        OP_READLINK => ResOpData::Readlink(d.opaque()?),
         OP_RENAME => ResOpData::RenameInfo { source: d.get()?, target: d.get()? },
         OP_SECINFO | OP_SECINFO_NO_NAME => ResOpData::SecFlavors(d.list(|d| {
             let flavor = d.u32()?;
@@ -511,7 +520,7 @@ pub(crate) fn decode_ok<R: Read>(op_code: u32, d: &mut Dec<'_, R>) -> onc_xdr::R
 
         // --- Extended attributes ---
         OP_GETXATTR => ResOpData::Getxattr(d.opaque()?),
-        OP_LISTXATTRS => ResOpData::Listxattrs { cookie: d.u64()?, names: d.list(Dec::string)?, eof: d.bool()? },
+        OP_LISTXATTRS => ResOpData::Listxattrs { cookie: d.u64()?, names: d.list(Dec::opaque)?, eof: d.bool()? },
 
         other => return Err(onc_xdr::Error::InvalidEnumValue(other)),
     })
@@ -610,7 +619,8 @@ mod tests {
     #[test]
     fn readdir_walks_the_entry_chain() {
         let mut body = vec![9; 8]; // cookieverf
-        for (cookie, name) in [(1u64, b"aa"), (2, b"bb")] {
+        // The second name is not UTF-8: it must come back as its two bytes.
+        for (cookie, name) in [(1u64, b"aa"), (2, b"\xe9\xff")] {
             body.extend_from_slice(&1u32.to_be_bytes()); // an entry follows
             body.extend_from_slice(&cookie.to_be_bytes());
             body.extend_from_slice(&[0, 0, 0, 2, name[0], name[1], 0, 0]);
@@ -624,7 +634,7 @@ mod tests {
         let ResOpData::Readdir { cookieverf, entries, eof } = &res.results[0].data else { panic!("readdir") };
         assert_eq!(cookieverf, &[9; 8]);
         assert!(*eof);
-        assert_eq!(entries.iter().map(|e| (e.cookie, e.name.as_str())).collect::<Vec<_>>(), [(1, "aa"), (2, "bb")]);
+        assert_eq!(entries.iter().map(|e| (e.cookie, e.name.as_slice())).collect::<Vec<_>>(), [(1, &b"aa"[..]), (2, &b"\xe9\xff"[..])]);
         assert!(entries[0].attrs.is_none());
     }
 }

@@ -1451,11 +1451,12 @@ pub enum CreateType4 {
         /// Minor device number.
         specdata2: u32,
     },
-    /// Symbolic link with target path (ftype4 = NF4LNK = 5).
-    Lnk(String),
-    /// Symbolic link with arbitrary opaque target bytes (`linktext4` is
-    /// `opaque<>`, RFC 7531 p. 7). Use when the target is not valid UTF-8.
-    LnkRaw(Vec<u8>),
+    /// Symbolic link and its target (ftype4 = NF4LNK = 5).
+    ///
+    /// The target is bytes: `linktext4` is `opaque<>` (RFC 7530 sec. 2.1),
+    /// and a server must treat a link's contents as opaque data, which need
+    /// not be UTF-8 (sec. 12.4).
+    Lnk(Vec<u8>),
     /// Socket (ftype4 = NF4SOCK = 6).
     Sock,
     /// FIFO / named pipe (ftype4 = NF4FIFO = 7).
@@ -1470,8 +1471,7 @@ impl Pack for CreateType4 {
         4 + match self {
             Self::Dir | Self::Sock | Self::Fifo | Self::Other(_) => 0,
             Self::Blk { .. } | Self::Chr { .. } => 8,
-            Self::Lnk(target) => onc_xdr::string_packed_size(target),
-            Self::LnkRaw(target) => opaque_packed_size(target),
+            Self::Lnk(target) => opaque_packed_size(target),
         }
     }
 
@@ -1491,11 +1491,6 @@ impl Pack for CreateType4 {
                 return Ok(n + n2 + n3);
             },
             Self::Lnk(target) => {
-                let n = 5u32.pack(out)?;
-                let n2 = onc_xdr::pack_string(target, out)?;
-                return Ok(n + n2);
-            },
-            Self::LnkRaw(target) => {
                 let n = 5u32.pack(out)?;
                 let n2 = pack_opaque(target, out)?;
                 return Ok(n + n2);
@@ -1570,10 +1565,13 @@ impl Pack for Locker4 {
 /// Says which file to open and by what right. The first four name the file
 /// relative to a directory in the current filehandle; the last three, new in
 /// NFSv4.1, open the current filehandle itself.
+///
+/// A file name is a `component4`, held as the bytes that go on the wire: it
+/// need not be UTF-8 (RFC 7530 sec. 12.4, sec. 12.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenClaim4 {
     /// Open by name in the current directory (`CLAIM_NULL`, 0).
-    Null(String),
+    Null(Vec<u8>),
     /// Reclaim an open held before the server restarted; the current
     /// filehandle is the file (`CLAIM_PREVIOUS`, 1).
     Previous(OpenDelegationType4),
@@ -1583,11 +1581,11 @@ pub enum OpenClaim4 {
         /// The delegation's stateid.
         delegate_stateid: Stateid4,
         /// Name of the file in the current directory.
-        file: String,
+        file: Vec<u8>,
     },
     /// Open by name under a delegation held before the client restarted
     /// (`CLAIM_DELEGATE_PREV`, 3).
-    DelegatePrev(String),
+    DelegatePrev(Vec<u8>),
     /// Open the current filehandle (`CLAIM_FH`, 4).
     Fh,
     /// Open the current filehandle under a delegation the client holds
@@ -1626,14 +1624,14 @@ impl XdrEncode for OpenClaim4 {
         e.u32(self.claim_type().as_u32());
         match self {
             Self::Null(file) | Self::DelegatePrev(file) => {
-                e.string(file);
+                e.opaque(file);
             },
             Self::Previous(kind) => {
                 e.u32(kind.as_u32());
             },
             Self::DelegateCur { delegate_stateid, file } => {
                 e.stateid(delegate_stateid);
-                e.string(file);
+                e.opaque(file);
             },
             Self::DelegCurFh(stateid) => {
                 e.stateid(stateid);
@@ -1888,9 +1886,13 @@ impl Unpack for AttrRequest {
 
 // --- Attribute value types kept here for the path they have always had ---
 
-/// Pathname component sequence (`pathname4`, RFC 7530 sec. 2.2).
+/// Pathname component sequence (`pathname4`, RFC 7530 sec. 2.1).
+///
+/// Each component is a `component4`, so it is held as the bytes the server
+/// sent: a path on another server is made of that server's names, which
+/// need not be UTF-8 (RFC 7530 sec. 12.8).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Fs4Pathname(pub Vec<String>);
+pub struct Fs4Pathname(pub Vec<Vec<u8>>);
 
 /// One place a file system can be found (`fs_location4`, RFC 7530
 /// sec. 2.2).
@@ -1917,19 +1919,22 @@ impl Fs4Locations {
     /// path on `location` by replacing the `fs_root` prefix with
     /// `location.rootpath` (RFC 7530 sec. 8.8).
     ///
+    /// Components are compared and returned as bytes, the octet-by-octet
+    /// comparison RFC 7530 sec. 12.8 asks of a server that does not
+    /// interpret names; `path` may be `&[&str]` or a slice of byte strings.
     /// Returns `None` if `path` does not start with `self.fs_root`.
     #[must_use]
-    pub fn translate_path(&self, path: &[&str], location: &Fs4Location) -> Option<Vec<String>> {
+    pub fn translate_path(&self, path: &[impl AsRef<[u8]>], location: &Fs4Location) -> Option<Vec<Vec<u8>>> {
         if path.len() < self.fs_root.0.len() {
             return None;
         }
         for (a, b) in path.iter().zip(&self.fs_root.0) {
-            if *a != b.as_str() {
+            if a.as_ref() != b.as_slice() {
                 return None;
             }
         }
         let mut out = location.rootpath.0.clone();
-        out.extend(path.get(self.fs_root.0.len()..).unwrap_or_default().iter().map(|s| (*s).to_owned()));
+        out.extend(path.get(self.fs_root.0.len()..).unwrap_or_default().iter().map(|c| c.as_ref().to_vec()));
         Some(out)
     }
 
@@ -2953,8 +2958,20 @@ impl From<Fattr4Decoded> for Nfs4FileInfo {
 /// traversal.
 #[derive(Debug, Clone)]
 pub struct Nfs4DirEntry {
-    /// Entry name (component, not a full path).
+    /// Entry name (component, not a full path), for display.
+    ///
+    /// A name that is not UTF-8 has its invalid bytes replaced here, so it
+    /// may not name the entry any more; [`raw_name`](Self::raw_name) always
+    /// does.
     pub name: String,
+    /// The name exactly as the server sent it.
+    ///
+    /// `component4` is a string of bytes under its typedefs (RFC 7530
+    /// sec. 2.1), and a server that keeps names as uninterpreted bytes
+    /// matches them octet by octet (sec. 12.8). Pass these bytes, not
+    /// [`name`](Self::name), to a later LOOKUP, OPEN, REMOVE or RENAME of an
+    /// entry whose name is not UTF-8.
+    pub raw_name: Vec<u8>,
     /// READDIR cookie for resumption.
     pub cookie: u64,
     /// File handle, present when the READDIR requested the `filehandle`

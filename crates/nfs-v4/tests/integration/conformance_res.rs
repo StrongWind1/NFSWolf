@@ -424,7 +424,7 @@ fn readdir() {
     while v.present(&path) {
         let entry = &entries[seen];
         assert_eq!(entry.cookie, v.u64(&format!("{path}.cookie")));
-        assert_eq!(entry.name, v.string(&format!("{path}.name")));
+        assert_eq!(entry.name, v.bytes(&format!("{path}.name")));
         let mask = v.words(&format!("{path}.attrs.attrmask"));
         let vals = v.bytes(&format!("{path}.attrs.attr_vals"));
         match &entry.attrs {
@@ -459,7 +459,7 @@ fn readlink() {
     let (v, r) = res("OP_READLINK", &[("opreadlink.status", "NFS4_OK"), ("opreadlink.resok4.link", "str:../target")]);
     assert_eq!(r.status, v.u32("opreadlink.status"));
     let ResOpData::Readlink(link) = r.data else { panic!("{:?}", r.data) };
-    assert_eq!(link, v.string("opreadlink.resok4.link"));
+    assert_eq!(link, v.bytes("opreadlink.resok4.link"));
     v.finish();
 }
 
@@ -909,7 +909,7 @@ fn getxattr_and_listxattrs() {
     assert_eq!(r.status, v.u32("oplistxattrs.lxr_status"));
     let ResOpData::Listxattrs { cookie, names, eof } = r.data else { panic!("{:?}", r.data) };
     assert_eq!(cookie, v.u64(&format!("{p}.lxr_cookie")));
-    let want: Vec<String> = (0..v.len(&format!("{p}.lxr_names"))).map(|i| v.string(&format!("{p}.lxr_names[{i}]"))).collect();
+    let want: Vec<Vec<u8>> = (0..v.len(&format!("{p}.lxr_names"))).map(|i| v.bytes(&format!("{p}.lxr_names[{i}]"))).collect();
     assert_eq!(names, want);
     assert_eq!(eof, v.bool(&format!("{p}.lxr_eof")));
     v.finish();

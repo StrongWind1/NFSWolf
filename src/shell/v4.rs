@@ -628,7 +628,7 @@ impl ShellOps for V4Ops {
             #[cfg(target_os = "linux")]
             ShellDeviceType::Socket => CreateType4::Sock,
         };
-        let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Create { objtype, objname: name.to_owned(), createattrs: fattr4_with_mode(mode) }, ArgOp::Getfh];
+        let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Create { objtype, objname: name.as_bytes().to_vec(), createattrs: fattr4_with_mode(mode) }, ArgOp::Getfh];
         let res = self.client.compound(ops).await.map_err(rpc_err)?;
         if res.status != 0 {
             anyhow::bail!("CREATE(device) failed: NFSv4 status={}", res.status);

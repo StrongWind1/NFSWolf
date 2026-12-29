@@ -28,7 +28,7 @@ async fn the_namespace_is_walked_by_lookup() {
     let hostname = client.lookup_from_fh(&etc, &["hostname"]).await.unwrap();
     assert_eq!(client.lookup_fh(&["etc", "hostname"]).await.unwrap(), hostname);
     assert_eq!(client.lookupp(&etc).await.unwrap(), root);
-    assert_eq!(client.lookup_from_fh(&etc, &[]).await.unwrap(), etc, "no components: the handle given, and no round trip");
+    assert_eq!(client.lookup_from_fh(&etc, &[] as &[&str]).await.unwrap(), etc, "no components: the handle given, and no round trip");
 
     let (fh, info) = client.lookup(&etc, "hostname").await.unwrap();
     assert_eq!(fh, hostname);

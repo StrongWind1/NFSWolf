@@ -140,7 +140,7 @@ fn argop_getfh_packed_size_is_4() {
 
 #[test]
 fn argop_lookup_packed_size_includes_string() {
-    let op = ArgOp::Lookup("test".to_owned());
+    let op = ArgOp::Lookup(b"test".to_vec());
     // 4 (opcode) + 4 (string len) + 4 (data "test" = 4 bytes, no padding needed)
     assert_eq!(op.packed_size(), 4 + 4 + 4);
 }
@@ -173,7 +173,7 @@ fn compound_args_tag_is_encoded_as_xdr_string() {
 
 #[test]
 fn argop_secinfo_includes_name_string() {
-    let op = ArgOp::Secinfo("etc".to_owned());
+    let op = ArgOp::Secinfo(b"etc".to_vec());
     // 4 (opcode) + 4 (string len) + 4 (data "etc" = 3 bytes + 1 pad)
     assert_eq!(op.packed_size(), 4 + 4 + 4);
     let mut buf = Vec::new();
@@ -546,7 +546,7 @@ fn argop_getfh_encodes_opcode_10() {
 
 #[test]
 fn argop_lookup_encodes_opcode_and_name() {
-    let op = ArgOp::Lookup("etc".to_owned());
+    let op = ArgOp::Lookup(b"etc".to_vec());
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     // 4 (opcode) + 4 (string len) + 4 (3 bytes "etc" + 1 pad)
@@ -606,7 +606,7 @@ fn argop_read_encodes_stateid_offset_count() {
 
 #[test]
 fn argop_secinfo_encodes_opcode_and_name() {
-    let op = ArgOp::Secinfo("home".to_owned());
+    let op = ArgOp::Secinfo(b"home".to_vec());
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     // 4 (opcode) + 4 (string len) + 4 (4 bytes "home", no padding)
@@ -874,9 +874,9 @@ fn compound_res_unpacks_readdir_entries() {
         ResOpData::Readdir { cookieverf, entries, eof } => {
             assert_eq!(*cookieverf, [0u8; 8]);
             assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0].name, ".");
+            assert_eq!(entries[0].name, b".");
             assert_eq!(entries[0].cookie, 1);
-            assert_eq!(entries[1].name, "..");
+            assert_eq!(entries[1].name, b"..");
             assert_eq!(entries[1].cookie, 2);
             assert!(*eof);
         },
@@ -917,7 +917,7 @@ fn compound_args_packed_size_matches_actual_pack() {
     let compounds = vec![
         CompoundArgs { tag: String::new(), minorversion: 0, ops: vec![] },
         CompoundArgs { tag: "nfswolf".to_owned(), minorversion: 0, ops: vec![ArgOp::Putrootfh, ArgOp::Getfh] },
-        CompoundArgs { tag: "x".to_owned(), minorversion: 0, ops: vec![ArgOp::Putrootfh, ArgOp::Lookup("etc".to_owned()), ArgOp::Getfh] },
+        CompoundArgs { tag: "x".to_owned(), minorversion: 0, ops: vec![ArgOp::Putrootfh, ArgOp::Lookup(b"etc".to_vec()), ArgOp::Getfh] },
     ];
     for args in &compounds {
         let predicted = args.packed_size();
@@ -932,7 +932,7 @@ fn compound_args_packed_size_matches_actual_pack() {
 #[test]
 fn compound_args_multi_op_wire_layout() {
     // PUTROOTFH + LOOKUP("etc") + GETFH  --  verify the full wire sequence.
-    let args = CompoundArgs { tag: String::new(), minorversion: 0, ops: vec![ArgOp::Putrootfh, ArgOp::Lookup("etc".to_owned()), ArgOp::Getfh] };
+    let args = CompoundArgs { tag: String::new(), minorversion: 0, ops: vec![ArgOp::Putrootfh, ArgOp::Lookup(b"etc".to_vec()), ArgOp::Getfh] };
     let mut buf = Vec::new();
     let n = args.pack(&mut buf).unwrap();
     // tag(4) + minorversion(4) + count(4) + putrootfh(4) + lookup(4+4+4=12) + getfh(4) = 32
@@ -1031,7 +1031,7 @@ fn golden_compound_args_putrootfh_lookup_getfh() {
     ];
 
     // Pack the struct and verify it matches the golden vector.
-    let args = CompoundArgs { tag: String::new(), minorversion: 0, ops: vec![ArgOp::Putrootfh, ArgOp::Lookup("etc".to_owned()), ArgOp::Getfh] };
+    let args = CompoundArgs { tag: String::new(), minorversion: 0, ops: vec![ArgOp::Putrootfh, ArgOp::Lookup(b"etc".to_vec()), ArgOp::Getfh] };
     let mut packed = Vec::new();
     let n = args.pack(&mut packed).unwrap();
     assert_eq!(n, 32);
@@ -1171,7 +1171,7 @@ fn argop_delegreturn_encodes_stateid() {
 
 #[test]
 fn argop_link_encodes_newname() {
-    let op = ArgOp::Link { newname: "link".to_owned() };
+    let op = ArgOp::Link { newname: b"link".to_vec() };
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     // 4 (opcode) + 4 (string len) + 4 ("link" = 4 bytes, no padding)
@@ -1197,7 +1197,7 @@ fn argop_readlink_encodes_opcode_27() {
 
 #[test]
 fn argop_remove_encodes_target_name() {
-    let op = ArgOp::Remove { target: "old".to_owned() };
+    let op = ArgOp::Remove { target: b"old".to_vec() };
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     assert_eq!(n, 12);
@@ -1206,7 +1206,7 @@ fn argop_remove_encodes_target_name() {
 
 #[test]
 fn argop_rename_encodes_both_names() {
-    let op = ArgOp::Rename { oldname: "src".to_owned(), newname: "dst".to_owned() };
+    let op = ArgOp::Rename { oldname: b"src".to_vec(), newname: b"dst".to_vec() };
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     // 4 (opcode) + 4+4 (src/3+pad) + 4+4 (dst/3+pad)
@@ -1301,7 +1301,7 @@ fn argop_illegal_encodes_opcode_10044() {
 
 #[test]
 fn argop_create_encodes_opcode_and_typed_fields() {
-    let op = ArgOp::Create { objtype: CreateType4::Dir, objname: "newdir".to_owned(), createattrs: Fattr4::default() };
+    let op = ArgOp::Create { objtype: CreateType4::Dir, objname: b"newdir".to_vec(), createattrs: Fattr4::default() };
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     assert_eq!(n, op.packed_size());
@@ -1344,7 +1344,7 @@ fn compound_res_unpacks_readlink_result() {
     onc_xdr::pack_string("/target/path", &mut wire).unwrap();
     let (res, _) = CompoundRes::unpack(&mut &wire[..]).unwrap();
     match &res.results[0].data {
-        ResOpData::Readlink(link) => assert_eq!(link, "/target/path"),
+        ResOpData::Readlink(link) => assert_eq!(link, b"/target/path"),
         other => panic!("expected ResOpData::Readlink, got {other:?}"),
     }
 }
@@ -2063,7 +2063,7 @@ fn create_type4_pack_fifo() {
 
 #[test]
 fn create_type4_pack_lnk() {
-    let ct = CreateType4::Lnk("/target".to_owned());
+    let ct = CreateType4::Lnk(b"/target".to_vec());
     let mut buf = Vec::new();
     let n = ct.pack(&mut buf).unwrap();
     // 4 (disc) + 4 (string len) + 8 ("/target" = 7 bytes + 1 pad)
@@ -2121,7 +2121,7 @@ fn locker4_exist_lock_owner_pack() {
 
 #[test]
 fn open_claim4_null_pack() {
-    let claim = OpenClaim4::Null("testfile".to_owned());
+    let claim = OpenClaim4::Null(b"testfile".to_vec());
     let mut buf = Vec::new();
     let n = claim.pack(&mut buf).unwrap();
     assert_eq!(n, claim.packed_size());
@@ -2217,7 +2217,7 @@ fn compound_res_multi_op_with_new_ops() {
         other => panic!("expected Access, got {other:?}"),
     }
     match &res.results[3].data {
-        ResOpData::Readlink(link) => assert_eq!(link, "/etc"),
+        ResOpData::Readlink(link) => assert_eq!(link, b"/etc"),
         other => panic!("expected Readlink, got {other:?}"),
     }
     assert!(matches!(res.results[4].data, ResOpData::None)); // SAVEFH
@@ -2233,7 +2233,7 @@ fn compound_res_multi_op_with_new_ops() {
 
 #[test]
 fn argop_create_dir_wire_layout() {
-    let op = ArgOp::Create { objtype: CreateType4::Dir, objname: "subdir".to_owned(), createattrs: Fattr4::default() };
+    let op = ArgOp::Create { objtype: CreateType4::Dir, objname: b"subdir".to_vec(), createattrs: Fattr4::default() };
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     assert_eq!(n, op.packed_size());
@@ -2252,7 +2252,7 @@ fn argop_create_dir_wire_layout() {
 
 #[test]
 fn argop_create_symlink_wire_layout() {
-    let op = ArgOp::Create { objtype: CreateType4::Lnk("/tmp".to_owned()), objname: "mylink".to_owned(), createattrs: Fattr4::default() };
+    let op = ArgOp::Create { objtype: CreateType4::Lnk(b"/tmp".to_vec()), objname: b"mylink".to_vec(), createattrs: Fattr4::default() };
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     assert_eq!(n, op.packed_size());
@@ -2334,7 +2334,7 @@ fn argop_nverify_wire_layout() {
 
 #[test]
 fn argop_open_wire_layout() {
-    let op = ArgOp::Open { seqid: 1, share_access: 1, share_deny: 0, owner: OpenOwner4 { clientid: 0, owner: b"nfswolf".to_vec() }, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::Null("test.txt".to_owned()) };
+    let op = ArgOp::Open { seqid: 1, share_access: 1, share_deny: 0, owner: OpenOwner4 { clientid: 0, owner: b"nfswolf".to_vec() }, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::Null(b"test.txt".to_vec()) };
     let mut buf = Vec::new();
     let n = op.pack(&mut buf).unwrap();
     assert_eq!(n, op.packed_size());
@@ -2462,7 +2462,7 @@ fn builder_open_read_produces_typed_variant() {
             assert_eq!(owner.owner, b"nfswolf");
             assert!(matches!(openhow, OpenFlag4::NoCreate));
             match claim {
-                OpenClaim4::Null(name) => assert_eq!(name, "test.txt"),
+                OpenClaim4::Null(name) => assert_eq!(name, b"test.txt"),
                 other => panic!("expected OpenClaim4::Null, got {other:?}"),
             }
         },
@@ -2965,7 +2965,7 @@ fn readdir_decode_with_entry_attrs() {
     match &res.results[0].data {
         ResOpData::Readdir { entries, eof, .. } => {
             assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].name, "testfile");
+            assert_eq!(entries[0].name, b"testfile");
             assert_eq!(entries[0].cookie, 5);
             assert!(*eof);
             let attrs = entries[0].attrs.as_ref().expect("entry should have attrs");
@@ -3000,7 +3000,7 @@ fn readdir_decode_without_attrs() {
     match &res.results[0].data {
         ResOpData::Readdir { entries, .. } => {
             assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].name, "noattrs");
+            assert_eq!(entries[0].name, b"noattrs");
             assert!(entries[0].attrs.is_none());
         },
         other => panic!("expected ResOpData::Readdir, got {other:?}"),
@@ -3096,10 +3096,10 @@ fn decode_fattr4_fs_locations() {
 
     let decoded = decode_fattr4(&bitmap, &attrvals);
     let fsloc = decoded.fs_locations.expect("fs_locations should be Some");
-    assert_eq!(fsloc.fs_root.0, vec!["export", "data"]);
+    assert_eq!(fsloc.fs_root.0, vec![b"export".to_vec(), b"data".to_vec()]);
     assert_eq!(fsloc.locations.len(), 1);
     assert_eq!(fsloc.locations[0].servers, vec!["nfs1.example.com", "nfs2.example.com"]);
-    assert_eq!(fsloc.locations[0].rootpath.0, vec!["data"]);
+    assert_eq!(fsloc.locations[0].rootpath.0, vec![b"data".to_vec()]);
 }
 
 #[test]
@@ -3155,7 +3155,7 @@ fn builder_create_with_dir_type() {
     match &ops[0] {
         ArgOp::Create { objtype, objname, .. } => {
             assert!(matches!(objtype, CreateType4::Dir));
-            assert_eq!(objname, "subdir");
+            assert_eq!(objname, b"subdir");
         },
         other => panic!("expected ArgOp::Create, got {other:?}"),
     }
@@ -3180,14 +3180,14 @@ fn builder_lock_with_new_lock_owner() {
 #[test]
 fn builder_open_with_claim_null() {
     let owner = OpenOwner4 { clientid: 100, owner: b"probe".to_vec() };
-    let ops = CompoundBuilder::new().open(1, 1, 0, owner, OpenFlag4::NoCreate, OpenClaim4::Null("file.txt".to_owned())).build();
+    let ops = CompoundBuilder::new().open(1, 1, 0, owner, OpenFlag4::NoCreate, OpenClaim4::Null(b"file.txt".to_vec())).build();
     assert_eq!(ops.len(), 1);
     match &ops[0] {
         ArgOp::Open { seqid, share_access, share_deny, claim, .. } => {
             assert_eq!(*seqid, 1);
             assert_eq!(*share_access, 1);
             assert_eq!(*share_deny, 0);
-            assert!(matches!(claim, OpenClaim4::Null(name) if name == "file.txt"));
+            assert!(matches!(claim, OpenClaim4::Null(name) if name == b"file.txt"));
         },
         other => panic!("expected ArgOp::Open, got {other:?}"),
     }
@@ -3214,7 +3214,7 @@ fn builder_remove_creates_correct_argop() {
     let ops = CompoundBuilder::new().remove("old_file").build();
     assert_eq!(ops.len(), 1);
     match &ops[0] {
-        ArgOp::Remove { target } => assert_eq!(target, "old_file"),
+        ArgOp::Remove { target } => assert_eq!(target, b"old_file"),
         other => panic!("expected ArgOp::Remove, got {other:?}"),
     }
 }
@@ -3225,8 +3225,8 @@ fn builder_rename_creates_correct_argop() {
     assert_eq!(ops.len(), 1);
     match &ops[0] {
         ArgOp::Rename { oldname, newname } => {
-            assert_eq!(oldname, "src.txt");
-            assert_eq!(newname, "dst.txt");
+            assert_eq!(oldname, b"src.txt");
+            assert_eq!(newname, b"dst.txt");
         },
         other => panic!("expected ArgOp::Rename, got {other:?}"),
     }
@@ -3311,7 +3311,7 @@ fn builder_link_creates_correct_argop() {
     let ops = CompoundBuilder::new().link("hardlink_name").build();
     assert_eq!(ops.len(), 1);
     match &ops[0] {
-        ArgOp::Link { newname } => assert_eq!(newname, "hardlink_name"),
+        ArgOp::Link { newname } => assert_eq!(newname, b"hardlink_name"),
         other => panic!("expected ArgOp::Link, got {other:?}"),
     }
 }
@@ -3538,7 +3538,7 @@ fn nfs4_file_info_from_empty_fattr4_decoded() {
 
 #[test]
 fn nfs4_dir_entry_construction() {
-    let entry = Nfs4DirEntry { name: "test.txt".to_owned(), cookie: 42, fh: Some(vec![0xDE, 0xAD]), info: Some(Nfs4FileInfo { ftype: Some(Nfs4FileType::Regular), size: Some(1024), ..Nfs4FileInfo::default() }), rdattr_error: None };
+    let entry = Nfs4DirEntry { name: "test.txt".to_owned(), raw_name: b"test.txt".to_vec(), cookie: 42, fh: Some(vec![0xDE, 0xAD]), info: Some(Nfs4FileInfo { ftype: Some(Nfs4FileType::Regular), size: Some(1024), ..Nfs4FileInfo::default() }), rdattr_error: None };
     assert_eq!(entry.name, "test.txt");
     assert_eq!(entry.cookie, 42);
     assert_eq!(entry.fh.as_deref(), Some(&[0xDE, 0xAD][..]));
@@ -3549,7 +3549,7 @@ fn nfs4_dir_entry_construction() {
 
 #[test]
 fn nfs4_dir_entry_without_optional_fields() {
-    let entry = Nfs4DirEntry { name: "bare".to_owned(), cookie: 0, fh: None, info: None, rdattr_error: None };
+    let entry = Nfs4DirEntry { name: "bare".to_owned(), raw_name: b"bare".to_vec(), cookie: 0, fh: None, info: None, rdattr_error: None };
     assert_eq!(entry.name, "bare");
     assert_eq!(entry.cookie, 0);
     assert!(entry.fh.is_none());
@@ -3929,8 +3929,8 @@ fn stateid4_special_constants_and_modular_seqid_order() {
 
 #[test]
 fn fs4_locations_seclabel_secinfo_status_and_state_protect_helpers() {
-    let locs = Fs4Locations { fs_root: Fs4Pathname(vec!["export".to_owned(), "data".to_owned()]), locations: vec![Fs4Location { servers: vec!["192.0.2.10:2049".to_owned(), String::new()], rootpath: Fs4Pathname(vec!["vol1".to_owned()]) }] };
-    assert_eq!(locs.translate_path(&["export", "data", "sub", "file"], &locs.locations[0]), Some(vec!["vol1".to_owned(), "sub".to_owned(), "file".to_owned()]));
+    let locs = Fs4Locations { fs_root: Fs4Pathname(vec![b"export".to_vec(), b"data".to_vec()]), locations: vec![Fs4Location { servers: vec!["192.0.2.10:2049".to_owned(), String::new()], rootpath: Fs4Pathname(vec![b"vol1".to_vec()]) }] };
+    assert_eq!(locs.translate_path(&["export", "data", "sub", "file"], &locs.locations[0]), Some(vec![b"vol1".to_vec(), b"sub".to_vec(), b"file".to_vec()]));
     assert_eq!(locs.translate_path(&["other"], &locs.locations[0]), None);
     assert_eq!(Fs4Locations::resolved_servers(&locs.locations[0], "current.example"), ["192.0.2.10:2049", "current.example"]);
 

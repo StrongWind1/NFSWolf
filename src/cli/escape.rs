@@ -834,7 +834,7 @@ async fn upward_chain_v4_lookup_dotdot(client: &mut crate::proto::nfs4::compound
 
     let mut current = start.as_bytes().to_vec();
     for depth in 1..=MAX_TRAVERSAL_DEPTH {
-        let ops = vec![ArgOp::Putfh(current.clone()), ArgOp::Lookup("..".to_owned()), ArgOp::Getfh];
+        let ops = vec![ArgOp::Putfh(current.clone()), ArgOp::Lookup(b"..".to_vec()), ArgOp::Getfh];
         let Ok(Ok(res)) = tokio::time::timeout(V4_RPC_TIMEOUT, client.compound(ops)).await else { break };
         if res.status != 0 {
             break;

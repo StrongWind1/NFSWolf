@@ -277,7 +277,7 @@ fn at(path: &str, field: &str) -> String {
 
 /// What the RFC's `notify_entry4` at `path` should decode to.
 fn entry(v: &Vector, path: &str) -> nfs_v4::cb::NotifyEntry4 {
-    nfs_v4::cb::NotifyEntry4 { file: v.string(&at(path, "ne_file")), attrs: Fattr4 { bitmap: AttrRequest { words: v.words(&at(path, "ne_attrs.attrmask")) }, attrvals: v.bytes(&at(path, "ne_attrs.attr_vals")) } }
+    nfs_v4::cb::NotifyEntry4 { file: v.bytes(&at(path, "ne_file")), attrs: Fattr4 { bitmap: AttrRequest { words: v.words(&at(path, "ne_attrs.attrmask")) }, attrvals: v.bytes(&at(path, "ne_attrs.attr_vals")) } }
 }
 
 fn remove(v: &Vector, path: &str) -> nfs_v4::cb::NotifyRemove4 {

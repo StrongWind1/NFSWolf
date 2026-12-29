@@ -23,6 +23,12 @@ use crate::wire_v41::{OPEN4_SHARE_ACCESS_WANT_DELEG_MASK, OPEN4_SHARE_ACCESS_WAN
 
 /// What to open and how: the arguments of OPEN that are the caller's to
 /// choose (RFC 7530 sec. 16.16, RFC 8881 sec. 18.16).
+///
+/// A constructor that names the file takes anything that converts to the
+/// name's bytes -- a `&str`, a `String`, a byte slice or a `Vec<u8>`, such
+/// as the [`raw_name`](crate::Nfs4DirEntry::raw_name) of a listed entry --
+/// and the bytes go out as they are: a file name need not be UTF-8
+/// (RFC 7530 sec. 12.4, sec. 12.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenRequest {
     /// `OPEN4_SHARE_ACCESS_*` bits, and from NFSv4.1 the
@@ -40,19 +46,19 @@ pub struct OpenRequest {
 impl OpenRequest {
     /// Open the existing file `name` for reading.
     #[must_use]
-    pub fn read(name: impl Into<String>) -> Self {
+    pub fn read(name: impl Into<Vec<u8>>) -> Self {
         Self { share_access: OPEN4_SHARE_ACCESS_READ, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::Null(name.into()) }
     }
 
     /// Open the existing file `name` for writing.
     #[must_use]
-    pub fn write(name: impl Into<String>) -> Self {
+    pub fn write(name: impl Into<Vec<u8>>) -> Self {
         Self { share_access: OPEN4_SHARE_ACCESS_WRITE, ..Self::read(name) }
     }
 
     /// Open the existing file `name` for reading and writing.
     #[must_use]
-    pub fn read_write(name: impl Into<String>) -> Self {
+    pub fn read_write(name: impl Into<Vec<u8>>) -> Self {
         Self { share_access: OPEN4_SHARE_ACCESS_BOTH, ..Self::read(name) }
     }
 
@@ -60,14 +66,14 @@ impl OpenRequest {
     /// exist (`UNCHECKED4`): an existing file is opened as it is, except
     /// that a size of zero among `attrs` truncates it.
     #[must_use]
-    pub fn create(name: impl Into<String>, attrs: Fattr4) -> Self {
+    pub fn create(name: impl Into<Vec<u8>>, attrs: Fattr4) -> Self {
         Self { openhow: OpenFlag4::Create(CreateHow4::Unchecked(attrs)), ..Self::write(name) }
     }
 
     /// Create `name` with `attrs` and open it for writing, failing with
     /// `NFS4ERR_EXIST` if it is already there (`GUARDED4`).
     #[must_use]
-    pub fn create_new(name: impl Into<String>, attrs: Fattr4) -> Self {
+    pub fn create_new(name: impl Into<Vec<u8>>, attrs: Fattr4) -> Self {
         Self { openhow: OpenFlag4::Create(CreateHow4::Guarded(attrs)), ..Self::write(name) }
     }
 
@@ -77,28 +83,28 @@ impl OpenRequest {
     /// request after a lost reply opens the file it created instead of
     /// failing. No attributes can be given; set them afterwards.
     #[must_use]
-    pub fn create_exclusive(name: impl Into<String>) -> Self {
+    pub fn create_exclusive(name: impl Into<Vec<u8>>) -> Self {
         Self::create_exclusive_with_verifier(name, fresh_verifier())
     }
 
     /// Like [`create_exclusive`](Self::create_exclusive), supplying an
     /// explicit `verifier` (e.g. when retrying a timed-out `EXCLUSIVE4` open).
     #[must_use]
-    pub fn create_exclusive_with_verifier(name: impl Into<String>, verifier: Verifier4) -> Self {
+    pub fn create_exclusive_with_verifier(name: impl Into<Vec<u8>>, verifier: Verifier4) -> Self {
         Self { openhow: OpenFlag4::Create(CreateHow4::Exclusive(verifier)), ..Self::write(name) }
     }
 
     /// Create `name` exclusively with `attrs` and open it for writing
     /// (`EXCLUSIVE4_1`, NFSv4.1 and later: RFC 8881 sec. 18.16.3).
     #[must_use]
-    pub fn create_exclusive41(name: impl Into<String>, attrs: Fattr4) -> Self {
+    pub fn create_exclusive41(name: impl Into<Vec<u8>>, attrs: Fattr4) -> Self {
         Self::create_exclusive41_with_verifier(name, fresh_verifier(), attrs)
     }
 
     /// Like [`create_exclusive41`](Self::create_exclusive41), supplying an
     /// explicit `verifier`.
     #[must_use]
-    pub fn create_exclusive41_with_verifier(name: impl Into<String>, verifier: Verifier4, attrs: Fattr4) -> Self {
+    pub fn create_exclusive41_with_verifier(name: impl Into<Vec<u8>>, verifier: Verifier4, attrs: Fattr4) -> Self {
         Self { openhow: OpenFlag4::Create(CreateHow4::Exclusive41 { verifier, attrs }), ..Self::write(name) }
     }
 
@@ -108,7 +114,7 @@ impl OpenRequest {
     /// # Errors
     ///
     /// Returns an XDR error if encoding `FATTR4_MODE_UMASK` fails.
-    pub fn create_with_umask(name: impl Into<String>, mode: u32, umask: u32) -> onc_xdr::Result<Self> {
+    pub fn create_with_umask(name: impl Into<Vec<u8>>, mode: u32, umask: u32) -> onc_xdr::Result<Self> {
         let attrs = Fattr4::from_attrs([Attr4::ModeUmask(ModeUmask4 { mode, umask })])?;
         Ok(Self::create(name, attrs))
     }
@@ -124,14 +130,14 @@ impl OpenRequest {
     /// Open `name` using a currently held delegation (`CLAIM_DELEGATE_CUR`,
     /// RFC 7530 sec. 16.16).
     #[must_use]
-    pub fn delegate_cur(name: impl Into<String>, stateid: Stateid4, share_access: u32) -> Self {
+    pub fn delegate_cur(name: impl Into<Vec<u8>>, stateid: Stateid4, share_access: u32) -> Self {
         Self { share_access, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::DelegateCur { delegate_stateid: stateid, file: name.into() } }
     }
 
     /// Reclaim an open for `name` held under a delegation prior to client
     /// restart (`CLAIM_DELEGATE_PREV`, RFC 7530 sec. 16.16).
     #[must_use]
-    pub fn delegate_prev(name: impl Into<String>, share_access: u32) -> Self {
+    pub fn delegate_prev(name: impl Into<Vec<u8>>, share_access: u32) -> Self {
         Self { share_access, share_deny: OPEN4_SHARE_DENY_NONE, openhow: OpenFlag4::NoCreate, claim: OpenClaim4::DelegatePrev(name.into()) }
     }
 
@@ -342,9 +348,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// Returns `Nfs4Error::Rpc`, `Nfs4Error::Status`, or `MissingResult`.
-    pub async fn lookup_referral(&self, dir_fh: &[u8], name: &str) -> Result<Fattr4Decoded, Nfs4Error<T::Error>> {
+    pub async fn lookup_referral(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<Fattr4Decoded, Nfs4Error<T::Error>> {
         let req = AttrRequest::of(&[FATTR4_FSID, FATTR4_RDATTR_ERROR, FATTR4_FS_LOCATIONS, FATTR4_MOUNTED_ON_FILEID]);
-        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getattr(req)]).await?;
+        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Lookup(name.as_ref().to_vec()), ArgOp::Getattr(req)]).await?;
         match take(&mut res, 2) {
             ResOpData::Getattr(attrs) => Ok(*attrs),
             _ => Err(Nfs4Error::MissingResult),
@@ -476,8 +482,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`open`](Self::open).
-    pub async fn open_read(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
-        self.open(owner, dir_fh, OpenRequest::read(name)).await
+    pub async fn open_read(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
+        self.open(owner, dir_fh, OpenRequest::read(name.as_ref())).await
     }
 
     /// Open a file for writing.
@@ -485,8 +491,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`open`](Self::open).
-    pub async fn open_write(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
-        self.open(owner, dir_fh, OpenRequest::write(name)).await
+    pub async fn open_write(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
+        self.open(owner, dir_fh, OpenRequest::write(name.as_ref())).await
     }
 
     /// Open a file for read+write.
@@ -494,8 +500,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`open`](Self::open).
-    pub async fn open_rw(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
-        self.open(owner, dir_fh, OpenRequest::read_write(name)).await
+    pub async fn open_rw(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(OpenState, Nfs4FileInfo), Nfs4Error<T::Error>> {
+        self.open(owner, dir_fh, OpenRequest::read_write(name.as_ref())).await
     }
 
     /// Reclaim an open after a server restart, during its grace period
@@ -617,7 +623,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`open`](Self::open), plus `Nfs4Error::TooLarge`.
-    pub async fn read_file(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &str) -> Result<(Vec<u8>, Nfs4FileInfo), Nfs4Error<T::Error>> {
+    pub async fn read_file(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(Vec<u8>, Nfs4FileInfo), Nfs4Error<T::Error>> {
         let (open_state, info) = self.open_read(owner, dir_fh, name).await?;
         let data = self.read_open_file(&open_state).await;
         drop(self.close_file(owner, &open_state).await);
@@ -660,7 +666,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`open`](Self::open), plus `Nfs4Error::WriteStalled`.
-    pub async fn write_file(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &str, data: &[u8]) -> Result<Nfs4FileInfo, Nfs4Error<T::Error>> {
+    pub async fn write_file(&self, owner: &Nfs4Session, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized), data: &[u8]) -> Result<Nfs4FileInfo, Nfs4Error<T::Error>> {
         let (open_state, _) = self.open_write(owner, dir_fh, name).await?;
         let info = match self.write_open_file(&open_state, data).await {
             Ok(()) => self.getattr(open_state.fh()).await,
