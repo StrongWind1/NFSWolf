@@ -1332,6 +1332,24 @@ async fn run_amplification_check(portmap: &PortmapClient, addr: SocketAddr, find
     }
 }
 
+/// The forms a WebNFS multi-component LOOKUP takes (RFC 2054 sec. 6.1), each
+/// naming the same file. A canonical path that does not start with a slash is
+/// evaluated from the directory the public handle stands for; one that does
+/// is evaluated from the server's root, which is the form that reaches past
+/// the public directory; and a first byte of 0x80 introduces a path in the
+/// server's own syntax. Which of them a server honours is the measure of what
+/// the public handle gives away.
+const WEBNFS_SHADOW_PATHS: [(&str, &[u8]); 3] = [("relative to the public directory", b"etc/shadow"), ("absolute from the server's root", b"/etc/shadow"), ("native", b"\x80/etc/shadow")];
+
+/// One line of evidence for a multi-component LOOKUP that succeeded.
+fn webnfs_lookup_evidence(form: &str, path: &[u8], attrs: Option<(u32, u32, u32, u64)>) -> String {
+    let shown = crate::shell::name::escape_path(path);
+    match attrs {
+        Some((uid, gid, mode, size)) => format!("; multi-component LOOKUP '{shown}' ({form}) succeeded: uid={uid}, gid={gid}, mode={mode:#o}, size={size}"),
+        None => format!("; multi-component LOOKUP '{shown}' ({form}) succeeded"),
+    }
+}
+
 /// Probe the WebNFS public file handle (XNFS Appendix E).
 ///
 /// WebNFS defines a well-known handle (all-zero for v2, zero-length for v3)
@@ -1360,10 +1378,13 @@ async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_version
             // Public handle accepted -- try multi-component LOOKUP to prove
             // the full bypass (XNFS Appendix E: "A LOOKUP request that uses
             // the public filehandle can provide a pathname containing multiple
-            // components").
+            // components"), in each form RFC 2054 sec. 6.1 defines.
             let mut evidence = format!("NFSv3 public handle (zero-length) returned attrs: uid={}, gid={}, mode={:#o}", attrs.uid, attrs.gid, attrs.mode);
-            if let Ok((_, Some(shadow_attrs))) = client.resolve(&empty_fh, "etc/shadow").await {
-                evidence = format!("{evidence}; multi-component LOOKUP 'etc/shadow' succeeded: uid={}, gid={}, mode={:#o}, size={}", shadow_attrs.uid, shadow_attrs.gid, shadow_attrs.mode, shadow_attrs.size);
+            for (form, path) in WEBNFS_SHADOW_PATHS {
+                stealth.wait().await;
+                if let Ok((_, found)) = client.resolve(&empty_fh, path).await {
+                    evidence.push_str(&webnfs_lookup_evidence(form, path, found.map(|a| (a.uid, a.gid, a.mode, a.size))));
+                }
             }
             findings.push(make_finding(
                 &FindingSpec {
@@ -1400,8 +1421,11 @@ async fn check_webnfs_public_handle(addr: SocketAddr, nfs_port: u16, nfs_version
             // name of one LOOKUP on the public handle. Walking it a component
             // at a time would be ordinary LOOKUPs and show nothing about
             // WebNFS.
-            if let Ok((_, shadow_attrs)) = client.lookup(&zero_fh, "etc/shadow").await {
-                evidence = format!("{evidence}; multi-component LOOKUP 'etc/shadow' succeeded: uid={}, gid={}, mode={:#o}, size={}", shadow_attrs.uid, shadow_attrs.gid, shadow_attrs.mode, shadow_attrs.size);
+            for (form, path) in WEBNFS_SHADOW_PATHS {
+                stealth.wait().await;
+                if let Ok((_, a)) = client.lookup(&zero_fh, path).await {
+                    evidence.push_str(&webnfs_lookup_evidence(form, path, Some((a.uid, a.gid, a.mode, u64::from(a.size)))));
+                }
             }
             findings.push(make_finding(
                 &FindingSpec {
@@ -3591,6 +3615,16 @@ async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The three path forms are the ones RFC 2054 sec. 6.1 defines, and the
+    /// evidence shows a path's bytes in a form safe to print.
+    #[test]
+    fn webnfs_paths_cover_every_form_of_the_rfc() {
+        let paths: Vec<&[u8]> = WEBNFS_SHADOW_PATHS.iter().map(|(_, path)| *path).collect();
+        assert_eq!(paths, [&b"etc/shadow"[..], b"/etc/shadow", b"\x80/etc/shadow"]);
+        assert_eq!(webnfs_lookup_evidence("native", b"\x80/etc/shadow", Some((0, 42, 0o640, 1234))), "; multi-component LOOKUP '\\x80/etc/shadow' (native) succeeded: uid=0, gid=42, mode=0o640, size=1234");
+        assert_eq!(webnfs_lookup_evidence("relative to the public directory", b"etc/shadow", None), "; multi-component LOOKUP 'etc/shadow' (relative to the public directory) succeeded");
+    }
 
     fn export(path: &str, hosts: &[&str], hosts_known: bool) -> ExportEntry {
         ExportEntry { path: path.to_owned(), allowed_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(), hosts_known, auth_flavors: Vec::new(), handle_hex: String::new() }
