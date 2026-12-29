@@ -2577,9 +2577,14 @@ impl Nfs4Status {
         matches!(self, Self::NoEnt)
     }
 
-    /// True for transient errors that should trip the circuit breaker.
+    /// True for a status that reports trouble on the server and not a
+    /// decision about the request: `NFS4ERR_IO`, `NFS4ERR_DELAY`,
+    /// `NFS4ERR_RESOURCE`, `NFS4ERR_SERVERFAULT`.
     ///
-    /// Permission denials are NOT transient -- they're expected during UID spraying.
+    /// A permission denial is never transient: it is the expected answer when
+    /// probing identities. A status arrives inside a successful RPC reply, so
+    /// none of this is evidence about the connection; a caller that tracks a
+    /// host's health should count transport failures, not statuses.
     #[must_use]
     pub const fn is_transient(self) -> bool {
         matches!(self, Self::Io | Self::Delay | Self::Resource | Self::ServerFault)

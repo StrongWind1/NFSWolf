@@ -220,7 +220,8 @@ impl<E> From<E> for Nfs4Error<E> {
 }
 
 impl<E> Nfs4Error<E> {
-    /// True for transient errors that should trip the circuit breaker.
+    /// True when the server reported trouble of its own instead of a decision
+    /// about the request; see [`Nfs4Status::is_transient`].
     pub fn is_transient(&self) -> bool {
         self.nfs_status().is_some_and(Nfs4Status::is_transient)
     }
