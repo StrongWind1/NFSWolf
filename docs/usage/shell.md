@@ -123,6 +123,7 @@ The shell keeps every name as the bytes the server sent and has one text form fo
 | Printable UTF-8 | itself |
 | A backslash | `\\` |
 | A control character, a byte that is not valid UTF-8, or a `/` inside a name | `\xNN`, one per byte |
+| A character that hides itself or reorders the text around it (zero-width characters, bidirectional controls, line separators) | `\xNN` for each byte of its UTF-8 |
 
 ```text
 nfswolf:/> ls
@@ -131,6 +132,8 @@ nfswolf:/> ls
 nfswolf:/> cat caf\xe9.txt
 nfswolf:/> mv my\x20file renamed
 ```
+
+The last row is why a listing can be trusted: a right-to-left override would make a terminal draw `cod<U+202E>gpj.exe` as `codexe.jpg`, and `ls` shows it as `cod\xe2\x80\xaegpj.exe`.
 
 Nothing else is an escape: a backslash followed by anything but `\` or `xNN` is a backslash. Commands that take one path read the rest of the line, so a space in a name needs no escape there; commands that take two paths split on white space, so write the space as `\x20`. Tab completion inserts names in this form, spaces included. The same form works in `-c` commands and scripts.
 

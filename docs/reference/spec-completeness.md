@@ -83,7 +83,7 @@ All 22 NFSv3 procedures implemented:
 - [x] Entries a listing returns without attributes or a handle (every READDIR entry; a mount point in a Linux server's READDIRPLUS) completed by LOOKUP
 - [x] `NFS3ERR_JUKEBOX` resent by the pooled transport, for the requests that are safe to send twice
 
-Not covered: the lock manager and status monitor protocols of RFC 1813 Appendix II (removed with the lock-DoS module), and NFSv3 over UDP beyond the single-call probes. WebNFS (RFC 2054) is probed, not implemented as a feature: `analyze` tries the public file handle and one multi-component LOOKUP relative to it over NFSv3 and NFSv2, and `escape` takes the public handle as a seed; absolute paths and the path escapes of RFC 2054 Section 6.1 are not tried.
+Not covered: the lock manager and status monitor protocols of RFC 1813 Appendix II (removed with the lock-DoS module), and NFSv3 over UDP beyond the single-call probes. WebNFS (RFC 2054) is probed, not implemented as a feature: `analyze` tries the public file handle over NFSv3 and NFSv2 and, when it answers, a multi-component LOOKUP in each form of RFC 2054 Section 6.1 (relative, absolute, and a native path behind `0x80`), and `escape` takes the public handle as a seed. The symbolic-link rules of Section 6.2 are not followed. No server with WebNFS was at hand: the probes are checked for what they send, not for what a server answers.
 
 ### nfs-v4 (RFC 7530, RFC 8881, RFC 7862)
 
