@@ -360,15 +360,6 @@ pub(crate) fn format_rwx(mode: u32) -> String {
     bits.iter().map(|(mask, ch)| if mode & mask != 0 { *ch } else { '-' }).collect()
 }
 
-/// A name as text, for a backend whose protocol crate takes names as text.
-///
-/// Such a crate cannot put a name that is not UTF-8 on the wire, and sending
-/// it with its odd bytes replaced would act on a different name. Refusing
-/// says so.
-pub(crate) fn utf8_name(name: &[u8]) -> anyhow::Result<&str> {
-    std::str::from_utf8(name).map_err(|_| anyhow::anyhow!("{}: a name that is not UTF-8 cannot be sent over this NFS version", super::name::escape(name)))
-}
-
 /// One directory entry returned by `ShellOps::list_dir`.
 #[derive(Debug, Clone)]
 pub(crate) struct ShellEntry {

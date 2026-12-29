@@ -16,7 +16,7 @@ use onc_xdr::Pack;
 
 use crate::proto::nfs4::{Nfs4Client, PooledNfs4 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation, utf8_name};
+use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr};
 
@@ -192,7 +192,7 @@ impl V4Ops {
     /// sec. 9.1.7). If the server says the session's sequence or clientid is
     /// no longer valid, the session is dropped and `SessionLost` returned so
     /// the caller can retry on a fresh one.
-    async fn open_create(&self, dir: &ShellHandle, name: &str, mode: u32) -> anyhow::Result<OpenCreate> {
+    async fn open_create(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<OpenCreate> {
         self.ensure_session().await?;
         let mut guard = self.session.lock().await;
         let Some(session) = guard.as_ref() else {
@@ -418,7 +418,6 @@ impl ShellOps for V4Ops {
     // -- Navigation --
 
     async fn lookup(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
-        let name = utf8_name(name)?;
         // LOOKUP needs search permission on `dir`: escalate like any refusal.
         let dir_bytes = dir.as_bytes().to_vec();
         let (fh, info) = try_with_escalation(
@@ -430,7 +429,7 @@ impl ShellOps for V4Ops {
             |id| {
                 let c = self.make_v4(&id);
                 let d = dir_bytes.clone();
-                let name = name.to_owned();
+                let name = name.to_vec();
                 async move { c.lookup(&d, &name).await.map_err(|e| v4_err(&e)) }
             },
             "NFS4ERR_ACCESS: lookup denied (exhausted credential ladder)",
@@ -566,7 +565,6 @@ impl ShellOps for V4Ops {
     // -- Mutations --
 
     async fn create_file(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
-        let name = utf8_name(name)?;
         // One retry: a lost session is replaced by a new incarnation, which
         // the server starts with a clean open-owner sequence.
         for _ in 0..2 {
@@ -578,7 +576,6 @@ impl ShellOps for V4Ops {
     }
 
     async fn mkdir(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
-        let name = utf8_name(name)?;
         let (fh, _) = self.client.mkdir(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         // Set the requested mode -- CREATE with empty attrs leaves the server's default.
         drop(self.client.setattr(&fh, Stateid4::ANONYMOUS, fattr4_with_mode(mode)).await);
@@ -586,40 +583,32 @@ impl ShellOps for V4Ops {
     }
 
     async fn remove(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
         let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn rmdir(&self, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
         // NFSv4 uses REMOVE for both files and directories (RFC 7530 S16.26).
         let _cinfo = self.client.remove(dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn rename(&self, from_dir: &ShellHandle, from: &[u8], to_dir: &ShellHandle, to: &[u8]) -> anyhow::Result<()> {
-        let from = utf8_name(from)?;
-        let to = utf8_name(to)?;
         let _cinfo = self.client.rename(from_dir.as_bytes(), from, to_dir.as_bytes(), to).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn symlink(&self, dir: &ShellHandle, name: &[u8], target: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
-        let target = utf8_name(target)?;
         let _new = self.client.symlink(dir.as_bytes(), name, target).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &[u8]) -> anyhow::Result<()> {
-        let name = utf8_name(name)?;
         let _cinfo = self.client.link(fh.as_bytes(), dir.as_bytes(), name).await.map_err(|e| v4_err(&e))?;
         Ok(())
     }
 
     async fn mknod(&self, dir: &ShellHandle, name: &[u8], dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> anyhow::Result<ShellHandle> {
-        let name = utf8_name(name)?;
         let objtype = match dev_type {
             ShellDeviceType::Char => CreateType4::Chr { specdata1: major, specdata2: minor },
             ShellDeviceType::Block => CreateType4::Blk { specdata1: major, specdata2: minor },
@@ -628,7 +617,7 @@ impl ShellOps for V4Ops {
             #[cfg(target_os = "linux")]
             ShellDeviceType::Socket => CreateType4::Sock,
         };
-        let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Create { objtype, objname: name.as_bytes().to_vec(), createattrs: fattr4_with_mode(mode) }, ArgOp::Getfh];
+        let ops = vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Create { objtype, objname: name.to_vec(), createattrs: fattr4_with_mode(mode) }, ArgOp::Getfh];
         let res = self.client.compound(ops).await.map_err(rpc_err)?;
         if res.status != 0 {
             anyhow::bail!("CREATE(device) failed: NFSv4 status={}", res.status);
@@ -640,7 +629,7 @@ impl ShellOps for V4Ops {
     }
 
     async fn readlink(&self, fh: &ShellHandle) -> anyhow::Result<Vec<u8>> {
-        self.client.readlink(fh.as_bytes()).await.map(String::into_bytes).map_err(|e| v4_err(&e))
+        self.client.readlink_raw(fh.as_bytes()).await.map_err(|e| v4_err(&e))
     }
 
     async fn set_mode(&self, fh: &ShellHandle, mode: u32) -> anyhow::Result<()> {
@@ -798,9 +787,14 @@ impl V4Ops {
 
 // --- Free helper functions for credential-escalated operations ---------------
 
+/// Whether the server refused the caller: the one failure the credential
+/// ladder is worth walking for.
+///
+/// Read from the status [`v4_err`] put under the message, not from the
+/// message: a file name in an error must not be able to pass for a refusal.
 fn is_v4_acces(e: &anyhow::Error) -> bool {
-    let msg = format!("{e:#}");
-    msg.contains("NFS4ERR_ACCESS") || msg.contains("NFS4ERR_PERM")
+    use crate::shell::ops::ShellError;
+    matches!(e.downcast_ref::<ShellError>(), Some(ShellError::Acces | ShellError::Perm))
 }
 
 async fn getattr_owner_v4(client: &Nfs4Client, fh: &[u8]) -> Option<((u32, u32), u32)> {
@@ -833,7 +827,7 @@ async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &She
     }
 
     for e in entries {
-        result.push(ShellEntry::new(e.name.into_bytes(), e.info.as_ref().map(v4_info), e.fh.map(ShellHandle)));
+        result.push(ShellEntry::new(e.raw_name, e.info.as_ref().map(v4_info), e.fh.map(ShellHandle)));
     }
     Ok(result)
 }
@@ -874,14 +868,13 @@ impl crate::shell::complete::RemoteCompleter for V4RemoteCompleter {
     fn list_dir_entries(&self, handle: &[u8]) -> Vec<Vec<u8>> {
         let client = Arc::clone(&self.client);
         let fh = handle.to_vec();
-        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.list_dir(&fh).await.unwrap_or_default().into_iter().map(String::into_bytes).collect() }))
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.list_dir_raw(&fh).await.unwrap_or_default() }))
     }
 
     fn resolve_path(&self, start: &[u8], components: &[Vec<u8>]) -> Option<Vec<u8>> {
         let client = Arc::clone(&self.client);
         let fh = start.to_vec();
-        let components: Vec<&str> = components.iter().map(|c| std::str::from_utf8(c)).collect::<Result<_, _>>().ok()?;
-        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.lookup_from_fh(&fh, &components).await.ok() }))
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async move { client.lookup_from_fh(&fh, components).await.ok() }))
     }
 }
 

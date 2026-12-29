@@ -669,18 +669,18 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
     // Children from v4 handle (READDIR + LOOKUP, first 10)
     if let Some(ref v4_fh) = v4_handle {
         let pooled_v4 = make_v4_pooled_client(addr, export_path, stealth.clone(), nfs_port, globals);
-        if let Ok(dir_names) = pooled_v4.list_dir(v4_fh.as_bytes()).await {
+        if let Ok(dir_names) = pooled_v4.list_dir_raw(v4_fh.as_bytes()).await {
             let mut count = 0usize;
             for name in &dir_names {
                 if count >= MAX_CHILDREN_PER_EXPORT {
                     break;
                 }
-                if name == "." || name == ".." {
+                if name == b"." || name == b".." {
                     continue;
                 }
                 if let Ok((child_fh, _)) = pooled_v4.lookup(v4_fh.as_bytes(), name).await {
                     let fh = FileHandle::from_bytes(&child_fh);
-                    let label = format!("READDIR+LOOKUP v4 child '{name}' from {export_path}");
+                    let label = format!("READDIR+LOOKUP v4 child '{}' from {export_path}", crate::shell::name::escape(name));
                     if seen.insert(fh.as_bytes().to_vec()) {
                         seeds.push(EscapeSeed { handle: fh, source: label, is_root: false, nfs_version: Some(4) });
                     }
