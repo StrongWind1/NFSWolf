@@ -65,6 +65,9 @@ pub enum Base {
     Str,
     Void,
     Named(String),
+    /// `struct { ... }` written in place as a declaration's type
+    /// (RFC 4506 sec. 6.3, `struct-type-spec`): the fields, with no name.
+    Struct(Vec<Decl>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +78,7 @@ pub enum Shape {
     Optional,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decl {
     pub base: Base,
     pub name: String,
@@ -420,11 +423,7 @@ impl Parser<'_> {
                 "struct" => {
                     let name = self.ident();
                     self.punct('{');
-                    let mut fields = Vec::new();
-                    while !self.eat('}') {
-                        fields.push(self.declaration());
-                        self.punct(';');
-                    }
+                    let fields = self.struct_body();
                     self.punct(';');
                     self.spec.types.insert(name, TypeDef::Struct(fields));
                 },
@@ -515,30 +514,48 @@ impl Parser<'_> {
         }
     }
 
+    /// The declarations of a structure, after its opening brace and through
+    /// its closing one.
+    fn struct_body(&mut self) -> Vec<Decl> {
+        let mut fields = Vec::new();
+        while !self.eat('}') {
+            fields.push(self.declaration());
+            self.punct(';');
+        }
+        fields
+    }
+
     fn declaration(&mut self) -> Decl {
         let mut first = self.ident();
-        // `typedef struct mountbody *mountlist;` (RFC 1813 sec. 5.2.2): the
-        // keyword adds nothing to a reference to a named type.
-        if first == "struct" {
-            first = self.ident();
-        }
-        let base = match first.as_str() {
-            "void" => return Decl { base: Base::Void, name: String::new(), shape: Shape::Plain },
-            "opaque" => Base::Opaque,
-            "string" => Base::Str,
-            // `long` is the 32-bit integer of RFC 1014, which RFC 1813 still
-            // writes; RFC 4506 spells it `int`.
-            "unsigned" => match self.ident().as_str() {
-                "int" | "long" => Base::U32,
-                "hyper" => Base::U64,
-                other => panic!("unsigned {other}"),
-            },
-            "int" | "long" | "int32_t" => Base::I32,
-            "uint32_t" => Base::U32,
-            "hyper" | "int64_t" => Base::I64,
-            "uint64_t" => Base::U64,
-            "bool" => Base::Bool,
-            _ => Base::Named(first),
+        // `struct { ... } diropok;` (RFC 1094 sec. 2.3.11): a structure
+        // written in place as the declaration's type, which RFC 4506
+        // sec. 6.3 allows wherever a type may be named.
+        let base = if first == "struct" && self.eat('{') {
+            Base::Struct(self.struct_body())
+        } else {
+            // `typedef struct mountbody *mountlist;` (RFC 1813 sec. 5.2.2):
+            // the keyword adds nothing to a reference to a named type.
+            if first == "struct" {
+                first = self.ident();
+            }
+            match first.as_str() {
+                "void" => return Decl { base: Base::Void, name: String::new(), shape: Shape::Plain },
+                "opaque" => Base::Opaque,
+                "string" => Base::Str,
+                // `long` is the 32-bit integer of RFC 1014, which RFC 1813
+                // still writes; RFC 4506 spells it `int`.
+                "unsigned" => match self.ident().as_str() {
+                    "int" | "long" => Base::U32,
+                    "hyper" => Base::U64,
+                    other => panic!("unsigned {other}"),
+                },
+                "int" | "long" | "int32_t" => Base::I32,
+                "uint32_t" => Base::U32,
+                "hyper" | "int64_t" => Base::I64,
+                "uint64_t" => Base::U64,
+                "bool" => Base::Bool,
+                _ => Base::Named(first),
+            }
         };
         if self.eat('*') {
             return Decl { base, name: self.ident(), shape: Shape::Optional };
@@ -619,13 +636,7 @@ impl Spec {
     /// for a complete specification.
     pub fn unresolved_types(&self) -> BTreeSet<String> {
         let mut missing = BTreeSet::new();
-        let mut check = |d: &Decl| {
-            if let Base::Named(n) = &d.base {
-                if !self.has_type(n) {
-                    missing.insert(n.clone());
-                }
-            }
-        };
+        let mut check = |d: &Decl| self.unresolved_in(d, &mut missing);
         for def in self.types.values() {
             match def {
                 TypeDef::Enum(_) => {},
@@ -639,6 +650,16 @@ impl Spec {
             }
         }
         missing
+    }
+
+    /// The undefined types `decl` names, an anonymous structure's fields
+    /// included.
+    fn unresolved_in(&self, decl: &Decl, missing: &mut BTreeSet<String>) {
+        match &decl.base {
+            Base::Named(n) if !self.has_type(n) => drop(missing.insert(n.clone())),
+            Base::Struct(fields) => fields.iter().for_each(|f| self.unresolved_in(f, missing)),
+            _ => {},
+        }
     }
 
     /// Add a member to enum `ty`: an extension a later RFC gives in prose.
@@ -722,6 +743,14 @@ impl Spec {
         }
     }
 
+    fn dec_struct(&self, fields: &[Decl], cur: &mut Cur<'_>, path: &str) -> Result<Value, String> {
+        let mut out = Vec::with_capacity(fields.len());
+        for f in fields {
+            out.push((f.name.clone(), self.dec_decl(f, cur, &join(path, &f.name))?));
+        }
+        Ok(Value::Struct(out))
+    }
+
     fn dec_base(&self, base: &Base, cur: &mut Cur<'_>, path: &str) -> Result<Value, String> {
         match base {
             Base::I32 | Base::U32 => Ok(Value::U32(cur.u32(path)?)),
@@ -733,18 +762,13 @@ impl Spec {
             },
             Base::Void => Ok(Value::Void),
             Base::Opaque | Base::Str => Err(format!("{path}: bare opaque/string without a length form")),
+            Base::Struct(fields) => self.dec_struct(fields, cur, path),
             Base::Named(name) => match self.typedef(name) {
                 TypeDef::Enum(members) => {
                     let v = cur.u32(path)?;
                     if members.iter().any(|&(_, m)| m as u32 == v) { Ok(Value::U32(v)) } else { Err(format!("{path}: {v} is not a member of enum {name}")) }
                 },
-                TypeDef::Struct(fields) => {
-                    let mut out = Vec::with_capacity(fields.len());
-                    for f in fields {
-                        out.push((f.name.clone(), self.dec_decl(f, cur, &join(path, &f.name))?));
-                    }
-                    Ok(Value::Struct(out))
-                },
+                TypeDef::Struct(fields) => self.dec_struct(fields, cur, path),
                 TypeDef::Union { disc, cases, default } => {
                     let dpath = join(path, &disc.name);
                     let dv = match self.dec_base(&disc.base, cur, &dpath)? {
@@ -880,6 +904,7 @@ impl Gen<'_> {
             Base::Bool => Value::Bool(self.choice(path).map_or(h & 1 == 1, |c| self.number(c) != 0)),
             Base::Void => Value::Void,
             Base::Opaque | Base::Str => panic!("{path}: bare opaque/string without a length form"),
+            Base::Struct(fields) => self.fields(fields, path),
             Base::Named(name) => {
                 self.stack.borrow_mut().push(name.clone());
                 let v = self.named(name, path, h);
@@ -887,6 +912,11 @@ impl Gen<'_> {
                 v
             },
         }
+    }
+
+    /// A structure's fields, each at `path.field`.
+    fn fields(&self, fields: &[Decl], path: &str) -> Value {
+        Value::Struct(fields.iter().map(|f| (f.name.clone(), self.decl(f, &join(path, &f.name)))).collect())
     }
 
     fn named(&self, name: &str, path: &str, h: u64) -> Value {
@@ -903,7 +933,7 @@ impl Gen<'_> {
                 if name == "fattr4" && !self.choices.keys().any(|k| k.starts_with(&join(path, "attr"))) {
                     return Value::Struct(vec![("attrmask".to_owned(), Value::Array(Vec::new())), ("attr_vals".to_owned(), Value::Var(Vec::new()))]);
                 }
-                Value::Struct(fields.iter().map(|f| (f.name.clone(), self.decl(f, &join(path, &f.name)))).collect())
+                self.fields(fields, path)
             },
             TypeDef::Union { disc, cases, default } => {
                 let dpath = join(path, &disc.name);
