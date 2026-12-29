@@ -2846,8 +2846,6 @@ mod tests {
         resolve_get_dest(remote, local, local_is_dir)
     }
 
-
-
     /// `ls`, `tree` and `find` print names through `colorize_name`. A name is
     /// the server's, and must not be able to drive the operator's terminal.
     #[test]
