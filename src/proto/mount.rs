@@ -285,23 +285,28 @@ impl NfsMountClient {
         Ok(MountResult { handle, auth_flavors: vec![1], _parsed_flavors: vec![AuthFlavor::Sys] })
     }
 
-    /// Attempt MOUNT MNT from an unprivileged source port (>= 1024).
+    /// Attempt MOUNT MNT from an unprivileged source port (>= 1024), and
+    /// return the port the request went out from.
     ///
     /// If the server accepts, the `insecure` export option is active (F-7.2).
     /// If rejected (`MNT3ERR_ACCES`), the default `secure` option is enforced.
     /// Proxied connections are not meaningful for this test because the proxy
     /// controls the outbound source port.
-    pub(crate) async fn mount_unprivileged(&self, addr: SocketAddr, export: &str) -> anyhow::Result<MountResult> {
+    ///
+    /// A mount that succeeds is undone on the same connection, so the probe
+    /// leaves no entry in the server's mount table.
+    pub(crate) async fn mount_unprivileged(&self, addr: SocketAddr, export: &str) -> anyhow::Result<u16> {
         tracing::debug!(%addr, export, "MOUNT insecure-port probe");
         let port = self.mount_port_for(addr, 3).await.with_context(|| "GETPORT for MOUNT v3 (insecure probe)")?;
         let mount_addr = SocketAddr::new(addr.ip(), port);
-        let io = connect_unprivileged(mount_addr).await.with_context(|| format!("connect to mountd at {mount_addr} from unprivileged port"))?;
+        let (io, source_port) = connect_unprivileged(mount_addr).await.with_context(|| format!("connect to mountd at {mount_addr} from an unprivileged port"))?;
         let client = MountClient::v3(DirectTransport::with_auth(io, self.credential.to_opaque_auth(), onc_rpc_client::rpc::opaque_auth::default()));
-        let path = dirpath(Opaque::owned(export.as_bytes().to_vec()));
-        let res = client.v3_mnt(path).await.with_context(|| format!("MNT {export} (unprivileged)"))?;
-        let handle = FileHandle::from_bytes(res.fhandle.0.as_ref());
-        let parsed_flavors = res.auth_flavors.iter().map(|&f| parse_flavor(f)).collect();
-        Ok(MountResult { handle, auth_flavors: res.auth_flavors, _parsed_flavors: parsed_flavors })
+        let path = || dirpath(Opaque::owned(export.as_bytes().to_vec()));
+        let _mounted = client.v3_mnt(path()).await.with_context(|| format!("MNT {export} (unprivileged)"))?;
+        // Best effort: the verdict is in, and a failed UMNT changes nothing
+        // about it.
+        drop(client.umnt(path()).await);
+        Ok(source_port)
     }
 
     /// Unmount an export (`MNTPROC_UMNT`) for stealth cleanup (F-2.5).
@@ -577,12 +582,23 @@ async fn connect_privileged_only(addr: SocketAddr) -> std::io::Result<crate::pro
     Err(last_err.unwrap_or_else(|| std::io::Error::other("privileged source port range 300-1023 exhausted")))
 }
 
-/// Connect to `addr` from an unprivileged source port (1024) for F-7.2 `insecure` detection.
-async fn connect_unprivileged(addr: SocketAddr) -> std::io::Result<crate::proto::conn::NfsIo> {
-    use onc_rpc_client::transport::net::Connector as _;
-    use onc_rpc_client::transport::tokio::TokioConnector;
-
-    TokioConnector.connect_with_port(addr, 1024).await
+/// Connect to `addr` from an unprivileged source port for F-7.2 `insecure`
+/// detection, returning the connection and the port it left from.
+///
+/// The system picks the port. A fixed one can be used once: this used to
+/// bind 1024, and the probe of the next export, to the same mount daemon a
+/// moment later, found the address still in use and learned nothing. A port
+/// the system picks is above 1023 unless the host's ephemeral range was set
+/// to start lower, and from a privileged port the probe would show nothing,
+/// so that case is refused.
+async fn connect_unprivileged(addr: SocketAddr) -> std::io::Result<(crate::proto::conn::NfsIo, u16)> {
+    let stream = tokio::net::TcpStream::connect(addr).await?;
+    let source_port = stream.local_addr()?.port();
+    if source_port < 1024 {
+        return Err(std::io::Error::other(format!("the system chose source port {source_port}, which is privileged")));
+    }
+    stream.set_nodelay(true)?;
+    Ok((onc_rpc_client::transport::tokio::TokioIo::new(stream), source_port))
 }
 
 /// Convert raw auth flavor u32 to the `AuthFlavor` enum.

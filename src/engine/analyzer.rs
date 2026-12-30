@@ -1460,13 +1460,13 @@ async fn check_insecure_port(mount: &NfsMountClient, addr: SocketAddr, export_pa
         return;
     }
     match mount.mount_unprivileged(addr, export_path).await {
-        Ok(_) => {
+        Ok(source_port) => {
             findings.push(make_finding(
                 &FindingSpec {
                     id: "F-7.2",
                     title: "Export accepts connections from unprivileged ports (insecure)",
-                    desc: &format!("Export {export_path} accepted a MOUNT MNT request from source port 1024 (unprivileged). The `insecure` export option is active, allowing any user-space process to mount the export without root privileges."),
-                    evidence: "unprivileged_port_accepted=true, source_port=1024",
+                    desc: &format!("Export {export_path} accepted a MOUNT MNT request from source port {source_port} (unprivileged). The `insecure` export option is active, allowing any user-space process to mount the export without root privileges."),
+                    evidence: &format!("unprivileged_port_accepted=true, source_port={source_port}"),
                     remediation: "Remove the `insecure` option from /etc/exports. The default `secure` restricts MOUNT to privileged source ports (< 1024), requiring root or CAP_NET_BIND_SERVICE.",
                     export: Some(export_path),
                 },
@@ -3765,6 +3765,9 @@ async fn check_rquota(portmap: Option<&PortmapClient>, portmapper_seen: bool, ad
     let rquota_port = match portmap.query_port(addr, 100_011, 1).await {
         Ok(port) if port > 0 => port,
         Ok(_) => return,
+        // The portmapper answered: rquotad is not registered. That is the
+        // answer, the same as a port of zero.
+        Err(e) if e.chain().any(|cause| matches!(cause.downcast_ref::<onc_rpcbind::PortmapError>(), Some(onc_rpcbind::PortmapError::ProgramUnavailable))) => return,
         Err(e) => {
             // F-5.15 presupposes a portmapper that can be asked. One that
             // never answered is not that; one that did, and now does not,
