@@ -5,7 +5,7 @@
 //! microseconds per round trip, 64 KiB at a time cannot pass a few hundred
 //! MB/s no matter how fast the link is. Three things lift that ceiling:
 //!
-//! * **Several requests in flight.** Up to [`pipeline_depth`] calls run at
+//! * **Several requests in flight.** Up to [`calls_in_flight`] calls run at
 //!   once, each on its own pooled connection, and their results are consumed
 //!   in file order.
 //! * **The server's transfer size.** [`ShellOps::io_sizes`] reports what the
@@ -22,6 +22,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use indicatif::ProgressBar;
 use tokio::sync::Semaphore;
@@ -29,41 +30,42 @@ use tokio::sync::mpsc::{Receiver, Sender};
 
 use super::ops::{READ_ALL_MAX, ReadReply, ShellHandle, ShellOps, WriteReply};
 
-/// Bytes a transfer aims to keep in flight: enough to cover the
-/// bandwidth-delay product of a fast LAN, so the link rather than the round
-/// trip sets the pace.
-const TARGET_IN_FLIGHT: u64 = 4 * 1024 * 1024;
-
-/// Fewest calls a transfer keeps in flight, however large each one is.
-const MIN_PIPELINE_DEPTH: usize = 4;
-
-/// Most calls a transfer keeps in flight, however small each one is.
+/// Calls a command keeps in flight to a server that answers quickly.
 ///
-/// Each runs on its own pooled connection, so the shell's pool keeps this many
-/// idle connections per identity: with fewer, the surplus would be closed when
-/// handed back and reopened -- MOUNT included -- by the next transfer.
+/// Each runs on its own pooled connection. On a fast link the server's
+/// threads and this process are what limit a transfer, and more calls than
+/// this only queue behind them.
 pub(crate) const MAX_PIPELINE_DEPTH: usize = 16;
 
-/// Calls to keep in flight for `chunk`-byte transfers: about
-/// [`TARGET_IN_FLIGHT`] bytes' worth, within
-/// [`MIN_PIPELINE_DEPTH`]..=[`MAX_PIPELINE_DEPTH`]. 1 MiB chunks get 4;
-/// NFSv2's 8 KiB chunks get 16.
-pub(crate) fn pipeline_depth(chunk: u32) -> usize {
-    let wanted = TARGET_IN_FLIGHT.div_ceil(u64::from(chunk.max(1)));
-    usize::try_from(wanted).unwrap_or(MAX_PIPELINE_DEPTH).clamp(MIN_PIPELINE_DEPTH, MAX_PIPELINE_DEPTH)
-}
+/// Calls a command keeps in flight to a server whose replies take
+/// [`FAR_ROUND_TRIP`] or longer.
+///
+/// There a call spends nearly all its time on the wire, so the calls in
+/// flight are the throughput: twice as many move twice as much, and the
+/// server sees no more work at any moment than it would from a near client.
+/// The shell's pool keeps this many idle connections per identity; with
+/// fewer, the surplus would be closed when handed back and opened again by
+/// the next call.
+pub(crate) const FAR_PIPELINE_DEPTH: usize = 32;
 
-/// [`pipeline_depth`] for `ops`: one call at a time when a delay between
-/// calls is configured.
-fn depth_for<O: ShellOps>(ops: &O, chunk: u32) -> usize {
-    if ops.paced() { 1 } else { pipeline_depth(chunk) }
-}
+/// The round trip from which a server counts as far away: well above what a
+/// loaded server on the same network takes to answer a small call, and
+/// below a VPN or WAN hop.
+pub(crate) const FAR_ROUND_TRIP: Duration = Duration::from_millis(5);
 
-/// Calls a tree command (`find`, `grep -r`, `get -r`) keeps in flight: as
-/// many as the pool keeps connections for, or one when a delay between
-/// calls is configured.
+/// Calls a command keeps in flight: one when a delay between calls is
+/// configured, otherwise as many as the server's distance calls for.
+///
+/// For one file these are READs or WRITEs of the server's transfer size; for
+/// a tree command (`find`, `grep -r`, `get -r`) listings and small files.
 pub(crate) fn calls_in_flight<O: ShellOps>(ops: &O) -> usize {
-    if ops.paced() { 1 } else { MAX_PIPELINE_DEPTH }
+    if ops.paced() {
+        1
+    } else if ops.round_trip().is_some_and(|fastest| fastest >= FAR_ROUND_TRIP) {
+        FAR_PIPELINE_DEPTH
+    } else {
+        MAX_PIPELINE_DEPTH
+    }
 }
 
 /// How many decoded chunks may queue for the local writer before the
@@ -72,7 +74,7 @@ pub(crate) const SINK_QUEUE: usize = MAX_PIPELINE_DEPTH;
 
 /// A cap on calls in flight, shared by everything one command has going.
 ///
-/// A single file stays within [`pipeline_depth`] on its own, but a recursive
+/// A single file stays within [`calls_in_flight`] on its own, but a recursive
 /// transfer moves several files at once and lists directories meanwhile, and
 /// their calls together must stay within the pool's idle connections or the
 /// surplus is closed and reopened. A call takes a permit for exactly as long
@@ -82,7 +84,7 @@ pub(crate) type Budget = Semaphore;
 
 /// A budget for one file: as many calls as any window would issue.
 pub(crate) fn single_file_budget() -> Budget {
-    Semaphore::new(MAX_PIPELINE_DEPTH)
+    Semaphore::new(FAR_PIPELINE_DEPTH)
 }
 
 /// Run `call` holding one permit of `budget`.
@@ -223,7 +225,7 @@ pub(crate) async fn download<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: 
 /// For a caller that has to look at the start of a file before deciding to
 /// read the rest.
 pub(crate) async fn download_rest<O: ShellOps>(ops: &O, fh: &ShellHandle, chunk: u32, first: ReadReply, size_hint: u64, limit: u64, out: &Sender<Vec<u8>>, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
-    let depth = depth_for(ops, chunk);
+    let depth = calls_in_flight(ops);
     tracing::debug!(chunk, size_hint, depth, "download");
     let mut delivered = 0u64;
     let mut done = accept(ops, fh, 0, chunk, first, &mut delivered, out, budget).await?;
@@ -428,7 +430,7 @@ impl<'d> Pieces<'d> {
 /// writes (NFSv2) write durably from the start.
 pub(crate) async fn upload<O: ShellOps>(ops: &O, fh: &ShellHandle, what: Upload<'_>, start_offset: u64, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
     let chunk = usize::try_from(ops.io_sizes(fh).await.write).unwrap_or(usize::MAX).max(1);
-    tracing::debug!(chunk, len = what.len(), depth = depth_for(ops, u32::try_from(chunk).unwrap_or(u32::MAX)), "upload");
+    tracing::debug!(chunk, len = what.len(), depth = calls_in_flight(ops), "upload");
     // One WRITE's worth goes out durably: FILE_SYNC costs the server one
     // sync either way, and skips the COMMIT round trip an unstable write
     // would need -- which, across a tree of small files, is one round trip
@@ -469,7 +471,7 @@ impl Verifiers {
     }
 }
 
-/// Write every piece of `pieces` with up to [`pipeline_depth`] WRITEs in
+/// Write every piece of `pieces` with up to [`calls_in_flight`] WRITEs in
 /// flight. Returns the verifiers of the writes the server left unstable, or
 /// `None` when every byte is already durable, and the bytes written.
 async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, pieces: &mut Pieces<'_>, start_offset: u64, chunk: usize, stability: Stability, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<(Option<Verifiers>, u64)> {
@@ -485,7 +487,7 @@ async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, pieces: &mut Pieces<'
         }
     };
 
-    let depth = depth_for(ops, u32::try_from(chunk).unwrap_or(u32::MAX));
+    let depth = calls_in_flight(ops);
     let mut window = Window::new();
     let mut issued = 0u64;
     let mut more = true;
@@ -554,14 +556,12 @@ async fn finish_short_write<O: ShellOps>(ops: &O, fh: &ShellHandle, piece: &[u8]
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
-
     use super::*;
     use crate::shell::ops::{IoSizes, ShellDeviceType, ShellEntry, ShellFileInfo};
     #[cfg(target_os = "linux")]
     use crate::shell::ops::{ShellFsStat, ShellSetAttr};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// How the fake server behaves.
     #[derive(Debug, Clone, Copy)]
@@ -582,11 +582,13 @@ mod tests {
         restart_before_commit: bool,
         /// Whether a delay between calls is configured.
         paced: bool,
+        /// The fastest reply seen from the server, when one has been.
+        round_trip: Option<Duration>,
     }
 
     impl Behaviour {
         const fn nfs3() -> Self {
-            Self { latency: Duration::from_millis(2), sizes: IoSizes { read: 65_536, write: 65_536 }, max_reply: usize::MAX, eof_flag: true, unstable: true, restart_before_commit: false, paced: false }
+            Self { latency: Duration::from_millis(2), sizes: IoSizes { read: 65_536, write: 65_536 }, max_reply: usize::MAX, eof_flag: true, unstable: true, restart_before_commit: false, paced: false, round_trip: None }
         }
 
         /// NFSv2: 8 KiB transfers, no unstable writes.
@@ -712,6 +714,10 @@ mod tests {
 
         fn paced(&self) -> bool {
             self.behaviour.paced
+        }
+
+        fn round_trip(&self) -> Option<Duration> {
+            self.behaviour.round_trip
         }
 
         fn lookup(&self, _dir: &ShellHandle, _name: &[u8]) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
@@ -852,7 +858,7 @@ mod tests {
         let want = pattern(1_048_576 + 12_345);
         let ops = FakeOps::new(Behaviour::nfs3(), want.clone());
         assert_eq!(fetch(&ops, want.len() as u64).await, want);
-        assert_eq!(ops.peak.load(Ordering::SeqCst), pipeline_depth(65_536), "reads must overlap");
+        assert_eq!(ops.peak.load(Ordering::SeqCst), MAX_PIPELINE_DEPTH, "reads must overlap");
     }
 
     #[tokio::test]
@@ -904,7 +910,7 @@ mod tests {
         assert_eq!(ops.contents(), data);
         assert_eq!(ops.commits.load(Ordering::SeqCst), 1);
         assert_eq!(ops.stable_writes.load(Ordering::SeqCst), 0, "no FILE_SYNC write when the verifiers agree");
-        assert_eq!(ops.peak.load(Ordering::SeqCst), pipeline_depth(65_536), "writes must overlap");
+        assert_eq!(ops.peak.load(Ordering::SeqCst), MAX_PIPELINE_DEPTH, "writes must overlap");
     }
 
     /// A verifier that changes between the writes and the COMMIT means the
@@ -988,7 +994,7 @@ mod tests {
         assert_eq!(upload(&ops, &fh(), local.upload(), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
         assert_eq!(ops.contents(), data);
         assert_eq!(ops.commits.load(Ordering::SeqCst), 1);
-        assert_eq!(ops.peak.load(Ordering::SeqCst), pipeline_depth(65_536), "writes must overlap");
+        assert_eq!(ops.peak.load(Ordering::SeqCst), MAX_PIPELINE_DEPTH, "writes must overlap");
     }
 
     #[tokio::test]
@@ -1041,6 +1047,26 @@ mod tests {
         assert_eq!(ops.peak.load(Ordering::SeqCst), 1, "writes must not overlap");
         assert_eq!(calls_in_flight(&ops), 1);
         assert_eq!(calls_in_flight(&FakeOps::new(Behaviour::nfs3(), Vec::new())), MAX_PIPELINE_DEPTH);
+    }
+
+    #[tokio::test]
+    async fn a_far_server_gets_more_calls_in_flight() {
+        let near = Behaviour { round_trip: Some(Duration::from_micros(300)), ..Behaviour::nfs3() };
+        let far = Behaviour { round_trip: Some(Duration::from_millis(40)), ..Behaviour::nfs3() };
+        assert_eq!(calls_in_flight(&FakeOps::new(near, Vec::new())), MAX_PIPELINE_DEPTH);
+        assert_eq!(calls_in_flight(&FakeOps::new(far, Vec::new())), FAR_PIPELINE_DEPTH);
+        // A configured delay still means one call at a time.
+        assert_eq!(calls_in_flight(&FakeOps::new(Behaviour { paced: true, ..far }, Vec::new())), 1);
+
+        // More chunks than the window holds, so the window fills.
+        let want = pattern(65_536 * 40);
+        let ops = FakeOps::new(far, want.clone());
+        assert_eq!(fetch(&ops, want.len() as u64).await, want);
+        assert_eq!(ops.peak.load(Ordering::SeqCst), FAR_PIPELINE_DEPTH, "reads overlap to the far depth");
+        let ops = FakeOps::new(far, Vec::new());
+        let _ = upload(&ops, &fh(), Upload::Bytes(&want), 0, None, &single_file_budget()).await.expect("upload");
+        assert_eq!(ops.contents(), want);
+        assert_eq!(ops.peak.load(Ordering::SeqCst), FAR_PIPELINE_DEPTH, "writes overlap to the far depth");
     }
 
     #[tokio::test]
@@ -1108,15 +1134,6 @@ mod tests {
         assert_eq!(fetched.expect("download"), 1_048_576);
         assert_eq!(got, pattern(1_048_576));
         assert_eq!(peak, 2);
-    }
-
-    #[test]
-    fn depth_tracks_transfer_size() {
-        assert_eq!(pipeline_depth(1_048_576), MIN_PIPELINE_DEPTH);
-        assert_eq!(pipeline_depth(524_288), 8);
-        assert_eq!(pipeline_depth(65_536), MAX_PIPELINE_DEPTH);
-        assert_eq!(pipeline_depth(8192), MAX_PIPELINE_DEPTH);
-        assert_eq!(pipeline_depth(0), MAX_PIPELINE_DEPTH);
     }
 
     #[test]

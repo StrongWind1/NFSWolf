@@ -239,6 +239,10 @@ impl ShellOps for V3Ops {
         self.nfs3.transport().paced()
     }
 
+    fn round_trip(&self) -> Option<std::time::Duration> {
+        self.nfs3.transport().round_trip()
+    }
+
     async fn io_sizes(&self, fh: &ShellHandle) -> IoSizes {
         self.limits(fh).await.0
     }

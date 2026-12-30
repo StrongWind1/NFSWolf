@@ -212,6 +212,10 @@ impl ShellOps for V2Ops {
         self.client.transport().paced()
     }
 
+    fn round_trip(&self) -> Option<std::time::Duration> {
+        self.client.transport().round_trip()
+    }
+
     fn io_sizes(&self, _fh: &ShellHandle) -> impl Future<Output = IoSizes> {
         std::future::ready(IoSizes { read: NFS2_MAXDATA, write: NFS2_MAXDATA })
     }

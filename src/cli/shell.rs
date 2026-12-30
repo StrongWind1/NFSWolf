@@ -122,7 +122,7 @@ impl ShellSetup {
         let hostname = globals.hostname.clone();
 
         // As many idle connections per identity as a transfer keeps in flight.
-        let pool = Arc::new(ConnectionPool::for_parallel_transfers(crate::shell::transfer::MAX_PIPELINE_DEPTH, globals.connect_opts()));
+        let pool = Arc::new(ConnectionPool::for_parallel_transfers(crate::shell::transfer::FAR_PIPELINE_DEPTH, globals.connect_opts()));
         let circuit = Arc::new(CircuitBreaker::default_config());
         let stealth = StealthConfig::new(globals.delay, globals.jitter);
         let gids = build_gid_list(gid, &globals.aux_gids);

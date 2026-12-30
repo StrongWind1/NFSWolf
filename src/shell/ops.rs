@@ -610,6 +610,13 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
         false
     }
 
+    /// The fastest reply seen from the server so far, when the backend
+    /// keeps track: about the round trip to it. A command keeps more calls
+    /// in flight to a server that is far away.
+    fn round_trip(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     // -- Mutations --
 
     /// Create `name` in `dir`, or truncate it to empty if it already exists:
