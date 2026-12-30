@@ -162,6 +162,21 @@ pub(crate) struct Slot<'a, T> {
     output: Option<T>,
 }
 
+/// Outputs a window keeps for an earlier call to finish, for each call it
+/// may have in flight. Each is one READ's data or one WRITE's piece, so this
+/// bounds the memory a transfer holds while it waits.
+const HELD_PER_CALL: usize = 2;
+
+/// What a transfer gets when it waits on its window.
+enum Turn<T> {
+    /// The oldest call's output.
+    Output(T),
+    /// A later call has finished: there is room to start another.
+    Room,
+    /// Nothing is in flight.
+    Empty,
+}
+
 /// Futures that run concurrently but hand back their outputs in the order
 /// they were pushed.
 ///
@@ -178,6 +193,43 @@ impl<'a, T> Window<'a, T> {
 
     pub(crate) fn len(&self) -> usize {
         self.slots.len()
+    }
+
+    /// Calls that had not finished when the window was last polled.
+    fn in_flight(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.future.is_some()).count()
+    }
+
+    /// Whether another call may start: fewer than `depth` are in flight,
+    /// and the outputs kept for an earlier call to finish stay within
+    /// [`HELD_PER_CALL`] times that.
+    fn has_room(&self, depth: usize) -> bool {
+        self.in_flight() < depth && self.len() < depth.saturating_mul(HELD_PER_CALL)
+    }
+
+    /// Wait for the oldest call's output or, when `more` calls are waiting
+    /// to start, for a later call to finish and leave room for one.
+    ///
+    /// Outputs are handed over in order, so one slow call holds back
+    /// everything behind it. Without this the calls behind it would finish
+    /// and their connections sit idle until it did.
+    async fn turn(&mut self, depth: usize, more: bool) -> Turn<T> {
+        poll_fn(|cx| {
+            self.poll_all(cx);
+            if let Some(output) = self.slots.front_mut().and_then(|slot| slot.output.take()) {
+                // The slot is spent: its future finished and its output was taken.
+                drop(self.slots.pop_front());
+                return Poll::Ready(Turn::Output(output));
+            }
+            if self.slots.is_empty() {
+                Poll::Ready(Turn::Empty)
+            } else if more && self.has_room(depth) {
+                Poll::Ready(Turn::Room)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
     }
 
     pub(crate) fn push(&mut self, future: impl Future<Output = T> + Send + 'a) {
@@ -272,12 +324,16 @@ pub(crate) async fn download_rest<O: ShellOps>(ops: &O, fh: &ShellHandle, chunk:
     let mut next = delivered;
     while !done {
         let horizon = size_hint.max(delivered.saturating_add(u64::from(chunk)));
-        while window.len() < depth && next < horizon {
+        while window.has_room(depth) && next < horizon {
             let offset = next;
             window.push(async move { (offset, limited(budget, ops.read_at(fh, offset, chunk)).await) });
             next = next.saturating_add(u64::from(chunk));
         }
-        let Some((offset, reply)) = window.next().await else { break };
+        let (offset, reply) = match window.turn(depth, next < horizon).await {
+            Turn::Output(output) => output,
+            Turn::Room => continue,
+            Turn::Empty => break,
+        };
         let outcome = match reply {
             Ok(reply) => accept(ops, fh, offset, chunk, reply, &mut delivered, out, budget).await,
             Err(e) => Err(e),
@@ -537,7 +593,7 @@ async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, pieces: &mut Pieces<'
     let mut issued = 0u64;
     let mut more = true;
     loop {
-        while more && window.len() < depth {
+        while more && window.has_room(depth) {
             // The next piece may have to come off a disk: the WRITEs in
             // flight are kept moving while it does.
             match window.alongside(pieces.next(chunk)).await {
@@ -556,7 +612,11 @@ async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, pieces: &mut Pieces<'
                 },
             }
         }
-        let Some((offset, piece, reply)) = window.next().await else { break };
+        let (offset, piece, reply) = match window.turn(depth, more).await {
+            Turn::Output(output) => output,
+            Turn::Room => continue,
+            Turn::Empty => break,
+        };
         let outcome = match reply {
             Ok(reply) => {
                 record(&reply);
@@ -629,11 +689,13 @@ mod tests {
         paced: bool,
         /// The fastest reply seen from the server, when one has been.
         round_trip: Option<Duration>,
+        /// The offset of a READ that takes fifty times as long as the rest.
+        slow_read_at: Option<u64>,
     }
 
     impl Behaviour {
         const fn nfs3() -> Self {
-            Self { latency: Duration::from_millis(2), sizes: IoSizes { read: 65_536, write: 65_536 }, max_reply: usize::MAX, eof_flag: true, unstable: true, restart_before_commit: false, paced: false, round_trip: None }
+            Self { latency: Duration::from_millis(2), sizes: IoSizes { read: 65_536, write: 65_536 }, max_reply: usize::MAX, eof_flag: true, unstable: true, restart_before_commit: false, paced: false, round_trip: None, slow_read_at: None }
         }
 
         /// NFSv2: 8 KiB transfers, no unstable writes.
@@ -652,6 +714,10 @@ mod tests {
         peak: AtomicUsize,
         commits: AtomicUsize,
         stable_writes: AtomicUsize,
+        /// Whether the slow READ is in flight, and how many others have
+        /// been answered while it was.
+        slow_running: AtomicBool,
+        answered_meanwhile: AtomicUsize,
         observed: crate::shell::ops::ObservedIdentities,
     }
 
@@ -675,6 +741,8 @@ mod tests {
                 peak: AtomicUsize::new(0),
                 commits: AtomicUsize::new(0),
                 stable_writes: AtomicUsize::new(0),
+                slow_running: AtomicBool::new(false),
+                answered_meanwhile: AtomicUsize::new(0),
                 observed: crate::shell::ops::ObservedIdentities::default(),
             }
         }
@@ -717,7 +785,17 @@ mod tests {
 
     impl ShellOps for FakeOps {
         async fn read_at(&self, _fh: &ShellHandle, offset: u64, count: u32) -> anyhow::Result<ReadReply> {
+            let slow = self.behaviour.slow_read_at == Some(offset);
+            if slow {
+                self.slow_running.store(true, Ordering::SeqCst);
+            }
             let _call = self.call().await;
+            if slow {
+                tokio::time::sleep(self.behaviour.latency * 50).await;
+                self.slow_running.store(false, Ordering::SeqCst);
+            } else if self.slow_running.load(Ordering::SeqCst) {
+                let _ = self.answered_meanwhile.fetch_add(1, Ordering::SeqCst);
+            }
             let file = self.file.lock().unwrap();
             let start = usize::try_from(offset).unwrap().min(file.len());
             let end = start.saturating_add((count as usize).min(self.behaviour.max_reply)).min(file.len());
@@ -929,6 +1007,20 @@ mod tests {
         assert_eq!(fetch(&ops, 0).await, want);
         let ops = FakeOps::new(Behaviour::nfs3(), want.clone());
         assert_eq!(fetch(&ops, 100_000).await, want);
+    }
+
+    /// Data is handed over in file order, so one slow READ holds back all
+    /// that was read after it. The connections behind it are not left idle
+    /// meanwhile: as their READs are answered new ones start, until twice
+    /// the depth is being held.
+    #[tokio::test]
+    async fn reads_go_on_behind_a_slow_one() {
+        let want = pattern(65_536 * 80);
+        // The second READ, the oldest of the first full window.
+        let ops = FakeOps::new(Behaviour { slow_read_at: Some(65_536), ..Behaviour::nfs3() }, want.clone());
+        assert_eq!(fetch(&ops, want.len() as u64).await, want);
+        assert_eq!(ops.peak.load(Ordering::SeqCst), MAX_PIPELINE_DEPTH, "never more in flight than the depth");
+        assert_eq!(ops.answered_meanwhile.load(Ordering::SeqCst), MAX_PIPELINE_DEPTH * HELD_PER_CALL - 1, "the window filled up behind the slow READ");
     }
 
     #[tokio::test]
