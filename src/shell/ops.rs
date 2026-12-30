@@ -601,6 +601,15 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
         async { IoSizes::DEFAULT }
     }
 
+    /// Whether a delay between calls is configured (`--delay`, `--jitter`).
+    ///
+    /// A command then keeps one call in flight. Calls that overlap would
+    /// each sit out the delay at the same moment and reach the server
+    /// together, at a multiple of the rate that was asked for.
+    fn paced(&self) -> bool {
+        false
+    }
+
     // -- Mutations --
 
     /// Create `name` in `dir`, or truncate it to empty if it already exists:

@@ -5,23 +5,27 @@
 //! behavior lives in `v2::V2Ops`, `v3::V3Ops` and `v4::V4Ops`.
 
 pub(crate) mod complete;
+#[cfg(test)]
+mod fake;
+mod grep;
 pub(crate) mod name;
 pub(crate) mod ops;
 pub(crate) mod transfer;
 pub(crate) mod v2;
 pub(crate) mod v3;
 pub(crate) mod v4;
+mod walk;
 
 use ops::{ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps};
+use walk::{Ahead, Frame, Missed, Rules};
 
 use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use indicatif::{ProgressBar, ProgressStyle};
 use sha2::{Digest, Sha256};
 
 use colored::Colorize as _;
@@ -543,7 +547,7 @@ impl<O: ShellOps> NfsShell<O> {
     async fn cmd_tree(&self, arg: &str) {
         let max_depth = arg.split_whitespace().find_map(|t| t.parse::<usize>().ok()).unwrap_or(3);
         println!("{}", self.cwd_path.bold());
-        tree_recursive(&self.ops, self.cwd.clone(), String::new(), 0, max_depth).await;
+        Box::pin(tree_walk(&self.ops, self.cwd.clone(), max_depth, &mut |line| println!("{line}"))).await;
     }
 
     /// Find files whose names contain the pattern (case-insensitive substring).
@@ -566,8 +570,9 @@ impl<O: ShellOps> NfsShell<O> {
         };
         let pb = ProgressBar::new_spinner();
         pb.set_style(ProgressStyle::default_spinner().template("{spinner} scanned {pos} entries").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb).await;
+        let missed = Box::pin(walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb)).await;
         pb.finish_and_clear();
+        report_missed("find", "directories could not be listed", &missed);
     }
 
     /// Search remote file contents for a pattern.
@@ -612,16 +617,21 @@ impl<O: ShellOps> NfsShell<O> {
             },
         };
 
+        let query = grep::Query::new(pattern, case_insensitive, show_line_numbers, recursive);
         match info.file_type {
             ShellFileType::Regular => {
-                grep_file(&self.ops, &fh, info.size, &name::canonical_path(target), pattern, case_insensitive, show_line_numbers).await;
+                let path = name::canonical_path(target);
+                if let Err(e) = Box::pin(grep::grep_file(&self.ops, &fh, info.size, &path, &query, &|text| print!("{text}"))).await {
+                    eprintln!("{}", format!("grep: {path}: {e}").red());
+                }
             },
             ShellFileType::Directory => {
                 let base = if target == "." { self.cwd_path.clone() } else { name::canonical_path(target) };
                 let pb = ProgressBar::new_spinner();
                 pb.set_style(ProgressStyle::default_spinner().template("{spinner} searched {pos} files").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-                grep_walk(&self.ops, fh, base, pattern, case_insensitive, show_line_numbers, recursive, &pb).await;
+                let missed = Box::pin(grep::grep_tree(&self.ops, fh, base, &query, &pb, &|text| pb.suspend(|| print!("{text}")))).await;
                 pb.finish_and_clear();
+                report_missed("grep", "files or directories could not be read", &missed);
             },
             _ => eprintln!("{}", format!("grep: {target}: not a regular file or directory").yellow()),
         }
@@ -724,11 +734,9 @@ impl<O: ShellOps> NfsShell<O> {
         }
 
         if recursive && info.file_type == ShellFileType::Directory {
-            let mp = MultiProgress::new();
-            match download_tree(&self.ops, &fh, dest, &mp, &transfer::tree_budget()).await {
-                Ok(bytes) => println!("{}", format!("saved {bytes} bytes -> {shown}/").green()),
-                Err(e) => eprintln!("{}", format!("get -r: {e}").red()),
-            }
+            let totals = Box::pin(download_tree(&self.ops, &fh, dest)).await;
+            println!("{}", format!("saved {} bytes -> {shown}/", totals.bytes).green());
+            report_missed("get -r", "files or directories could not be fetched", &totals.missed);
         } else {
             let dl_pb = if info.size > u64::from(CHUNK_SIZE) {
                 let pb = ProgressBar::new(info.size);
@@ -795,11 +803,9 @@ impl<O: ShellOps> NfsShell<O> {
                     return;
                 },
             };
-            let mp = MultiProgress::new();
-            match upload_tree(&self.ops, local_path, &dir_fh, &mp, &transfer::tree_budget()).await {
-                Ok(bytes) => println!("{}", format!("put -r: {bytes} bytes -> {remote}/").green()),
-                Err(e) => eprintln!("{}", format!("put -r: {e}").red()),
-            }
+            let totals = Box::pin(upload_tree(&self.ops, local_path, dir_fh)).await;
+            println!("{}", format!("put -r: {} bytes -> {remote}/", totals.bytes).green());
+            report_missed("put -r", "files or directories could not be sent", &totals.missed);
             return;
         }
 
@@ -810,13 +816,11 @@ impl<O: ShellOps> NfsShell<O> {
                 return;
             },
         };
-        let data = match std::fs::read(local) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("{}", format!("put: cannot read {local}: {e}").red());
-                return;
-            },
-        };
+        // Found out before the remote file is created, and so emptied.
+        if let Err(e) = std::fs::File::open(local) {
+            eprintln!("{}", format!("put: cannot read {local}: {e}").red());
+            return;
+        }
 
         let (parent_fh, filename) = match self.resolve_parent(remote).await {
             Ok(p) => p,
@@ -838,7 +842,20 @@ impl<O: ShellOps> NfsShell<O> {
             },
         };
 
-        match upload_data(&self.ops, &file_fh, &data, 0, &transfer::single_file_budget()).await {
+        let ul_pb = if local_meta.len() > u64::from(CHUNK_SIZE) {
+            let pb = ProgressBar::new(local_meta.len());
+            pb.set_style(ProgressStyle::default_bar().template("[*] Upload    {bar:40.cyan/blue}  {bytes}/{total_bytes}  [{elapsed_precise} / ~{eta_precise}]").unwrap_or_else(|_| ProgressStyle::default_bar()));
+            Some(pb)
+        } else {
+            None
+        };
+        let source = transfer::Upload::File { path: local_path, len: local_meta.len() };
+        // Boxed for the same reason as the download in `download_file`.
+        let sent = Box::pin(transfer::upload(&self.ops, &file_fh, source, 0, ul_pb.as_ref(), &transfer::single_file_budget())).await;
+        if let Some(pb) = ul_pb {
+            pb.finish_and_clear();
+        }
+        match sent {
             Ok(n) => println!("{}", format!("put: {n} bytes -> {remote}").green()),
             Err(e) => eprintln!("{}", format!("put: write error: {e}").red()),
         }
@@ -1344,8 +1361,9 @@ impl<O: ShellOps> NfsShell<O> {
         };
         let pb = ProgressBar::new_spinner();
         pb.set_style(ProgressStyle::default_spinner().template("{spinner} scanned {pos} entries").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb).await;
+        let missed = Box::pin(walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb)).await;
         pb.finish_and_clear();
+        report_missed("suid-scan", "directories could not be listed", &missed);
     }
 
     /// Recursively walk and report world-writable files and directories.
@@ -1365,8 +1383,9 @@ impl<O: ShellOps> NfsShell<O> {
         };
         let pb = ProgressBar::new_spinner();
         pb.set_style(ProgressStyle::default_spinner().template("{spinner} scanned {pos} entries").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb).await;
+        let missed = Box::pin(walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb)).await;
         pb.finish_and_clear();
+        report_missed("world-writable", "directories could not be listed", &missed);
     }
 
     /// Recursively walk and report files matching known credential/secret patterns.
@@ -1389,8 +1408,9 @@ impl<O: ShellOps> NfsShell<O> {
         };
         let pb = ProgressBar::new_spinner();
         pb.set_style(ProgressStyle::default_spinner().template("{spinner} scanned {pos} entries").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb).await;
+        let missed = Box::pin(walk_recursive(&self.ops, self.cwd.clone(), self.cwd_path.clone(), &filter, &pb)).await;
         pb.finish_and_clear();
+        report_missed("secrets-scan", "directories could not be listed", &missed);
     }
 
     /// `last [N]` / `lastb [N]` -- decode `/var/log/wtmp` (or `/var/log/btmp`).
@@ -1951,238 +1971,372 @@ fn write_and_hash(file: std::fs::File, mut rx: tokio::sync::mpsc::Receiver<Vec<u
 /// Write `data` to `fh` at `start_offset` via `ShellOps`; see [`transfer::upload`].
 async fn upload_data<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_offset: u64, budget: &transfer::Budget) -> anyhow::Result<u64> {
     // Boxed for the same reason as the download in `download_file`.
-    Box::pin(transfer::upload(ops, fh, data, start_offset, None, budget)).await
+    Box::pin(transfer::upload(ops, fh, transfer::Upload::Bytes(data), start_offset, None, budget)).await
 }
 
-/// Recursively download a remote directory tree to a local path.
+/// Drain `rx` into `file`.
+fn write_plain(file: std::fs::File, mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>) -> anyhow::Result<()> {
+    let mut file = std::io::BufWriter::new(file);
+    while let Some(data) = rx.blocking_recv() {
+        file.write_all(&data).map_err(|e| anyhow::anyhow!("write: {e}"))?;
+    }
+    file.flush().map_err(|e| anyhow::anyhow!("write: {e}"))
+}
+
+/// Download `fh` to `dest` without hashing it: for a recursive transfer,
+/// whose per-file hashes nobody is shown.
 ///
-/// Creates `local_root` if it does not exist. The files of each directory are
-/// fetched [`transfer::TREE_PARALLEL_FILES`] at a time, their READs sharing
-/// `budget`; subdirectories follow one after another. Shows a single spinner
-/// per directory. Returns total bytes downloaded.
-fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_root: &'a Path, mp: &'a MultiProgress, budget: &'a transfer::Budget) -> Pin<Box<dyn Future<Output = anyhow::Result<u64>> + Send + 'a>> {
+/// The local file is created once the first READ has succeeded, so an entry
+/// that cannot be read leaves nothing behind that looks like an empty file.
+/// A file that fits in one reply -- most of a tree -- is written in place,
+/// with no writer thread to hand it to.
+async fn fetch_file<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, dest: &Path, budget: &transfer::Budget) -> anyhow::Result<u64> {
+    let chunk = ops.io_sizes(fh).await.read;
+    let first = transfer::limited(budget, ops.read_at(fh, 0, chunk)).await?;
+    if first.eof || first.data.is_empty() {
+        std::fs::write(dest, &first.data).map_err(|e| anyhow::anyhow!("write {}: {e}", name::show_local(dest)))?;
+        return Ok(first.data.len() as u64);
+    }
+    let file = std::fs::File::create(dest).map_err(|e| anyhow::anyhow!("create {}: {e}", name::show_local(dest)))?;
+    let (tx, rx) = tokio::sync::mpsc::channel(transfer::SINK_QUEUE);
+    let writer = tokio::task::spawn_blocking(move || write_plain(file, rx));
+    // Boxed for the same reason as the download in `download_file`.
+    let fetched = Box::pin(transfer::download_rest(ops, fh, chunk, first, size_hint, transfer::stream_limit(size_hint), &tx, None, budget)).await;
+    drop(tx);
+    // A local write error closes the channel and fails the download with a
+    // vaguer message, so report the writer's error first.
+    writer.await.map_err(|e| anyhow::anyhow!("local writer: {e}"))??;
+    fetched
+}
+
+/// What a recursive transfer moved and what it could not.
+#[derive(Debug, Default)]
+struct TreeTotals {
+    bytes: u64,
+    missed: Missed,
+}
+
+/// The outcome of one job of a recursive transfer: what it was for, and the
+/// bytes it moved.
+type Moved = (String, anyhow::Result<u64>);
+
+/// Everything the jobs of one recursive transfer share.
+struct TreeTransfer<'a, O> {
+    ops: &'a O,
+    /// Calls in flight across the whole transfer, listings and lookups
+    /// included: together they stay within the connections the pool keeps.
+    budget: &'a transfer::Budget,
+    bar: &'a ProgressBar,
+}
+
+/// Jobs of a recursive transfer in flight for each call its budget allows.
+/// More jobs than calls, so a job busy with a local file does not leave a
+/// call unused.
+const TREE_JOBS_PER_CALL: usize = 2;
+
+/// Move a whole tree: run `root` and every job that follows from it, in no
+/// particular order, and add up the results.
+async fn run_tree(depth: usize, root: walk::Job<'_, Moved>, what: &str) -> TreeTotals {
+    let mut ahead = Ahead::new(depth.saturating_mul(TREE_JOBS_PER_CALL), usize::MAX);
+    ahead.push(Vec::new(), root);
+    let mut totals = TreeTotals::default();
+    while let Some((_, (label, moved))) = ahead.any().await {
+        match moved {
+            Ok(bytes) => totals.bytes = totals.bytes.saturating_add(bytes),
+            Err(e) => {
+                tracing::warn!("{what} {label}: {e}");
+                totals.missed.note(&label, &e);
+            },
+        }
+    }
+    totals
+}
+
+/// A spinner counting the files of a recursive transfer.
+fn tree_spinner() -> ProgressBar {
+    let bar = ProgressBar::new_spinner();
+    bar.set_style(ProgressStyle::default_spinner().template("{spinner} {pos} files  {msg}").unwrap_or_else(|_| ProgressStyle::default_spinner()));
+    bar
+}
+
+/// Recursively download the remote directory `root` to `local_root`, which
+/// is created if it does not exist.
+///
+/// Listings and files are fetched several at a time across the whole tree,
+/// not directory by directory (`walk::Ahead`). An entry that cannot be read
+/// is counted and the transfer goes on.
+async fn download_tree<O: ShellOps>(ops: &O, root: &ShellHandle, local_root: &Path) -> TreeTotals {
+    let depth = transfer::calls_in_flight(ops);
+    let budget = transfer::Budget::new(depth);
+    let bar = tree_spinner();
+    let tree = TreeTransfer { ops, budget: &budget, bar: &bar };
+    let totals = run_tree(depth, get_dir_job(&tree, root.clone(), Vec::new(), local_root.to_path_buf()), "download").await;
+    bar.finish_and_clear();
+    totals
+}
+
+/// A job that makes the local directory `local`, lists the remote one `dir`
+/// and queues a job for everything in it.
+fn get_dir_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, dir: ShellHandle, at: walk::Position, local: std::path::PathBuf) -> walk::Job<'a, Moved> {
     Box::pin(async move {
-        std::fs::create_dir_all(local_root).map_err(|e| anyhow::anyhow!("mkdir {}: {e}", name::show_local(local_root)))?;
-
-        let bar = mp.add(ProgressBar::new_spinner());
-        bar.set_style(ProgressStyle::default_spinner().template("{spinner} {msg}").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        bar.set_message(name::show_local(local_root));
-        let bar = &bar;
-
-        let entries = ops.list_dir(dir_fh).await?;
-        let mut subdirs = Vec::new();
-        let mut files = Vec::new();
-        for entry in &entries {
+        let shown = name::show_local(&local);
+        if let Err(e) = std::fs::create_dir_all(&local) {
+            return walk::Step::leaf((shown, Err(anyhow::anyhow!("mkdir: {e}"))));
+        }
+        let entries = match transfer::limited(tree.budget, tree.ops.list_dir(&dir)).await {
+            Ok(entries) => entries,
+            Err(e) => return walk::Step::leaf((shown, Err(e))),
+        };
+        let deeper = at.len().saturating_add(1) < walk::MAX_WALK_DEPTH;
+        let mut next = Vec::new();
+        for (index, entry) in entries.into_iter().enumerate() {
             // The local name is made from the entry's bytes, not from its
             // text: two names that differ only in bytes that are not UTF-8
             // are two files, and must not be written over each other.
             let Some(local_name) = name::to_local(&entry.raw) else {
-                if entry.name != "." && entry.name != ".." {
+                if walk::is_child(&entry) {
                     tracing::warn!("skipping entry with unsafe server-supplied name {:?} (path-traversal guard)", entry.name);
                 }
                 continue;
             };
-            let local_entry = local_root.join(local_name);
+            let Some(position) = walk::child_position(&at, index) else { continue };
+            let local_entry = local.join(local_name);
             if entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Directory) {
-                if let Some(ref fh) = entry.handle {
-                    subdirs.push((fh, local_entry));
+                if let Some(fh) = entry.handle
+                    && deeper
+                {
+                    next.push((position.clone(), get_dir_job(tree, fh, position, local_entry)));
                 }
             } else {
-                files.push(async move {
-                    let fh = match &entry.handle {
-                        Some(fh) => fh.clone(),
-                        None => match ops.lookup(dir_fh, &entry.raw).await {
-                            Ok((fh, _)) => fh,
-                            Err(e) => {
-                                tracing::warn!("skip {:?}: {e}", entry.name);
-                                return 0;
-                            },
-                        },
-                    };
-                    let size = entry.info.as_ref().map_or(0, |a| a.size);
-                    match download_file(ops, &fh, size, &local_entry, None, budget).await {
-                        Ok((bytes, _hash)) => {
-                            bar.set_message(entry.name.clone());
-                            bar.inc(1);
-                            bytes
-                        },
-                        Err(e) => {
-                            tracing::warn!("download {}: {e}", entry.name);
-                            0
-                        },
-                    }
-                });
+                // Only an entry that came without a handle needs its
+                // directory again, to be looked up in.
+                let parent = if entry.handle.is_none() { Some(dir.clone()) } else { None };
+                next.push((position, get_file_job(tree, parent, entry, local_entry)));
             }
         }
-
-        let mut total: u64 = transfer::run_concurrently(transfer::TREE_PARALLEL_FILES, files).await.into_iter().sum();
-        for (fh, local_entry) in subdirs {
-            total += download_tree(ops, fh, &local_entry, mp, budget).await?;
-        }
-
-        bar.finish_and_clear();
-        Ok(total)
+        walk::Step { value: (shown, Ok(0)), next }
     })
 }
 
-/// Recursively upload a local directory tree to a remote directory via `ShellOps`.
-///
-/// The files of each directory are created and written
-/// [`transfer::TREE_PARALLEL_FILES`] at a time, their WRITEs sharing `budget`;
-/// subdirectories follow one after another.
-fn upload_tree<'a, O: ShellOps>(ops: &'a O, local_dir: &'a Path, remote_fh: &'a ShellHandle, mp: &'a MultiProgress, budget: &'a transfer::Budget) -> Pin<Box<dyn Future<Output = anyhow::Result<u64>> + Send + 'a>> {
+/// A job that downloads the file `entry` to `local`, looking it up in
+/// `parent` first when the listing gave no handle for it.
+fn get_file_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, parent: Option<ShellHandle>, entry: ShellEntry, local: std::path::PathBuf) -> walk::Job<'a, Moved> {
     Box::pin(async move {
-        let bar = mp.add(ProgressBar::new_spinner());
-        bar.set_style(ProgressStyle::default_spinner().template("{spinner} {msg}").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        bar.set_message(local_dir.display().to_string());
-        let bar = &bar;
+        let fh = match (entry.handle, parent) {
+            (Some(fh), _) => fh,
+            (None, Some(dir)) => match transfer::limited(tree.budget, tree.ops.lookup(&dir, &entry.raw)).await {
+                Ok((fh, _)) => fh,
+                Err(e) => return walk::Step::leaf((entry.name, Err(e))),
+            },
+            (None, None) => return walk::Step::leaf((entry.name, Err(anyhow::anyhow!("no handle")))),
+        };
+        let size = entry.info.as_ref().map_or(0, |a| a.size);
+        let fetched = fetch_file(tree.ops, &fh, size, &local, tree.budget).await;
+        if fetched.is_ok() {
+            tree.bar.set_message(entry.name.clone());
+            tree.bar.inc(1);
+        }
+        walk::Step::leaf((entry.name, fetched))
+    })
+}
 
-        let read_dir = std::fs::read_dir(local_dir).map_err(|e| anyhow::anyhow!("read_dir {}: {e}", local_dir.display()))?;
-        let mut subdirs = Vec::new();
-        let mut files = Vec::new();
-        for entry_result in read_dir {
-            let entry = match entry_result {
-                Ok(e) => e,
+/// Recursively upload the local directory `local_dir` into the remote
+/// directory `remote`, which already exists.
+///
+/// Directories are made and files sent several at a time across the whole
+/// tree (`walk::Ahead`), each file read as it is sent. An entry that cannot
+/// be sent is counted and the transfer goes on.
+async fn upload_tree<O: ShellOps>(ops: &O, local_dir: &Path, remote: ShellHandle) -> TreeTotals {
+    let depth = transfer::calls_in_flight(ops);
+    let budget = transfer::Budget::new(depth);
+    let bar = tree_spinner();
+    let tree = TreeTransfer { ops, budget: &budget, bar: &bar };
+    let totals = run_tree(depth, put_dir_job(&tree, local_dir.to_path_buf(), RemoteDir::Made(remote), Vec::new()), "upload").await;
+    bar.finish_and_clear();
+    totals
+}
+
+/// The remote directory a job of a recursive upload fills.
+enum RemoteDir {
+    /// It exists.
+    Made(ShellHandle),
+    /// It is still to be made, in `parent`.
+    Make { parent: ShellHandle, name: Vec<u8>, mode: u32 },
+}
+
+/// The mode a local entry is created with on the server: its own, or
+/// `fallback` where that cannot be read or means nothing.
+fn local_mode(entry: &std::fs::DirEntry, fallback: u32) -> u32 {
+    #[cfg(unix)]
+    let mode = entry.metadata().map_or(fallback, |m| m.permissions().mode() & 0o7777);
+    #[cfg(not(unix))]
+    let mode = {
+        let _ = entry;
+        fallback
+    };
+    mode
+}
+
+/// A job that makes the remote directory if it is not there yet and queues
+/// a job for everything in the local directory `local`.
+fn put_dir_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, local: std::path::PathBuf, remote: RemoteDir, at: walk::Position) -> walk::Job<'a, Moved> {
+    Box::pin(async move {
+        let shown = local.display().to_string();
+        let remote = match remote {
+            RemoteDir::Made(fh) => fh,
+            RemoteDir::Make { parent, name, mode } => match transfer::limited(tree.budget, tree.ops.mkdir(&parent, &name, mode)).await {
+                Ok(fh) => fh,
+                Err(e) => return walk::Step::leaf((shown, Err(e.context("mkdir")))),
+            },
+        };
+        let listing = match std::fs::read_dir(&local) {
+            Ok(listing) => listing,
+            Err(e) => return walk::Step::leaf((shown, Err(anyhow::anyhow!("read_dir: {e}")))),
+        };
+        let deeper = at.len().saturating_add(1) < walk::MAX_WALK_DEPTH;
+        let mut next = Vec::new();
+        for (index, entry) in listing.enumerate() {
+            let entry = match entry {
+                Ok(entry) => entry,
                 Err(e) => {
                     tracing::warn!("read_dir entry: {e}");
                     continue;
                 },
             };
-            let local_path = entry.path();
-            if local_path.is_dir() {
-                subdirs.push(entry);
-                continue;
-            }
-            files.push(async move {
-                // The remote name is the local one's bytes, shown escaped.
-                let remote_name = name::from_local(&entry.file_name());
-                let name_str = name::escape(&remote_name);
-                #[cfg(unix)]
-                let file_mode = entry.metadata().map_or(0o644, |m| m.permissions().mode() & 0o7777);
-                #[cfg(not(unix))]
-                let file_mode = 0o644;
-                let data = match std::fs::read(&local_path) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        tracing::warn!("read {}: {e}", local_path.display());
-                        return 0;
-                    },
-                };
-                let file_fh = match ops.create_file(remote_fh, &remote_name, file_mode).await {
-                    Ok(fh) => fh,
-                    Err(e) => {
-                        tracing::warn!("create {name_str}: {e}");
-                        return 0;
-                    },
-                };
-                match upload_data(ops, &file_fh, &data, 0, budget).await {
-                    Ok(n) => {
-                        bar.set_message(name_str);
-                        bar.inc(1);
-                        n
-                    },
-                    Err(e) => {
-                        tracing::warn!("write {name_str}: {e}");
-                        0
-                    },
+            let Some(position) = walk::child_position(&at, index) else { continue };
+            // The remote name is the local one's bytes.
+            let name = name::from_local(&entry.file_name());
+            let path = entry.path();
+            if path.is_dir() {
+                if deeper {
+                    let target = RemoteDir::Make { parent: remote.clone(), name, mode: local_mode(&entry, 0o755) };
+                    next.push((position.clone(), put_dir_job(tree, path, target, position)));
                 }
-            });
+            } else {
+                next.push((position, put_file_job(tree, path, remote.clone(), name, local_mode(&entry, 0o644))));
+            }
         }
-
-        let mut total: u64 = transfer::run_concurrently(transfer::TREE_PARALLEL_FILES, files).await.into_iter().sum();
-        for entry in subdirs {
-            let remote_name = name::from_local(&entry.file_name());
-            let name_str = name::escape(&remote_name);
-            #[cfg(unix)]
-            let dir_mode = entry.metadata().map_or(0o755, |m| m.permissions().mode() & 0o7777);
-            #[cfg(not(unix))]
-            let dir_mode = 0o755;
-            let sub_fh = match ops.mkdir(remote_fh, &remote_name, dir_mode).await {
-                Ok(fh) => fh,
-                Err(e) => {
-                    tracing::warn!("mkdir {name_str}: {e}");
-                    continue;
-                },
-            };
-            total += upload_tree(ops, &entry.path(), &sub_fh, mp, budget).await?;
-        }
-
-        bar.finish_and_clear();
-        Ok(total)
+        walk::Step { value: (shown, Ok(0)), next }
     })
 }
 
-/// Recursive tree display via `ShellOps`. Uses `Box::pin` to allow async recursion.
-fn tree_recursive<'a, O: ShellOps>(ops: &'a O, dir_fh: ShellHandle, prefix: String, depth: usize, max_depth: usize) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+/// A job that creates `name` in the remote directory `dir` and sends the
+/// local file `path` into it.
+fn put_file_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, path: std::path::PathBuf, dir: ShellHandle, name: Vec<u8>, mode: u32) -> walk::Job<'a, Moved> {
     Box::pin(async move {
-        if depth >= max_depth {
-            return;
-        }
-
-        let entries = match ops.list_dir(&dir_fh).await {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("{prefix}  [error: {e}]");
-                return;
-            },
+        let shown = name::escape(&name);
+        let len = match std::fs::metadata(&path) {
+            Ok(meta) => meta.len(),
+            Err(e) => return walk::Step::leaf((shown, Err(anyhow::anyhow!("stat {}: {e}", path.display())))),
         };
-
-        let real: Vec<_> = entries.iter().filter(|e| e.name != "." && e.name != "..").collect();
-        let total = real.len();
-        for (i, entry) in real.iter().enumerate() {
-            let is_last = i + 1 == total;
-            let branch = if is_last { "\\-- " } else { "+-- " };
-            let child_prefix = format!("{prefix}{}", if is_last { "    " } else { "|   " });
-            let tc = entry.info.as_ref().map_or('?', |a| a.file_type.letter());
-            let name = colorize_name(&entry.name, tc);
-            println!("{prefix}{branch}{name}");
-            // Descend into directories. When the listing credential couldn't
-            // stat the entry (tc == '?'), probe with getattr so restricted
-            // dot-dirs still expand.
-            if let Some(ref fh) = entry.handle {
-                let is_dir = match tc {
-                    'd' => true,
-                    '?' => ops.getattr(fh).await.is_ok_and(|a| a.file_type == ShellFileType::Directory),
-                    _ => false,
-                };
-                if is_dir {
-                    tree_recursive(ops, fh.clone(), child_prefix, depth + 1, max_depth).await;
-                }
-            }
+        let fh = match transfer::limited(tree.budget, tree.ops.create_file(&dir, &name, mode)).await {
+            Ok(fh) => fh,
+            Err(e) => return walk::Step::leaf((shown, Err(e.context("create")))),
+        };
+        // Boxed for the same reason as the download in `download_file`.
+        let sent = Box::pin(transfer::upload(tree.ops, &fh, transfer::Upload::File { path: &path, len }, 0, None, tree.budget)).await;
+        if sent.is_ok() {
+            tree.bar.set_message(shown.clone());
+            tree.bar.inc(1);
         }
+        walk::Step::leaf((shown, sent))
     })
 }
 
-/// Generic recursive directory walker with a per-entry filter.
+/// Results a tree command keeps ahead of where it has got to, for each call
+/// it has in flight.
+const WALK_HOLD_PER_CALL: usize = 4;
+
+/// Print the tree below `root`, `max_depth` levels of it.
 ///
-/// Walks the tree rooted at `handle`, building full paths from `base_path`.
-/// For each non-dot entry, calls `filter(entry, full_path)`. If the filter
-/// returns `Some(line)`, the line is printed. Directories are always recursed
-/// into regardless of filter outcome, matching the behavior of the individual
-/// scanners this replaces (suid-scan, world-writable, secrets-scan, find).
-fn walk_recursive<'a, O: ShellOps, F>(ops: &'a O, handle: ShellHandle, base_path: String, filter: &'a F, pb: &'a ProgressBar) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>
+/// Directories are listed ahead of the printing (`walk::Ahead`); the lines
+/// handed to `emit` are in the order of the listings all the same. An entry the
+/// listing identity could not stat is asked for its type, so restricted
+/// dot-directories still expand.
+async fn tree_walk<O: ShellOps>(ops: &O, root: ShellHandle, max_depth: usize, emit: &mut (dyn FnMut(&str) + Send)) {
+    if max_depth == 0 {
+        return;
+    }
+    let rules = Rules { max_depth: max_depth.min(walk::MAX_WALK_DEPTH), probe_untyped: true };
+    let depth = transfer::calls_in_flight(ops);
+    let mut ahead = Ahead::new(depth, depth.saturating_mul(WALK_HOLD_PER_CALL));
+    let mut stack: Vec<Frame<String>> = Vec::new();
+    ahead.push(Vec::new(), walk::list_job(ops, root, Vec::new(), rules));
+    match ahead.take(&Vec::new()).await {
+        Some(Ok(listed)) => stack.push(Frame::new(listed, Vec::new(), String::new())),
+        Some(Err(e)) => eprintln!("  [error: {e}]"),
+        None => {},
+    }
+    while let Some(frame) = stack.last_mut() {
+        let Some(visit) = frame.step() else {
+            drop(stack.pop());
+            continue;
+        };
+        let prefix = visit.label;
+        let branch = if visit.last { "\\-- " } else { "+-- " };
+        let tc = visit.entry.info.as_ref().map_or('?', |a| a.file_type.letter());
+        emit(&format!("{prefix}{branch}{}", colorize_name(&visit.entry.name, tc)));
+        let child_prefix = format!("{prefix}{}", if visit.last { "    " } else { "|   " });
+        let Some(at) = visit.below else { continue };
+        match ahead.take(&at).await {
+            Some(Ok(listed)) => stack.push(Frame::new(listed, at, child_prefix)),
+            Some(Err(e)) => eprintln!("{child_prefix}  [error: {e}]"),
+            None => {},
+        }
+    }
+    ahead.settle().await;
+}
+
+/// Walk the tree below `handle`, shown as `base_path`, and print the line
+/// `filter` gives for an entry, if any.
+///
+/// Every entry is passed to `filter` in the order of a depth-first walk,
+/// whatever it returns for a directory: directories are always gone into.
+/// Shared by `find`, `suid-scan`, `world-writable` and `secrets-scan`.
+/// Directories are listed ahead of the walk (`walk::Ahead`), several at a
+/// time. Returns the directories that could not be listed.
+async fn walk_recursive<O: ShellOps, F>(ops: &O, handle: ShellHandle, base_path: String, filter: &F, pb: &ProgressBar) -> Missed
 where
     F: Fn(&ShellEntry, &str) -> Option<String> + Send + Sync,
 {
-    Box::pin(async move {
-        let Ok(entries) = ops.list_dir(&handle).await else { return };
-        for entry in &entries {
-            if entry.name == "." || entry.name == ".." {
-                continue;
-            }
-            // A label for the scanners' output; the walk itself goes by handle.
-            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
-            pb.inc(1);
-            if let Some(line) = filter(entry, &full_path) {
-                pb.suspend(|| println!("{line}"));
-            }
-            if entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Directory)
-                && let Some(ref fh) = entry.handle
-            {
-                walk_recursive(ops, fh.clone(), full_path, filter, pb).await;
-            }
+    let depth = transfer::calls_in_flight(ops);
+    let mut ahead = Ahead::new(depth, depth.saturating_mul(WALK_HOLD_PER_CALL));
+    let mut missed = Missed::default();
+    let mut stack: Vec<Frame<String>> = Vec::new();
+    ahead.push(Vec::new(), walk::list_job(ops, handle, Vec::new(), Rules::EVERYTHING));
+    match ahead.take(&Vec::new()).await {
+        Some(Ok(listed)) => stack.push(Frame::new(listed, Vec::new(), base_path)),
+        Some(Err(e)) => missed.note(&base_path, &e),
+        None => {},
+    }
+    while let Some(frame) = stack.last_mut() {
+        let Some(visit) = frame.step() else {
+            drop(stack.pop());
+            continue;
+        };
+        // A label for the scanners' output; the walk itself goes by handle.
+        let full_path = format!("{}/{}", visit.label.trim_end_matches('/'), crate::output::sanitize_terminal(&visit.entry.name));
+        pb.inc(1);
+        if let Some(line) = filter(visit.entry, &full_path) {
+            pb.suspend(|| println!("{line}"));
         }
-    })
+        let Some(at) = visit.below else { continue };
+        match ahead.take(&at).await {
+            Some(Ok(listed)) => stack.push(Frame::new(listed, at, full_path)),
+            Some(Err(e)) => missed.note(&full_path, &e),
+            None => {},
+        }
+    }
+    ahead.settle().await;
+    missed
+}
+
+/// Say on stderr what a tree command had to leave out, if anything: `what`
+/// reads like "directories could not be listed".
+fn report_missed(command: &str, what: &str, missed: &Missed) {
+    if let Some(first) = &missed.first {
+        eprintln!("{}", format!("[!] {command}: {} {what} (first: {first})", missed.count).yellow());
+    }
 }
 
 /// Parse echo-e-style escape sequences in a string, returning raw bytes.
@@ -2212,58 +2366,6 @@ fn parse_echo_escapes(s: &str) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Check whether data looks like a binary file (contains null bytes in the first 512 bytes).
-fn is_binary(data: &[u8]) -> bool {
-    data.get(..data.len().min(512)).is_some_and(|prefix| prefix.contains(&0))
-}
-
-/// Search one file's contents for a pattern, printing matching lines.
-async fn grep_file<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, path: &str, pattern: &str, case_insensitive: bool, show_line_numbers: bool) {
-    let Ok(data) = ops.read_file(fh, size_hint).await else { return };
-    if is_binary(&data) {
-        return;
-    }
-    let text = String::from_utf8_lossy(&data);
-    let pat = if case_insensitive { pattern.to_ascii_lowercase() } else { pattern.to_owned() };
-    for (idx, line) in text.lines().enumerate() {
-        let haystack = if case_insensitive { line.to_ascii_lowercase() } else { line.to_owned() };
-        if haystack.contains(&pat) {
-            if show_line_numbers {
-                println!("{}:{}:{}", path.cyan(), (idx + 1).to_string().green(), line);
-            } else {
-                println!("{}:{}", path.cyan(), line);
-            }
-        }
-    }
-}
-
-/// Recursively search file contents for a pattern across a directory tree.
-fn grep_walk<'a, O: ShellOps>(ops: &'a O, handle: ShellHandle, base_path: String, pattern: &'a str, case_insensitive: bool, show_line_numbers: bool, recursive: bool, pb: &'a ProgressBar) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-    Box::pin(async move {
-        let Ok(entries) = ops.list_dir(&handle).await else { return };
-        for entry in &entries {
-            if entry.name == "." || entry.name == ".." {
-                continue;
-            }
-            // A label for the matches printed; the walk itself goes by handle.
-            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
-            let is_dir = entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Directory);
-            let is_file = entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Regular);
-            if is_file && let Some(ref fh) = entry.handle {
-                pb.inc(1);
-                let size = entry.info.as_ref().map_or(0, |a| a.size);
-                grep_file(ops, fh, size, &full_path, pattern, case_insensitive, show_line_numbers).await;
-            }
-            if is_dir
-                && recursive
-                && let Some(ref fh) = entry.handle
-            {
-                grep_walk(ops, fh.clone(), full_path, pattern, case_insensitive, show_line_numbers, true, pb).await;
-            }
-        }
-    })
 }
 
 /// Common credential/secret filename patterns to flag during a secrets scan.
@@ -2846,8 +2948,182 @@ fn fmt_duration(secs: i32) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
 
-    use super::{colorize_name, resolve_get_dest};
+    use indicatif::ProgressBar;
+
+    use super::fake::{FakeFs, ROOT};
+    use super::ops::ShellEntry;
+    use super::walk::Missed;
+    use super::{colorize_name, download_tree, resolve_get_dest, tree_walk, upload_tree, walk_recursive};
+
+    /// `/a/{x, y/{deep}}`, `/b`, `/c/{z}`: nodes 1 to 7 in that order.
+    fn sample() -> FakeFs {
+        let fs = FakeFs::new(16);
+        let a = fs.dir(ROOT, "a");
+        let _ = fs.file(a, "x", b"x holds more than one read of sixteen bytes");
+        let y = fs.dir(a, "y");
+        let _ = fs.file(y, "deep", b"deep");
+        let _ = fs.file(ROOT, "b", b"");
+        let c = fs.dir(ROOT, "c");
+        let _ = fs.file(c, "z", b"z\n");
+        fs
+    }
+
+    /// Every path a walk of `fs` passes to its filter, in order.
+    async fn walked(fs: &FakeFs) -> (Vec<String>, Missed) {
+        let seen = Mutex::new(Vec::new());
+        let filter = |_: &ShellEntry, path: &str| -> Option<String> {
+            seen.lock().unwrap().push(path.to_owned());
+            None
+        };
+        let missed = walk_recursive(fs, FakeFs::handle(ROOT), "/top".to_owned(), &filter, &ProgressBar::hidden()).await;
+        (seen.into_inner().unwrap(), missed)
+    }
+
+    const DEPTH_FIRST: [&str; 7] = ["/top/a", "/top/a/x", "/top/a/y", "/top/a/y/deep", "/top/b", "/top/c", "/top/c/z"];
+
+    #[tokio::test(start_paused = true)]
+    async fn a_walk_visits_depth_first_in_listing_order() {
+        let fs = sample();
+        let (seen, missed) = walked(&fs).await;
+        assert_eq!(seen, DEPTH_FIRST);
+        assert_eq!(missed.count, 0);
+        assert!(fs.peak.load(Ordering::SeqCst) > 1, "listings overlap");
+        // One listing per directory and nothing else.
+        assert_eq!(fs.calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_order_of_a_walk_holds_when_later_listings_arrive_first() {
+        let fs = sample();
+        fs.slow(1, 90); // a
+        fs.slow(3, 40); // a/y
+        assert_eq!(walked(&fs).await.0, DEPTH_FIRST);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_directory_that_cannot_be_listed_is_counted_and_the_walk_goes_on() {
+        let fs = sample();
+        fs.refuse(3); // a/y
+        let (seen, missed) = walked(&fs).await;
+        assert_eq!(seen, ["/top/a", "/top/a/x", "/top/a/y", "/top/b", "/top/c", "/top/c/z"]);
+        assert_eq!((missed.count, missed.first.as_deref()), (1, Some("/top/a/y: permission denied")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_a_delay_between_calls_a_walk_lists_one_directory_at_a_time() {
+        let fs = sample().paced();
+        assert_eq!(walked(&fs).await.0, DEPTH_FIRST);
+        assert_eq!(fs.peak.load(Ordering::SeqCst), 1);
+    }
+
+    /// What `tree` prints for `fs`, `depth` levels of it.
+    async fn tree(fs: &FakeFs, depth: usize) -> String {
+        colored::control::set_override(false);
+        let mut lines = Vec::new();
+        tree_walk(fs, FakeFs::handle(ROOT), depth, &mut |line| lines.push(line.to_owned())).await;
+        lines.join("\n")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tree_draws_the_listing_order() {
+        let fs = sample();
+        fs.slow(1, 90);
+        let want = ["+-- a", "|   +-- x", "|   \\-- y", "|       \\-- deep", "+-- b", "\\-- c", "    \\-- z"].join("\n");
+        assert_eq!(tree(&fs, 3).await, want);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tree_stops_at_its_depth_and_lists_nothing_below_it() {
+        let fs = sample();
+        assert_eq!(tree(&fs, 1).await, ["+-- a", "+-- b", "\\-- c"].join("\n"));
+        assert_eq!(fs.calls.load(Ordering::SeqCst), 1, "only the top directory is listed");
+        assert_eq!(tree(&fs, 0).await, "");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tree_goes_into_a_directory_listed_without_its_type() {
+        let fs = sample();
+        fs.untyped(6); // c
+        let drawn = tree(&fs, 3).await;
+        assert!(drawn.ends_with("\\-- c\n    \\-- z"), "{drawn}");
+    }
+
+    /// A directory under the system's temporary one, removed when dropped.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("nfswolf-test-{}-{name}", std::process::id()));
+            drop(std::fs::remove_dir_all(&path));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        /// Every file below the directory as `path -> contents`, in path order.
+        fn files(&self) -> Vec<(String, Vec<u8>)> {
+            fn visit(dir: &std::path::Path, shown: &str, out: &mut Vec<(String, Vec<u8>)>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let shown = format!("{shown}/{}", entry.file_name().to_string_lossy());
+                    if entry.path().is_dir() {
+                        visit(&entry.path(), &shown, out);
+                    } else {
+                        out.push((shown, std::fs::read(entry.path()).unwrap()));
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            visit(&self.0, "", &mut out);
+            out.sort();
+            out
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tree_is_downloaded_whole() {
+        let fs = sample();
+        let local = TempDir::new("get-r");
+        let totals = download_tree(&fs, &FakeFs::handle(ROOT), &local.0).await;
+        assert_eq!(local.files(), fs.files());
+        assert_eq!(totals.bytes, fs.files().iter().map(|(_, data)| data.len() as u64).sum::<u64>());
+        assert_eq!(totals.missed.count, 0);
+        assert!(local.0.join("a/y").is_dir());
+    }
+
+    #[tokio::test]
+    async fn what_cannot_be_fetched_is_counted_and_leaves_nothing_behind() {
+        let fs = sample();
+        fs.refuse(2); // a/x
+        fs.refuse(6); // c
+        let local = TempDir::new("get-r-refused");
+        let totals = download_tree(&fs, &FakeFs::handle(ROOT), &local.0).await;
+        assert_eq!(totals.missed.count, 2);
+        let names: Vec<String> = local.files().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["/a/y/deep", "/b"], "no empty file stands in for the one that was refused");
+    }
+
+    #[tokio::test]
+    async fn a_tree_is_uploaded_whole() {
+        let local = TempDir::new("put-r");
+        std::fs::create_dir_all(local.0.join("a/y")).unwrap();
+        std::fs::create_dir_all(local.0.join("empty")).unwrap();
+        std::fs::write(local.0.join("a/x"), b"x holds more than one write of sixteen bytes").unwrap();
+        std::fs::write(local.0.join("a/y/deep"), b"deep").unwrap();
+        std::fs::write(local.0.join("b"), b"").unwrap();
+        let fs = FakeFs::new(16);
+        let totals = upload_tree(&fs, &local.0, FakeFs::handle(ROOT)).await;
+        assert_eq!(fs.files(), local.files());
+        assert_eq!((totals.bytes, totals.missed.count), (48, 0));
+    }
 
     fn dest(remote: &str, local: &str, local_is_dir: bool) -> Option<PathBuf> {
         resolve_get_dest(remote, local, local_is_dir)

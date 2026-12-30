@@ -129,6 +129,12 @@ impl PooledTransport {
         &self.credential
     }
 
+    /// Whether a delay is configured before every call (`--delay`,
+    /// `--jitter`).
+    pub(crate) fn paced(&self) -> bool {
+        self.stealth.is_active()
+    }
+
     /// Derive a transport identical to this one but under a different identity.
     ///
     /// `uid` and `gid` are part of the pool key, so the derived transport draws

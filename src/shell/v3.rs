@@ -205,6 +205,10 @@ impl ShellOps for V3Ops {
         Ok(WriteReply { count: ack.count, stable, verifier: Some(ack.verifier) })
     }
 
+    fn paced(&self) -> bool {
+        self.nfs3.transport().paced()
+    }
+
     async fn io_sizes(&self, fh: &ShellHandle) -> IoSizes {
         if let Some(sizes) = self.io_sizes.get() {
             return *sizes;

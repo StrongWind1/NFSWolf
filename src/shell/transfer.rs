@@ -15,14 +15,17 @@
 //!   sec. 3.3.7 and 3.3.21, RFC 7530 sec. 16.36) moves that cost to a single
 //!   COMMIT, and the write verifiers prove nothing was lost in between.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::io::Read as _;
+use std::path::Path;
 use std::pin::Pin;
-use std::task::Poll;
+use std::task::{Context, Poll};
 
 use indicatif::ProgressBar;
 use tokio::sync::Semaphore;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{Receiver, Sender};
 
 use super::ops::{READ_ALL_MAX, ReadReply, ShellHandle, ShellOps, WriteReply};
 
@@ -50,34 +53,32 @@ pub(crate) fn pipeline_depth(chunk: u32) -> usize {
     usize::try_from(wanted).unwrap_or(MAX_PIPELINE_DEPTH).clamp(MIN_PIPELINE_DEPTH, MAX_PIPELINE_DEPTH)
 }
 
+/// [`pipeline_depth`] for `ops`: one call at a time when a delay between
+/// calls is configured.
+fn depth_for<O: ShellOps>(ops: &O, chunk: u32) -> usize {
+    if ops.paced() { 1 } else { pipeline_depth(chunk) }
+}
+
+/// Calls a tree command (`find`, `grep -r`, `get -r`) keeps in flight: as
+/// many as the pool keeps connections for, or one when a delay between
+/// calls is configured.
+pub(crate) fn calls_in_flight<O: ShellOps>(ops: &O) -> usize {
+    if ops.paced() { 1 } else { MAX_PIPELINE_DEPTH }
+}
+
 /// How many decoded chunks may queue for the local writer before the
 /// transfer waits for it.
 pub(crate) const SINK_QUEUE: usize = MAX_PIPELINE_DEPTH;
 
-/// A cap on READ and WRITE calls in flight, shared by every file of one
-/// transfer.
+/// A cap on calls in flight, shared by everything one command has going.
 ///
 /// A single file stays within [`pipeline_depth`] on its own, but a recursive
-/// transfer moves several files at once, and their calls together must stay
-/// within the pool's idle connections or the surplus is closed and reopened.
-/// Every READ and WRITE takes a permit for exactly as long as it is in flight,
-/// never while waiting on another, so permits cannot deadlock.
+/// transfer moves several files at once and lists directories meanwhile, and
+/// their calls together must stay within the pool's idle connections or the
+/// surplus is closed and reopened. A call takes a permit for exactly as long
+/// as it is in flight, never while waiting on another, so permits cannot
+/// deadlock.
 pub(crate) type Budget = Semaphore;
-
-/// Files a recursive `get -r` or `put -r` moves at once.
-///
-/// Small files are mostly round trips -- a LOOKUP or CREATE, then a READ or
-/// a WRITE -- so overlapping several hides the latency.
-pub(crate) const TREE_PARALLEL_FILES: usize = 8;
-
-/// A budget for a recursive transfer.
-///
-/// Leaves room within the pool's [`MAX_PIPELINE_DEPTH`] idle connections for
-/// the LOOKUP or CREATE each of the [`TREE_PARALLEL_FILES`] files may have in
-/// flight alongside the READs and WRITEs.
-pub(crate) fn tree_budget() -> Budget {
-    Semaphore::new(MAX_PIPELINE_DEPTH - TREE_PARALLEL_FILES)
-}
 
 /// A budget for one file: as many calls as any window would issue.
 pub(crate) fn single_file_budget() -> Budget {
@@ -85,29 +86,11 @@ pub(crate) fn single_file_budget() -> Budget {
 }
 
 /// Run `call` holding one permit of `budget`.
-async fn limited<T>(budget: &Budget, call: impl Future<Output = T>) -> T {
+pub(crate) async fn limited<T>(budget: &Budget, call: impl Future<Output = T>) -> T {
     // The semaphore is never closed, so `acquire` cannot fail; if it somehow
     // did, running unthrottled is still correct.
     let _permit = budget.acquire().await.ok();
     call.await
-}
-
-/// Run `jobs` with up to `depth` at once and return their outputs in order.
-pub(crate) async fn run_concurrently<T>(depth: usize, jobs: impl IntoIterator<Item = impl Future<Output = T> + Send + '_>) -> Vec<T> {
-    let mut window = Window::new();
-    let mut outputs = Vec::new();
-    for job in jobs {
-        if window.len() >= depth.max(1)
-            && let Some(output) = window.next().await
-        {
-            outputs.push(output);
-        }
-        window.push(job);
-    }
-    while let Some(output) = window.next().await {
-        outputs.push(output);
-    }
-    outputs
 }
 
 /// One in-flight call and, once it has finished, its output.
@@ -138,17 +121,34 @@ impl<'a, T> Window<'a, T> {
         self.slots.push_back(Slot { future: Some(Box::pin(future)), output: None });
     }
 
+    /// Poll every unfinished future once, keeping what finishes.
+    fn poll_all(&mut self, cx: &mut Context<'_>) {
+        for slot in &mut self.slots {
+            if let Some(future) = slot.future.as_mut()
+                && let Poll::Ready(output) = future.as_mut().poll(cx)
+            {
+                slot.output = Some(output);
+                slot.future = None;
+            }
+        }
+    }
+
+    /// Run `work` to its end, keeping the calls in flight moving meanwhile:
+    /// a call left unpolled would run into its deadline with the reply
+    /// sitting unread.
+    async fn alongside<R>(&mut self, work: impl Future<Output = R>) -> R {
+        let mut work = std::pin::pin!(work);
+        poll_fn(|cx| {
+            self.poll_all(cx);
+            work.as_mut().poll(cx)
+        })
+        .await
+    }
+
     /// The oldest future's output, once it is ready; `None` when empty.
     pub(crate) async fn next(&mut self) -> Option<T> {
         poll_fn(|cx| {
-            for slot in &mut self.slots {
-                if let Some(future) = slot.future.as_mut()
-                    && let Poll::Ready(output) = future.as_mut().poll(cx)
-                {
-                    slot.output = Some(output);
-                    slot.future = None;
-                }
-            }
+            self.poll_all(cx);
             if let Some(output) = self.slots.front_mut().and_then(|slot| slot.output.take()) {
                 // The slot is spent: its future finished and its output was taken.
                 drop(self.slots.pop_front());
@@ -186,14 +186,22 @@ impl<'a, T> Window<'a, T> {
 /// once more than `limit` bytes have arrived. See [`stream_limit`].
 pub(crate) async fn download<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, limit: u64, out: &Sender<Vec<u8>>, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
     let chunk = ops.io_sizes(fh).await.read;
-    let depth = pipeline_depth(chunk);
-    tracing::debug!(chunk, size_hint, depth, "download");
-    let mut delivered = 0u64;
-
     // The first READ goes alone: if the caller's identity is refused, the
     // credential ladder runs once and caches the identity that works, instead
     // of every parallel read walking it at the same time.
     let first = limited(budget, ops.read_at(fh, 0, chunk)).await?;
+    download_rest(ops, fh, chunk, first, size_hint, limit, out, progress, budget).await
+}
+
+/// [`download`] from its first reply on: `first` is what a READ of `chunk`
+/// bytes at offset 0 returned.
+///
+/// For a caller that has to look at the start of a file before deciding to
+/// read the rest.
+pub(crate) async fn download_rest<O: ShellOps>(ops: &O, fh: &ShellHandle, chunk: u32, first: ReadReply, size_hint: u64, limit: u64, out: &Sender<Vec<u8>>, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
+    let depth = depth_for(ops, chunk);
+    tracing::debug!(chunk, size_hint, depth, "download");
+    let mut delivered = 0u64;
     let mut done = accept(ops, fh, 0, chunk, first, &mut delivered, out, budget).await?;
     report(progress, delivered);
 
@@ -292,31 +300,127 @@ fn report(progress: Option<&ProgressBar>, position: u64) {
     }
 }
 
-/// Write `data` to `fh` starting at `start_offset`. Returns the bytes
+/// Where an upload's bytes come from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Upload<'d> {
+    /// Bytes already in memory.
+    Bytes(&'d [u8]),
+    /// A local file, `len` bytes long when it was last looked at, read as it
+    /// is sent: memory does not grow with the file.
+    File { path: &'d Path, len: u64 },
+}
+
+impl<'d> Upload<'d> {
+    const fn len(&self) -> u64 {
+        match self {
+            Self::Bytes(data) => data.len() as u64,
+            Self::File { len, .. } => *len,
+        }
+    }
+
+    /// One pass over the bytes, in pieces of `chunk`.
+    fn pieces(&self, chunk: usize) -> anyhow::Result<Pieces<'d>> {
+        match *self {
+            Self::Bytes(data) => Ok(Pieces::Memory(data)),
+            Self::File { path, len } => {
+                let mut file = std::fs::File::open(path).map_err(|e| anyhow::anyhow!("open {}: {e}", path.display()))?;
+                if len <= chunk as u64 {
+                    // One WRITE's worth, most files of a tree: read here,
+                    // with no reader thread to wait for.
+                    let mut data = Vec::new();
+                    let _ = file.read_to_end(&mut data).map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))?;
+                    return Ok(Pieces::Whole(Some(data)));
+                }
+                // Read on a blocking thread so the disk overlaps the WRITEs
+                // in flight; a full channel holds the reader back.
+                let (tx, rx) = tokio::sync::mpsc::channel(SINK_QUEUE);
+                drop(tokio::task::spawn_blocking(move || read_pieces(file, chunk, &tx)));
+                Ok(Pieces::Reader(rx))
+            },
+        }
+    }
+}
+
+/// Read `file` to its end in pieces of `chunk`, sending each to `tx`.
+fn read_pieces(file: std::fs::File, chunk: usize, tx: &Sender<std::io::Result<Vec<u8>>>) {
+    let mut file = file;
+    loop {
+        let mut piece = Vec::with_capacity(chunk);
+        let sent = match (&mut file).take(chunk as u64).read_to_end(&mut piece) {
+            Ok(0) => return,
+            Ok(_) => tx.blocking_send(Ok(piece)),
+            Err(e) => {
+                drop(tx.blocking_send(Err(e)));
+                return;
+            },
+        };
+        // The upload has ended early: nothing is waiting for the rest.
+        if sent.is_err() {
+            return;
+        }
+    }
+}
+
+/// One pass over an upload's bytes.
+enum Pieces<'d> {
+    /// What is left of bytes in memory.
+    Memory(&'d [u8]),
+    /// A small file read in one go, until it has been handed over.
+    Whole(Option<Vec<u8>>),
+    /// A file being read by a thread.
+    Reader(Receiver<std::io::Result<Vec<u8>>>),
+}
+
+impl<'d> Pieces<'d> {
+    /// The next piece, at most `chunk` bytes; `None` at the end.
+    async fn next(&mut self, chunk: usize) -> anyhow::Result<Option<Cow<'d, [u8]>>> {
+        match self {
+            Self::Memory(data) => {
+                if data.is_empty() {
+                    return Ok(None);
+                }
+                let (piece, rest) = data.split_at_checked(chunk).unwrap_or((data, &[]));
+                *data = rest;
+                Ok(Some(Cow::Borrowed(piece)))
+            },
+            Self::Whole(data) => Ok(data.take().filter(|data| !data.is_empty()).map(Cow::Owned)),
+            Self::Reader(rx) => match rx.recv().await {
+                Some(Ok(piece)) => Ok(Some(Cow::Owned(piece))),
+                Some(Err(e)) => Err(anyhow::anyhow!("read: {e}")),
+                None => Ok(None),
+            },
+        }
+    }
+}
+
+/// Write `what` to `fh` starting at `start_offset`. Returns the bytes
 /// written.
 ///
 /// Writes go out `UNSTABLE`, several at once, then one COMMIT makes them
-/// durable; data that fits in a single WRITE is written durably instead. Each WRITE and the COMMIT return the server's write verifier; if
-/// they do not all match, the server restarted in between and may have lost
-/// cached data, so everything is written again durably. Versions without
-/// unstable writes (NFSv2) write durably from the start.
-pub(crate) async fn upload<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_offset: u64, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
+/// durable; data that fits in a single WRITE is written durably instead.
+/// Each WRITE and the COMMIT return the server's write verifier; if they do
+/// not all match, the server restarted in between and may have lost cached
+/// data, so everything is written again durably. Versions without unstable
+/// writes (NFSv2) write durably from the start.
+pub(crate) async fn upload<O: ShellOps>(ops: &O, fh: &ShellHandle, what: Upload<'_>, start_offset: u64, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<u64> {
     let chunk = usize::try_from(ops.io_sizes(fh).await.write).unwrap_or(usize::MAX).max(1);
-    tracing::debug!(chunk, len = data.len(), depth = pipeline_depth(u32::try_from(chunk).unwrap_or(u32::MAX)), "upload");
+    tracing::debug!(chunk, len = what.len(), depth = depth_for(ops, u32::try_from(chunk).unwrap_or(u32::MAX)), "upload");
     // One WRITE's worth goes out durably: FILE_SYNC costs the server one
     // sync either way, and skips the COMMIT round trip an unstable write
     // would need -- which, across a tree of small files, is one round trip
     // per file.
-    let stability = if data.len() <= chunk { Stability::Stable } else { Stability::Unstable };
-    let verifiers = write_all(ops, fh, data, start_offset, chunk, stability, progress, budget).await?;
+    let stability = if what.len() <= chunk as u64 { Stability::Stable } else { Stability::Unstable };
+    let mut pieces = what.pieces(chunk)?;
+    let (verifiers, sent) = write_all(ops, fh, &mut pieces, start_offset, chunk, stability, progress, budget).await?;
     if let Some(written) = verifiers {
         let committed = ops.write_verifier(fh).await?;
         if !written.matches(committed) {
             tracing::warn!("write verifier changed during upload (server restart); rewriting durably");
-            let _ = write_all(ops, fh, data, start_offset, chunk, Stability::Stable, progress, budget).await?;
+            let mut again = what.pieces(chunk)?;
+            let _ = write_all(ops, fh, &mut again, start_offset, chunk, Stability::Stable, progress, budget).await?;
         }
     }
-    Ok(data.len() as u64)
+    Ok(sent)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,10 +445,10 @@ impl Verifiers {
     }
 }
 
-/// Write all of `data` in `chunk`-sized pieces with up to
-/// [`pipeline_depth`] in flight. Returns the verifiers of the writes the server left unstable,
-/// or `None` when every byte is already durable.
-async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_offset: u64, chunk: usize, stability: Stability, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<Option<Verifiers>> {
+/// Write every piece of `pieces` with up to [`pipeline_depth`] WRITEs in
+/// flight. Returns the verifiers of the writes the server left unstable, or
+/// `None` when every byte is already durable, and the bytes written.
+async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, pieces: &mut Pieces<'_>, start_offset: u64, chunk: usize, stability: Stability, progress: Option<&ProgressBar>, budget: &Budget) -> anyhow::Result<(Option<Verifiers>, u64)> {
     let mut verifiers: Option<Verifiers> = None;
     let mut record = |reply: &WriteReply| {
         if reply.stable {
@@ -357,23 +461,35 @@ async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_of
         }
     };
 
-    let depth = pipeline_depth(u32::try_from(chunk).unwrap_or(u32::MAX));
+    let depth = depth_for(ops, u32::try_from(chunk).unwrap_or(u32::MAX));
     let mut window = Window::new();
-    let mut issued = 0usize;
-    let mut written = 0usize;
-    while written < data.len() {
-        while window.len() < depth && issued < data.len() {
-            let end = issued.saturating_add(chunk).min(data.len());
-            let piece = data.get(issued..end).unwrap_or_default();
-            let at = issued;
-            window.push(async move { (at, piece.len(), limited(budget, write_one(ops, fh, start_offset.saturating_add(at as u64), piece, stability)).await) });
-            issued = end;
+    let mut issued = 0u64;
+    let mut more = true;
+    loop {
+        while more && window.len() < depth {
+            // The next piece may have to come off a disk: the WRITEs in
+            // flight are kept moving while it does.
+            match window.alongside(pieces.next(chunk)).await {
+                Ok(Some(piece)) => {
+                    let offset = start_offset.saturating_add(issued);
+                    issued = issued.saturating_add(piece.len() as u64);
+                    window.push(async move {
+                        let reply = limited(budget, write_one(ops, fh, offset, &piece, stability)).await;
+                        (offset, piece, reply)
+                    });
+                },
+                Ok(None) => more = false,
+                Err(e) => {
+                    window.drain().await;
+                    return Err(e);
+                },
+            }
         }
-        let Some((at, len, reply)) = window.next().await else { break };
+        let Some((offset, piece, reply)) = window.next().await else { break };
         let outcome = match reply {
             Ok(reply) => {
                 record(&reply);
-                finish_short_write(ops, fh, data, start_offset, (at, len), &reply, stability, &mut record, budget).await
+                finish_short_write(ops, fh, &piece, offset, &reply, stability, &mut record, budget).await
             },
             Err(e) => Err(e),
         };
@@ -381,11 +497,9 @@ async fn write_all<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_of
             window.drain().await;
             return Err(e);
         }
-        written = at.saturating_add(len);
-        report(progress, written as u64);
+        report(progress, offset.saturating_sub(start_offset).saturating_add(piece.len() as u64));
     }
-    window.drain().await;
-    Ok(verifiers)
+    Ok((verifiers, issued))
 }
 
 async fn write_one<O: ShellOps>(ops: &O, fh: &ShellHandle, offset: u64, piece: &[u8], stability: Stability) -> anyhow::Result<WriteReply> {
@@ -395,24 +509,20 @@ async fn write_one<O: ShellOps>(ops: &O, fh: &ShellHandle, offset: u64, piece: &
     }
 }
 
-/// After the WRITE of `data[at..at + len]` returned `reply`, write whatever
-/// tail of that piece it did not accept. A short write is legal (RFC 1813
+/// After the WRITE of `piece` at `offset` returned `reply`, write whatever
+/// tail of the piece it did not accept. A short write is legal (RFC 1813
 /// sec. 3.3.7); a write that accepts nothing is an error, since retrying it
 /// would loop forever.
-async fn finish_short_write<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_offset: u64, (at, len): (usize, usize), reply: &WriteReply, stability: Stability, record: &mut impl FnMut(&WriteReply), budget: &Budget) -> anyhow::Result<()> {
-    let end = at.saturating_add(len);
-    let mut pos = at;
-    let mut accepted = usize::try_from(reply.count).unwrap_or(usize::MAX).min(len);
+async fn finish_short_write<O: ShellOps>(ops: &O, fh: &ShellHandle, piece: &[u8], offset: u64, reply: &WriteReply, stability: Stability, record: &mut impl FnMut(&WriteReply), budget: &Budget) -> anyhow::Result<()> {
+    let mut pos = 0usize;
+    let mut accepted = usize::try_from(reply.count).unwrap_or(usize::MAX).min(piece.len());
     loop {
         if accepted == 0 {
-            anyhow::bail!("WRITE at {}: server acknowledged 0 bytes (no progress)", start_offset.saturating_add(pos as u64));
+            anyhow::bail!("WRITE at {}: server acknowledged 0 bytes (no progress)", offset.saturating_add(pos as u64));
         }
         pos = pos.saturating_add(accepted);
-        if pos >= end {
-            return Ok(());
-        }
-        let rest = data.get(pos..end).unwrap_or_default();
-        let retry = limited(budget, write_one(ops, fh, start_offset.saturating_add(pos as u64), rest, stability)).await?;
+        let Some(rest) = piece.get(pos..).filter(|rest| !rest.is_empty()) else { return Ok(()) };
+        let retry = limited(budget, write_one(ops, fh, offset.saturating_add(pos as u64), rest, stability)).await?;
         record(&retry);
         accepted = usize::try_from(retry.count).unwrap_or(usize::MAX).min(rest.len());
     }
@@ -446,11 +556,13 @@ mod tests {
         /// Whether the server "restarts" before the first COMMIT, losing what
         /// was written unstably and changing its write verifier.
         restart_before_commit: bool,
+        /// Whether a delay between calls is configured.
+        paced: bool,
     }
 
     impl Behaviour {
         const fn nfs3() -> Self {
-            Self { latency: Duration::from_millis(2), sizes: IoSizes { read: 65_536, write: 65_536 }, max_reply: usize::MAX, eof_flag: true, unstable: true, restart_before_commit: false }
+            Self { latency: Duration::from_millis(2), sizes: IoSizes { read: 65_536, write: 65_536 }, max_reply: usize::MAX, eof_flag: true, unstable: true, restart_before_commit: false, paced: false }
         }
 
         /// NFSv2: 8 KiB transfers, no unstable writes.
@@ -572,6 +684,10 @@ mod tests {
 
         fn io_sizes(&self, _fh: &ShellHandle) -> impl Future<Output = IoSizes> {
             std::future::ready(self.behaviour.sizes)
+        }
+
+        fn paced(&self) -> bool {
+            self.behaviour.paced
         }
 
         fn lookup(&self, _dir: &ShellHandle, _name: &[u8]) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
@@ -760,7 +876,7 @@ mod tests {
         // More chunks than the window holds, so the window fills.
         let data = pattern(2_097_153);
         let ops = FakeOps::new(Behaviour::nfs3(), Vec::new());
-        assert_eq!(upload(&ops, &fh(), &data, 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
+        assert_eq!(upload(&ops, &fh(), Upload::Bytes(&data), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
         assert_eq!(ops.contents(), data);
         assert_eq!(ops.commits.load(Ordering::SeqCst), 1);
         assert_eq!(ops.stable_writes.load(Ordering::SeqCst), 0, "no FILE_SYNC write when the verifiers agree");
@@ -774,7 +890,7 @@ mod tests {
     async fn upload_rewrites_durably_when_the_server_restarts() {
         let data = pattern(300_000);
         let ops = FakeOps::new(Behaviour { restart_before_commit: true, ..Behaviour::nfs3() }, Vec::new());
-        assert_eq!(upload(&ops, &fh(), &data, 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
+        assert_eq!(upload(&ops, &fh(), Upload::Bytes(&data), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
         assert_eq!(ops.contents(), data, "the rewrite must restore what the restart lost");
         assert!(ops.stable_writes.load(Ordering::SeqCst) >= 300_000 / 65_536);
     }
@@ -783,14 +899,14 @@ mod tests {
     async fn upload_resends_after_short_writes() {
         let data = pattern(250_000);
         let ops = FakeOps::new(Behaviour { max_reply: 10_000, ..Behaviour::nfs3() }, Vec::new());
-        assert_eq!(upload(&ops, &fh(), &data, 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
+        assert_eq!(upload(&ops, &fh(), Upload::Bytes(&data), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
         assert_eq!(ops.contents(), data);
     }
 
     #[tokio::test]
     async fn upload_fails_when_a_write_makes_no_progress() {
         let ops = FakeOps::new(Behaviour { max_reply: 0, ..Behaviour::nfs3() }, Vec::new());
-        let err = upload(&ops, &fh(), &pattern(100_000), 0, None, &single_file_budget()).await.expect_err("no progress");
+        let err = upload(&ops, &fh(), Upload::Bytes(&pattern(100_000)), 0, None, &single_file_budget()).await.expect_err("no progress");
         assert!(err.to_string().contains("acknowledged 0 bytes"), "{err}");
     }
 
@@ -800,7 +916,7 @@ mod tests {
     async fn nfs2_upload_writes_durably_without_commit() {
         let data = pattern(200_000);
         let ops = FakeOps::new(Behaviour::nfs2(), Vec::new());
-        assert_eq!(upload(&ops, &fh(), &data, 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
+        assert_eq!(upload(&ops, &fh(), Upload::Bytes(&data), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
         assert_eq!(ops.contents(), data);
         assert_eq!(ops.commits.load(Ordering::SeqCst), 0);
         assert_eq!(ops.peak.load(Ordering::SeqCst), MAX_PIPELINE_DEPTH);
@@ -811,42 +927,107 @@ mod tests {
     async fn small_upload_writes_durably_without_commit() {
         let data = pattern(65_536);
         let ops = FakeOps::new(Behaviour::nfs3(), Vec::new());
-        assert_eq!(upload(&ops, &fh(), &data, 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
+        assert_eq!(upload(&ops, &fh(), Upload::Bytes(&data), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
         assert_eq!(ops.contents(), data);
         assert_eq!(ops.commits.load(Ordering::SeqCst), 0);
         assert_eq!(ops.stable_writes.load(Ordering::SeqCst), 1);
     }
 
+    /// A local file of `data`, removed when dropped.
+    struct TempFile(std::path::PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, data: &[u8]) -> Self {
+            let path = std::env::temp_dir().join(format!("nfswolf-test-{}-{name}", std::process::id()));
+            std::fs::write(&path, data).expect("write the local file");
+            Self(path)
+        }
+
+        fn upload(&self) -> Upload<'_> {
+            Upload::File { path: &self.0, len: std::fs::metadata(&self.0).expect("stat").len() }
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            drop(std::fs::remove_file(&self.0));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_file_is_sent_as_it_is_read() {
+        // Longer than the reader's queue and the window together, with a
+        // last piece that is not a whole one.
+        let data = pattern(65_536 * 40 + 123);
+        let local = TempFile::new("large", &data);
+        let ops = FakeOps::new(Behaviour::nfs3(), Vec::new());
+        assert_eq!(upload(&ops, &fh(), local.upload(), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
+        assert_eq!(ops.contents(), data);
+        assert_eq!(ops.commits.load(Ordering::SeqCst), 1);
+        assert_eq!(ops.peak.load(Ordering::SeqCst), pipeline_depth(65_536), "writes must overlap");
+    }
+
+    #[tokio::test]
+    async fn a_small_local_file_goes_in_one_durable_write() {
+        let data = pattern(9000);
+        let local = TempFile::new("small", &data);
+        let ops = FakeOps::new(Behaviour::nfs3(), Vec::new());
+        assert_eq!(upload(&ops, &fh(), local.upload(), 0, None, &single_file_budget()).await.expect("upload"), 9000);
+        assert_eq!(ops.contents(), data);
+        assert_eq!((ops.stable_writes.load(Ordering::SeqCst), ops.commits.load(Ordering::SeqCst)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_empty_local_file_sends_nothing() {
+        let local = TempFile::new("empty", &[]);
+        let ops = FakeOps::new(Behaviour::nfs3(), Vec::new());
+        assert_eq!(upload(&ops, &fh(), local.upload(), 0, None, &single_file_budget()).await.expect("upload"), 0);
+        assert_eq!(ops.peak.load(Ordering::SeqCst), 0, "no WRITE for no bytes");
+    }
+
+    #[tokio::test]
+    async fn a_local_file_is_read_again_when_the_server_restarts() {
+        let data = pattern(65_536 * 5 + 1);
+        let local = TempFile::new("restart", &data);
+        let ops = FakeOps::new(Behaviour { restart_before_commit: true, ..Behaviour::nfs3() }, Vec::new());
+        assert_eq!(upload(&ops, &fh(), local.upload(), 0, None, &single_file_budget()).await.expect("upload"), data.len() as u64);
+        assert_eq!(ops.contents(), data, "everything was written again after the restart");
+    }
+
+    #[tokio::test]
+    async fn a_local_file_that_is_gone_fails_before_any_write() {
+        let ops = FakeOps::new(Behaviour::nfs3(), Vec::new());
+        let missing = std::env::temp_dir().join(format!("nfswolf-test-{}-missing", std::process::id()));
+        let err = upload(&ops, &fh(), Upload::File { path: &missing, len: 1 << 20 }, 0, None, &single_file_budget()).await.expect_err("no file");
+        assert!(err.to_string().contains("open"), "{err}");
+        assert_eq!(ops.peak.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn with_a_delay_between_calls_one_call_is_in_flight() {
+        let paced = Behaviour { paced: true, ..Behaviour::nfs3() };
+        let want = pattern(65_536 * 6);
+        let ops = FakeOps::new(paced, want.clone());
+        assert_eq!(fetch(&ops, want.len() as u64).await, want);
+        assert_eq!(ops.peak.load(Ordering::SeqCst), 1, "reads must not overlap");
+
+        let ops = FakeOps::new(paced, Vec::new());
+        let _ = upload(&ops, &fh(), Upload::Bytes(&want), 0, None, &single_file_budget()).await.expect("upload");
+        assert_eq!(ops.contents(), want);
+        assert_eq!(ops.peak.load(Ordering::SeqCst), 1, "writes must not overlap");
+        assert_eq!(calls_in_flight(&ops), 1);
+        assert_eq!(calls_in_flight(&FakeOps::new(Behaviour::nfs3(), Vec::new())), MAX_PIPELINE_DEPTH);
+    }
+
     #[tokio::test]
     async fn upload_at_an_offset_appends() {
         let ops = FakeOps::new(Behaviour::nfs3(), b"head".to_vec());
-        let _ = upload(&ops, &fh(), b"tail", 4, None, &single_file_budget()).await.expect("upload");
+        let _ = upload(&ops, &fh(), Upload::Bytes(b"tail"), 4, None, &single_file_budget()).await.expect("upload");
         assert_eq!(ops.contents(), b"headtail");
     }
 
     /// Outputs come back in submission order even when later jobs finish
     /// first, and no more than `depth` jobs run at once.
-    #[tokio::test]
-    async fn run_concurrently_keeps_order_and_limit() {
-        let running = AtomicUsize::new(0);
-        let peak = AtomicUsize::new(0);
-        let jobs = (0..10u64).map(|i| {
-            let (running, peak) = (&running, &peak);
-            async move {
-                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = peak.fetch_max(now, Ordering::SeqCst);
-                // Later jobs sleep less, so they would finish first.
-                tokio::time::sleep(Duration::from_millis(10 - i)).await;
-                let _ = running.fetch_sub(1, Ordering::SeqCst);
-                i
-            }
-        });
-        assert_eq!(run_concurrently(3, jobs).await, (0..10).collect::<Vec<_>>());
-        assert_eq!(peak.load(Ordering::SeqCst), 3);
-    }
-
-    /// A transfer stops once more than `limit` bytes arrive, and the limit for
-    /// a streamed `get` follows the file's size rather than the in-memory cap.
     #[tokio::test]
     async fn download_stops_past_its_limit() {
         let want = pattern(500_000);

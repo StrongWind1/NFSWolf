@@ -546,6 +546,10 @@ impl ShellOps for V4Ops {
         self.write_v4(fh, offset, data, StableHow4::Unstable).await
     }
 
+    fn paced(&self) -> bool {
+        self.client.transport().paced()
+    }
+
     async fn io_sizes(&self, fh: &ShellHandle) -> IoSizes {
         if let Some(sizes) = self.io_sizes.get() {
             return *sizes;

@@ -203,6 +203,10 @@ impl ShellOps for V2Ops {
         Ok(u32::try_from(data.len()).unwrap_or(u32::MAX))
     }
 
+    fn paced(&self) -> bool {
+        self.client.transport().paced()
+    }
+
     fn io_sizes(&self, _fh: &ShellHandle) -> impl Future<Output = IoSizes> {
         std::future::ready(IoSizes { read: NFS2_MAXDATA, write: NFS2_MAXDATA })
     }
@@ -724,7 +728,7 @@ mod wire_tests {
 
     async fn upload(ops: &V2Ops, data: &[u8], budget: &Semaphore) -> Duration {
         let started = Instant::now();
-        let _ = transfer::upload(ops, &ShellHandle(vec![0; FHSIZE]), data, 0, None, budget).await.expect("upload");
+        let _ = transfer::upload(ops, &ShellHandle(vec![0; FHSIZE]), transfer::Upload::Bytes(data), 0, None, budget).await.expect("upload");
         started.elapsed()
     }
 
