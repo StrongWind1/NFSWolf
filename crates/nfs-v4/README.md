@@ -210,6 +210,7 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 |------|-------------|
 | `Nfs4FileInfo` | Domain-level file attributes, each an `Option` (type, size, mode, `owner` / `owner_group` strings, link count, fileid, fsid, change, times) |
 | `Nfs4DirEntry` | Directory entry: `name` (text for display) and `raw_name` (the bytes as sent), cookie, optional file handle, optional `Nfs4FileInfo` |
+| `DirListing` | A directory with what a listing shows around it, from `Nfs4Client::list_dir_around`: the entries, the directory's own attributes and its parent's handle and attributes, in one COMPOUND when the directory fits in a page. The caller chooses the `READDIR` page size; in a session it is kept under the session's reply limit |
 | `Nfs4FileType` | File type enum (Regular, Directory, Symlink, BlockDev, CharDev, Socket, Fifo, NamedAttr, AttrDir) |
 | `ChangeInfo4` | Change info (before/after change IDs, atomicity flag) |
 

@@ -201,7 +201,7 @@ These flags insert delays between RPC calls to reduce traffic volume and make th
 
 ### `--delay <MS>`
 
-Fixed delay in milliseconds inserted before each RPC call.
+Fixed delay in milliseconds inserted before each RPC call. While a delay or jitter is set, the shell's tree commands and file transfers make one call at a time instead of keeping several in flight, so the delay is the spacing between requests on the wire.
 
 ```bash
 # 200ms between every RPC call

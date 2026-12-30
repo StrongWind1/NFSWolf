@@ -9,16 +9,21 @@ use crate::proto::nfs2::{Nfs2Client, PooledNfs2 as _};
 use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
+use super::transfer;
 
 /// NFSv2 backend wrapping a `Nfs2Client` over `PooledTransport`.
 pub(crate) struct V2Ops {
     client: Arc<Nfs2Client>,
     cred_cache: CredCache,
+    /// The LOOKUPs in flight that complete listings: NFSv2 has no
+    /// READDIRPLUS, so every entry of every listing costs one.
+    lookups: transfer::Budget,
 }
 
 impl V2Ops {
     pub(crate) fn new(client: Arc<Nfs2Client>) -> Self {
-        Self { client, cred_cache: CredCache::new() }
+        let lookups = transfer::per_entry_budget(client.transport().paced());
+        Self { client, cred_cache: CredCache::new(), lookups }
     }
 
     /// The pooled client re-keyed to `id` (UID, primary GID, supplementary groups).
@@ -167,7 +172,7 @@ impl ShellOps for V2Ops {
             |id| {
                 let c = self.make_v2(&id);
                 let fh = v2dir;
-                async move { list_dir_v2(&c, &fh).await }
+                async move { list_dir_v2(&c, &fh, &self.lookups).await }
             },
             "NFS2ERR_ACCES: cannot list directory (exhausted credential ladder)",
         )
@@ -201,6 +206,14 @@ impl ShellOps for V2Ops {
         // NFSv2 WRITE returns attrs we don't use; errors propagate via ?.
         let _ = self.client.write(&to_v2_fh(fh), v2_offset(offset)?, data.to_vec()).await.map_err(|e| v2err_to_anyhow(&e))?;
         Ok(u32::try_from(data.len()).unwrap_or(u32::MAX))
+    }
+
+    fn paced(&self) -> bool {
+        self.client.transport().paced()
+    }
+
+    fn round_trip(&self) -> Option<std::time::Duration> {
+        self.client.transport().round_trip()
     }
 
     fn io_sizes(&self, _fh: &ShellHandle) -> impl Future<Output = IoSizes> {
@@ -405,14 +418,21 @@ async fn getattr_owner_v2(client: &Nfs2Client, fh: &Nfs2FileHandle) -> Option<((
 /// and nothing else (RFC 1094 sec. 2.2.17).
 const MAX_DIR_ENTRIES: usize = 100_000;
 
-async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Result<Vec<ShellEntry>> {
+async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle, lookups: &transfer::Budget) -> anyhow::Result<Vec<ShellEntry>> {
     let listing = client.list_dir(dir, MAX_DIR_ENTRIES).await.map_err(|e| v2err_to_anyhow(&e))?;
     if listing.truncated {
         tracing::warn!(entries = listing.entries.len(), "directory listing ended before the server said it was complete");
     }
+    // One LOOKUP per entry, several in flight: one after another, a
+    // directory costs a round trip for every name in it.
+    let mut calls = Vec::with_capacity(listing.entries.len());
+    for e in &listing.entries {
+        calls.push(transfer::limited(lookups, client.lookup(dir, &e.name)));
+    }
+    let looked_up = transfer::run_concurrently(transfer::MAX_PIPELINE_DEPTH, calls).await;
     let mut result = Vec::with_capacity(listing.entries.len());
-    for e in listing.entries {
-        let (info, handle) = match client.lookup(dir, &e.name).await {
+    for (e, found) in listing.entries.into_iter().zip(looked_up) {
+        let (info, handle) = match found {
             Ok((fh, attrs)) => (Some(v2_info(&attrs)), Some(from_v2_fh(&fh))),
             Err(_) => (None, None),
         };
@@ -591,6 +611,9 @@ mod wire_tests {
     /// Delay on every call: a LAN-scale round trip.
     const LATENCY: Duration = Duration::from_millis(1);
 
+    /// Names in the fake server's one directory.
+    const LISTED: u32 = 40;
+
     fn attrs(size: usize) -> Nfs2FileAttr {
         let t = Timeval { seconds: 0, useconds: 0 };
         Nfs2FileAttr { ftype: FType::Regular, mode: 0o644, nlink: 1, uid: 0, gid: 0, size: u32::try_from(size).unwrap(), blocksize: 4096, rdev: 0, blocks: 0, fsid: 1, fileid: 2, atime: t, mtime: t, ctime: t }
@@ -625,6 +648,26 @@ mod wire_tests {
                 file[start..start + data.len()].copy_from_slice(data);
                 let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
                 let _ = attrs(file.len()).pack(&mut out).unwrap();
+            },
+            // LOOKUP (RFC 1094 sec. 2.2.5): status, handle, attributes.
+            4 => {
+                let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
+                out.extend_from_slice(&[7u8; FHSIZE]);
+                let _ = attrs(1).pack(&mut out).unwrap();
+            },
+            // READDIR (RFC 1094 sec. 2.2.17): status, then for each entry
+            // a marker, file ID, name and cookie, then no marker and
+            // end-of-directory. One page of LISTED names.
+            16 => {
+                let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
+                for i in 0..LISTED {
+                    let _ = 1u32.pack(&mut out).unwrap();
+                    let _ = (100 + i).pack(&mut out).unwrap();
+                    let _ = Opaque::borrowed(format!("f{i:02}").as_bytes()).pack(&mut out).unwrap();
+                    let _ = (i + 1).pack(&mut out).unwrap();
+                }
+                let _ = 0u32.pack(&mut out).unwrap();
+                let _ = 1u32.pack(&mut out).unwrap();
             },
             _ => {
                 let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
@@ -724,7 +767,7 @@ mod wire_tests {
 
     async fn upload(ops: &V2Ops, data: &[u8], budget: &Semaphore) -> Duration {
         let started = Instant::now();
-        let _ = transfer::upload(ops, &ShellHandle(vec![0; FHSIZE]), data, 0, None, budget).await.expect("upload");
+        let _ = transfer::upload(ops, &ShellHandle(vec![0; FHSIZE]), transfer::Upload::Bytes(data), 0, None, budget).await.expect("upload");
         started.elapsed()
     }
 
@@ -768,5 +811,20 @@ mod wire_tests {
         eprintln!("NFSv2 1 MiB put over RPC, {LATENCY:?} per call: one at a time {sequential:?}, pipelined {pipelined:?}");
         assert_eq!(*server.file.lock().unwrap(), data);
         assert!(pipelined * 2 < sequential, "pipelined {pipelined:?} vs one at a time {sequential:?}");
+    }
+
+    /// NFSv2 has no READDIRPLUS: a listing is a READDIR and then a LOOKUP
+    /// for every name. Sent one after another they cost a round trip each.
+    #[tokio::test]
+    async fn nfs2_listing_looks_its_entries_up_several_at_a_time() {
+        use crate::shell::ops::ShellOps as _;
+        let (addr, server) = start(Vec::new()).await;
+        let ops = ops(addr);
+        let entries = ops.list_dir(&ShellHandle(vec![0; FHSIZE])).await.expect("list");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        let want: Vec<String> = (0..LISTED).map(|i| format!("f{i:02}")).collect();
+        assert_eq!(names, want, "in the order of the listing");
+        assert!(entries.iter().all(|e| e.handle.is_some() && e.info.is_some()), "every entry was looked up");
+        assert_eq!(server.peak.load(Ordering::SeqCst), transfer::MAX_PIPELINE_DEPTH, "LOOKUPs must overlap on the wire");
     }
 }

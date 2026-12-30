@@ -807,6 +807,7 @@ dependencies = [
  "indicatif",
  "ipnet",
  "libc",
+ "memchr",
  "nfs-mount",
  "nfs-v2",
  "nfs-v3",

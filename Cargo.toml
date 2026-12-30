@@ -92,6 +92,8 @@ indicatif = "0.18"
 colored = "3"
 tabled = { version = "0.22", default-features = false, features = ["ansi"] }
 sha2 = "0.11"
+# Byte search for the shell's grep
+memchr = "2"
 rand = "0.10"
 anyhow = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -110,6 +112,8 @@ proptest = "1"
 assert_cmd = "2"
 predicates = "3"
 nfs3_server = { version = "0.12", features = ["memfs"] }
+# Paused time for the tests of concurrent walks
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -116,7 +116,7 @@ The domain API covers every procedure too, and what the RFC leaves to the client
 | Procedure | Domain method | Client behaviour |
 | --- | --- | --- |
 | `LOOKUP` | `resolve`, `walk` | Names are bytes: every method takes `&str` or `&[u8]` |
-| `READDIRPLUS`, `READDIR` | `list_dir`, `list_dir_capped`, `list_dir_filled`, `fill_entries`, `list_dir_page`, `list_names_page` | Pages with the cookie and its verifier; lists with `READDIR` when the server answers `READDIRPLUS` with `NFS3ERR_NOTSUPP`; starts over once after `NFS3ERR_BAD_COOKIE`; bounded by the caller's cap. `list_dir_filled` completes the entries that came without attributes or a handle with a `LOOKUP` each, which is also how a mount point on a Linux server is seen |
+| `READDIRPLUS`, `READDIR` | `list_dir`, `list_dir_capped`, `list_dir_filled`, `fill_entries`, `list_dir_page`, `list_names_page` | Pages with the cookie and its verifier; lists with `READDIR` when the server answers `READDIRPLUS` with `NFS3ERR_NOTSUPP`; starts over once after `NFS3ERR_BAD_COOKIE`; bounded by the caller's cap. `list_dir_filled` completes the entries that came without attributes or a handle with a `LOOKUP` each, which is also how a mount point on a Linux server is seen. `Nfs3Client::with_dir_page_size` sets the reply size asked for per page (64 KiB unless set); FSINFO's `dtpref` is what the server prefers |
 | `READ` | `read_at`, `read_all`, `read_all_capped` | A short read is not end-of-file; bounded by the caller's cap |
 | `WRITE`, `COMMIT` | `write_at`, `commit_range`, `commit_verifier` | The count written and the write verifier are returned for the caller to act on |
 | `CREATE` | `create_file`, `create_file_guarded`, `create_file_exclusive` | One method per mode; the exclusive one takes the verifier |

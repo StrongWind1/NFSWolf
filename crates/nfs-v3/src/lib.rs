@@ -45,7 +45,7 @@ mod raw;
 pub use api::CreateMode;
 pub use api::{Capped, DirEntry, DirEntryPlus, DirPage, FileAttrs, FileHandle, FileType, FillStats, FsInfo, FsStat, HexError, Listing, NamePage, Nfs3Fault, NfsTime, PathConf, ReadChunk, SpecialFile, WriteAck, WriteStable, access, decode_hex};
 pub use error::Nfs3Error;
-pub use raw::Nfs3Client;
+pub use raw::{DEFAULT_DIR_PAGE, Nfs3Client};
 pub use wire::{PROGRAM, VERSION};
 
 /// The MOUNT error, re-exported from `nfs-mount` under its old path.

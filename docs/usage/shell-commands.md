@@ -40,7 +40,7 @@ Print the current working directory path.
 
 ### tree
 
-Recursive directory tree display. Default depth 3. Hidden dot-directories are always traversed.
+Recursive directory tree display. Default depth 3. Hidden dot-directories are always traversed. Directories are listed [several at a time](shell.md#speed-over-a-slow-link); the tree is drawn in listing order all the same.
 
 ```
 tree [depth]
@@ -50,6 +50,8 @@ tree [depth]
 
 Recursive case-insensitive filename search from the current directory.
 
+Directories are listed [several at a time](shell.md#speed-over-a-slow-link), ahead of the search, and matches are printed in the same depth-first order whatever the timing: two runs over an unchanged tree print the same lines in the same order. A directory that cannot be listed is counted, and the count is reported on stderr when the search ends.
+
 ```
 find <pattern>
 ```
@@ -57,6 +59,8 @@ find <pattern>
 ### grep
 
 Search remote file contents over NFS. Reads files via NFS READ RPCs and matches lines containing the pattern. Binary files (detected by null bytes in the first 512 bytes) are skipped automatically.
+
+A file is searched as it is read, so memory does not grow with the file and there is no size limit. A binary costs one READ: the rest of it is never fetched. In a directory the start of each of the next files is fetched ahead of the search, [several at a time](shell.md#speed-over-a-slow-link), and matches are still printed in listing order. Files and directories that could not be read are counted, and the count is reported on stderr at the end with the first of them.
 
 ```
 grep [-r] [-i] [-n] <pattern> <path>
@@ -106,7 +110,9 @@ get [-r] [--verify <sha256>] <remote> [local]
 
 If `local` is omitted, saves in the local cwd with the remote basename. If `local` is a directory or ends with `/`, appends the remote basename (scp semantics). Every download reports bytes and SHA-256. A download stops once it runs 256 MiB past the size GETATTR reported, which guards against a server that never sends end-of-file without limiting large files.
 
-Reads use the transfer size the server advertises (NFSv3 FSINFO, NFSv4 `maxread`; 1 MiB on Linux knfsd, 8 KiB on NFSv2) and keep several READs in flight, about 4 MiB worth (4 to 16 calls), each on its own pooled connection. Hashing and writing the local file run on a separate thread, overlapping the reads. With `-r`, up to 8 files of each directory transfer at once.
+Reads use the transfer size the server advertises (NFSv3 FSINFO, NFSv4 `maxread`; 1 MiB on Linux knfsd, 8 KiB on NFSv2) and keep [several READs in flight](shell.md#speed-over-a-slow-link), each on its own pooled connection. Hashing and writing the local file run on a separate thread, overlapping the reads.
+
+With `-r`, listings and files are fetched across the whole tree at once, not directory by directory. Files are not hashed (no hash is shown for them). A file or directory that cannot be fetched is counted and the transfer goes on; the count is reported on stderr at the end, and nothing is left locally for an entry that could not be read.
 
 ??? example "Example"
     ```
@@ -125,7 +131,9 @@ Upload a local file or directory tree. Local permissions are preserved. An exist
 put [-r] <local> <remote>
 ```
 
-Writes use the server's advertised transfer size and keep several WRITEs in flight, like `get`. On NFSv3 and NFSv4 they go out `UNSTABLE` and a single COMMIT at the end makes them durable, instead of the server syncing on every write; if the write verifiers do not match the COMMIT's (the server restarted mid-upload and may have lost cached data), the file is written again durably. A file that fits in one WRITE is written durably straight away, which saves the COMMIT round trip. NFSv2 has no unstable writes, so every write is durable. With `-r`, up to 8 files of each directory transfer at once.
+Writes use the server's advertised transfer size and keep several WRITEs in flight, like `get`. On NFSv3 and NFSv4 they go out `UNSTABLE` and a single COMMIT at the end makes them durable, instead of the server syncing on every write; if the write verifiers do not match the COMMIT's (the server restarted mid-upload and may have lost cached data), the file is written again durably. A file that fits in one WRITE is written durably straight away, which saves the COMMIT round trip. NFSv2 has no unstable writes, so every write is durable.
+
+The local file is read as it is sent, so memory stays bounded whatever its size. With `-r`, directories are made and files sent across the whole tree at once; an entry that cannot be sent is counted and the upload goes on.
 
 ### rm :material-pencil:
 
@@ -311,7 +319,7 @@ mknod <name> c|b <major> <minor>
 
 ### suid-scan
 
-Recursively walk from the current directory and report all SUID (0o4000) and SGID (0o2000) binaries. Reports mode, owner UID, and full path.
+Recursively walk from the current directory and report all SUID (0o4000) and SGID (0o2000) binaries. Reports mode, owner UID, and full path. Like `find`, the three scans list directories several at a time, print in depth-first order, and report how many directories they could not list.
 
 ```
 suid-scan

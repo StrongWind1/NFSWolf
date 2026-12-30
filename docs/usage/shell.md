@@ -142,6 +142,22 @@ Typing is lenient. Text that is not an escape is taken as its UTF-8 bytes, so `c
 
 Export paths are still text. An export whose path is not UTF-8 is listed with replacement characters by `scan` and `analyze` and cannot be named on the command line; reach it with `--handle`.
 
+### Speed over a slow link
+
+Most of what a shell command costs is round trips: one per directory listed, one or two per small file. Waiting for each reply before sending the next request makes a command as slow as the link's latency times the number of calls, however fast the server is. The tree commands (`find`, `tree`, `grep -r`, `get -r`, `put -r`, `suid-scan`, `world-writable`, `secrets-scan`) and the transfers of single files therefore keep several calls in flight, each on its own connection:
+
+| Server | Tree commands | One file's READs or WRITEs |
+|--------|---------------|----------------------------|
+| Fastest reply seen under 5 ms | 16 calls | about 4 MiB worth: 8 calls of 512 KiB, 4 of 1 MiB |
+| Fastest reply seen 5 ms or more (VPN, WAN) | 32 calls | 32 calls |
+| `--delay` or `--jitter` set | 1 call | 1 call |
+
+To a far server a call is nearly all waiting, so twice the calls in flight move twice as much and the server is no busier at any moment. To a near one more calls only queue behind its threads: against Linux servers on a fast link, a large file transferred slower with 16 READs in flight than with 8. With a delay configured there is exactly one call at a time, so the delay is the spacing between requests that was asked for.
+
+What a command prints does not depend on any of this. `find`, `tree`, `grep` and the scans hand their results over in listing order, so the same tree gives the same output on every run.
+
+Directory listings ask for pages of the size the server prefers (NFSv3 FSINFO `dtpref`, NFSv4 `maxread`; 512 KiB to 1 MiB on Linux) instead of a fixed 64 KiB, and an NFSv4 listing takes one round trip for a directory that fits in a page.
+
 ### Readline key bindings
 
 Standard readline key bindings are supported: Ctrl-A (beginning of line), Ctrl-E (end of line), Ctrl-R (reverse history search), Ctrl-W (delete word), up/down arrow (history navigation).

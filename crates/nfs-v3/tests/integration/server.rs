@@ -105,6 +105,9 @@ struct State {
     jukebox: u32,
     /// Whether the call being served is one of them.
     busy: bool,
+    /// The sizes each directory page was asked for with: `dircount` and
+    /// `maxcount` of READDIRPLUS, zero and `count` of READDIR.
+    page_sizes: Vec<(u32, u32)>,
 }
 
 /// The server. Clone-free: tests hold it in an `Arc` or borrow it.
@@ -130,7 +133,7 @@ impl Server {
     pub fn new(behaviour: Behaviour) -> Self {
         let mut nodes = BTreeMap::new();
         nodes.insert(1, Node { kind: Kind::Dir(BTreeMap::new()), parent: 1, mode: 0o755, uid: 0, gid: 0, nlink: 2, ctime: 1, create_verf: None, fsid: ROOT_FSID });
-        Self { state: Mutex::new(State { nodes, next_id: 2, clock: 1, behaviour, write_verf: [0x11; 8], cookie_verf: [0x22; 8], fail_in: None, jukebox: 0, busy: false }), calls: Mutex::new(Vec::new()) }
+        Self { state: Mutex::new(State { nodes, next_id: 2, clock: 1, behaviour, write_verf: [0x11; 8], cookie_verf: [0x22; 8], fail_in: None, jukebox: 0, busy: false, page_sizes: Vec::new() }), calls: Mutex::new(Vec::new()) }
     }
 
     /// The procedure numbers called so far, in order.
@@ -141,6 +144,12 @@ impl Server {
     /// Forget the calls recorded so far.
     pub fn clear_calls(&self) {
         self.calls.lock().unwrap().clear();
+    }
+
+    /// The sizes each directory page so far was asked for with: `dircount`
+    /// and `maxcount` of READDIRPLUS, zero and `count` of READDIR.
+    pub fn page_sizes(&self) -> Vec<(u32, u32)> {
+        self.state.lock().unwrap().page_sizes.clone()
     }
 
     /// Restart: unstable data is gone and the write verifier is a new one.
@@ -690,6 +699,7 @@ impl State {
     }
 
     fn readdir(&mut self, a: &READDIR3args) -> Vec<u8> {
+        self.page_sizes.push((0, a.count));
         encode(&match self.page(&a.dir, a.cookie, a.cookieverf) {
             Ok((dir, page, eof)) => {
                 let entries = page.into_iter().map(|(name, id, cookie)| entry3 { fileid: id, name: filename3(Opaque::owned(name)), cookie }).collect();
@@ -700,6 +710,7 @@ impl State {
     }
 
     fn readdirplus(&mut self, a: &READDIRPLUS3args) -> Vec<u8> {
+        self.page_sizes.push((a.dircount, a.maxcount));
         if !self.behaviour.readdirplus && !self.busy {
             return encode(&READDIRPLUS3res::Err((nfsstat3::NFS3ERR_NOTSUPP, READDIRPLUS3resfail::default())));
         }

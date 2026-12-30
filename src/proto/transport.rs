@@ -8,7 +8,8 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use onc_rpc_client::RpcError;
 use onc_rpc_client::RpcTransport;
@@ -90,6 +91,10 @@ pub(crate) struct PooledTransport {
     reconnect: ReconnectStrategy,
     /// When set, connections bypass MOUNT and go straight to this NFS port.
     direct_nfs_port: Option<u16>,
+    /// The fastest reply any call through this transport, or through one
+    /// derived from it for another identity, has had: microseconds, or
+    /// `u64::MAX` before the first.
+    fastest_reply: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for PooledTransport {
@@ -100,13 +105,13 @@ impl std::fmt::Debug for PooledTransport {
 
 impl PooledTransport {
     /// Build a transport that mounts its export through MOUNT.
-    pub(crate) const fn new(pool: Arc<ConnectionPool>, pool_key: PoolKey, circuit: Arc<CircuitBreaker>, stealth: StealthConfig, credential: Credential, reconnect: ReconnectStrategy) -> Self {
-        Self { pool, pool_key, circuit, stealth, credential, reconnect, direct_nfs_port: None }
+    pub(crate) fn new(pool: Arc<ConnectionPool>, pool_key: PoolKey, circuit: Arc<CircuitBreaker>, stealth: StealthConfig, credential: Credential, reconnect: ReconnectStrategy) -> Self {
+        Self { pool, pool_key, circuit, stealth, credential, reconnect, direct_nfs_port: None, fastest_reply: Arc::new(AtomicU64::new(u64::MAX)) }
     }
 
     /// Build a transport that bypasses MOUNT and talks to `nfs_port` directly.
-    pub(crate) const fn new_direct(pool: Arc<ConnectionPool>, pool_key: PoolKey, circuit: Arc<CircuitBreaker>, stealth: StealthConfig, credential: Credential, reconnect: ReconnectStrategy, nfs_port: u16) -> Self {
-        Self { pool, pool_key, circuit, stealth, credential, reconnect, direct_nfs_port: Some(nfs_port) }
+    pub(crate) fn new_direct(pool: Arc<ConnectionPool>, pool_key: PoolKey, circuit: Arc<CircuitBreaker>, stealth: StealthConfig, credential: Credential, reconnect: ReconnectStrategy, nfs_port: u16) -> Self {
+        Self { pool, pool_key, circuit, stealth, credential, reconnect, direct_nfs_port: Some(nfs_port), fastest_reply: Arc::new(AtomicU64::new(u64::MAX)) }
     }
 
     /// The server this transport talks to.
@@ -127,6 +132,29 @@ impl PooledTransport {
     /// The credential calls are issued under.
     pub(crate) const fn credential(&self) -> &Credential {
         &self.credential
+    }
+
+    /// Whether a delay is configured before every call (`--delay`,
+    /// `--jitter`).
+    pub(crate) fn paced(&self) -> bool {
+        self.stealth.is_active()
+    }
+
+    /// The fastest reply seen so far: about the round trip to the server,
+    /// since the smallest calls cost it almost nothing else. `None` before
+    /// the first reply.
+    pub(crate) fn round_trip(&self) -> Option<Duration> {
+        match self.fastest_reply.load(Ordering::Relaxed) {
+            u64::MAX => None,
+            micros => Some(Duration::from_micros(micros)),
+        }
+    }
+
+    /// Note how long a call took from request to reply, on a connection
+    /// that was already open.
+    fn note_reply(&self, took: Duration) {
+        let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX - 1).min(u64::MAX - 1);
+        let _ = self.fastest_reply.fetch_min(micros, Ordering::Relaxed);
     }
 
     /// Derive a transport identical to this one but under a different identity.
@@ -268,7 +296,11 @@ impl RpcTransport for PooledTransport {
         let prog_name = onc_rpcbind::program_name(prog).unwrap_or("unknown");
         tracing::debug!(program = prog_name, version = vers, procedure, "RPC call");
         let mut conn = self.checkout().await.map_err(|e| checkout_error(&e))?;
+        let sent = Instant::now();
         let timed = tokio::time::timeout(RPC_TIMEOUT, conn.call::<C, R>(prog, vers, procedure, args)).await;
+        if matches!(timed, Ok(Ok(_))) {
+            self.note_reply(sent.elapsed());
+        }
         self.finish(conn, timed)
     }
     /// The call, sent again while its reply asks for that.
@@ -299,7 +331,7 @@ impl RpcTransport for PooledTransport {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
 
     use super::*;
 

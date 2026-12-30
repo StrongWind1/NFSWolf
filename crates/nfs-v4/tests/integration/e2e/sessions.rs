@@ -15,6 +15,28 @@ fn ops_since(server: &crate::mock::MockServer, from: usize) -> Vec<Vec<String>> 
     server.state().log[from..].iter().map(|c| c.ops.iter().map(|op| op.trim_start_matches("OP_").to_owned()).collect()).collect()
 }
 
+/// In a session a READDIR page is kept under the reply size the session
+/// allows, whatever the caller asks for (RFC 8881 sec. 18.36.3,
+/// `ca_maxresponsesize`): beside it the COMPOUND carries SEQUENCE, the
+/// attributes and the parent.
+#[tokio::test]
+async fn a_readdir_page_fits_the_sessions_largest_reply() {
+    let server = server();
+    let client = direct(&server);
+    let session = client.open_session(&SessionParams::new("e2e-client", MinorVersion::V41)).await.expect("open a session");
+    let limit = session.fore_chan().maxresponsesize;
+    let root = client.get_root_fh().await.unwrap();
+    let listing = client.list_dir_around(&root, u32::MAX).await.unwrap();
+    assert!(!listing.entries.is_empty());
+    let asked = *server.state().readdir_maxcounts.last().expect("a READDIR ran");
+    assert!(asked < limit && asked >= limit - 16_384, "asked for {asked} in a session that allows replies of {limit}");
+    // With no session there is no such limit.
+    let plain = direct(&server);
+    let _ = plain.list_dir_around(&root, 4 << 20).await.unwrap();
+    assert_eq!(server.state().readdir_maxcounts.last(), Some(&(4 << 20)));
+    server.assert_clean();
+}
+
 #[tokio::test]
 async fn a_session_is_opened_and_everything_runs_in_it() {
     for minor in [MinorVersion::V41, MinorVersion::V42] {

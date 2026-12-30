@@ -601,6 +601,22 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
         async { IoSizes::DEFAULT }
     }
 
+    /// Whether a delay between calls is configured (`--delay`, `--jitter`).
+    ///
+    /// A command then keeps one call in flight. Calls that overlap would
+    /// each sit out the delay at the same moment and reach the server
+    /// together, at a multiple of the rate that was asked for.
+    fn paced(&self) -> bool {
+        false
+    }
+
+    /// The fastest reply seen from the server so far, when the backend
+    /// keeps track: about the round trip to it. A command keeps more calls
+    /// in flight to a server that is far away.
+    fn round_trip(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     // -- Mutations --
 
     /// Create `name` in `dir`, or truncate it to empty if it already exists:

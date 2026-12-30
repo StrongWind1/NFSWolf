@@ -34,8 +34,8 @@ static V4_INSTANCE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// `OPEN_CONFIRM` + CLOSE it needs.
 pub(crate) struct V4Ops {
     client: Arc<Nfs4Client>,
-    /// Lazily initialized session for the stateful `OPEN/OPEN_CONFIRM/CLOSE` of file creation.
-    session: tokio::sync::Mutex<Option<Nfs4Session>>,
+    /// The open-owners file creation runs under, made on first use.
+    owners: tokio::sync::Mutex<Owners>,
     cred_cache: CredCache,
     /// Unique instance ID to prevent SETCLIENTID collisions between ephemeral
     /// ops instances created by the FUSE credential ladder.
@@ -44,6 +44,8 @@ pub(crate) struct V4Ops {
     /// them; see `V3Ops`'s field of the same name for why one value serves the
     /// session.
     io_sizes: std::sync::OnceLock<IoSizes>,
+    /// The reply size to ask for per page of a directory listing.
+    dir_page: std::sync::OnceLock<u32>,
     /// Opens held for a server that will not do I/O without one.
     opens: Arc<FileOpens>,
 }
@@ -153,7 +155,15 @@ impl FileOpens {
 
 impl V4Ops {
     pub(crate) fn new(client: Arc<Nfs4Client>) -> Self {
-        Self { client, session: tokio::sync::Mutex::new(None), cred_cache: CredCache::new(), instance_id: V4_INSTANCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), io_sizes: std::sync::OnceLock::new(), opens: Arc::new(FileOpens::default()) }
+        Self {
+            client,
+            owners: tokio::sync::Mutex::new(Owners::default()),
+            cred_cache: CredCache::new(),
+            instance_id: V4_INSTANCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            io_sizes: std::sync::OnceLock::new(),
+            dir_page: std::sync::OnceLock::new(),
+            opens: Arc::new(FileOpens::default()),
+        }
     }
 
     /// The opens this backend and every identity derived from it hold, for
@@ -167,52 +177,113 @@ impl V4Ops {
         self.client.with_credential(id.credential(self.client.machinename()), id.uid, id.gid)
     }
 
-    /// Ensure a session exists, creating one on first call.
-    async fn ensure_session(&self) -> anyhow::Result<()> {
-        let mut guard = self.session.lock().await;
-        if guard.is_none() {
-            // Each V4Ops instance uses a unique client name so ephemeral instances
-            // from with_credential() get distinct server-side clientids and
-            // don't stomp each other's seqid counters (NFS4ERR_BAD_SEQID).
-            // In an NFSv4.1 or 4.2 session the name only labels the
-            // open-owner: the client ID is the session's, there is no seqid
-            // to stomp on, and no round trip is needed.
-            let client_name = format!("nfswolf-{}", self.instance_id);
-            let sess = self.client.state_owner(&client_name).await.map_err(|e| v4_err(&e))?;
-            *guard = Some(sess);
+    /// An open-owner to create a file under, and the generation it belongs
+    /// to.
+    ///
+    /// The first call makes the client ID (SETCLIENTID and its confirmation
+    /// in NFSv4.0; nothing in a session, whose client ID already exists).
+    /// Each `V4Ops` uses a client name of its own, so the instances the FUSE
+    /// credential ladder makes get distinct client IDs and do not disturb
+    /// each other's sequences.
+    async fn take_owner(&self) -> anyhow::Result<(Arc<Nfs4Session>, u64)> {
+        let mut owners = self.owners.lock().await;
+        let generation = owners.generation;
+        let first = if let Some(first) = &owners.first {
+            Arc::clone(first)
+        } else {
+            let name = format!("nfswolf-{}", self.instance_id);
+            let first = Arc::new(self.client.state_owner(&name).await.map_err(|e| v4_err(&e))?);
+            owners.first = Some(Arc::clone(&first));
+            // In NFSv4.0 the first owner is one of the pool.
+            if !first.is_sessioned() {
+                owners.idle.push(Arc::clone(&first));
+            }
+            first
+        };
+        // A session keeps no sequence per owner, so one owner serves every
+        // OPEN at once.
+        if first.is_sessioned() {
+            return Ok((first, generation));
         }
-        Ok(())
+        if let Some(idle) = owners.idle.pop() {
+            return Ok((idle, generation));
+        }
+        owners.made = owners.made.saturating_add(1);
+        let name = format!("nfswolf-{}-{}", self.instance_id, owners.made);
+        Ok((Arc::new(first.new_open_owner(name.as_bytes())), generation))
     }
 
-    /// OPEN(CREATE) + `OPEN_CONFIRM` + CLOSE on the current session.
+    /// Hand an owner back once its OPEN and CLOSE have been answered.
+    async fn give_back(&self, owner: Arc<Nfs4Session>, generation: u64) {
+        let mut owners = self.owners.lock().await;
+        if owners.generation == generation && !owner.is_sessioned() {
+            owners.idle.push(owner);
+        }
+    }
+
+    /// OPEN(CREATE) + `OPEN_CONFIRM` + CLOSE under an open-owner of the pool.
     ///
-    /// The library records each seqid-bearing reply against the session, so a
+    /// The library records each seqid-bearing reply against the owner, so a
     /// COMPOUND that failed before OPEN ran (a stale directory handle, say)
     /// does not leave the client's sequence ahead of the server's (RFC 7530
-    /// sec. 9.1.7). If the server says the session's sequence or clientid is
-    /// no longer valid, the session is dropped and `SessionLost` returned so
-    /// the caller can retry on a fresh one.
+    /// sec. 9.1.7). If the server says the owner's sequence or the client ID
+    /// is no longer valid, every owner is dropped and `SessionLost` returned
+    /// so the caller can retry on a new client ID.
     async fn open_create(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<OpenCreate> {
-        self.ensure_session().await?;
-        let mut guard = self.session.lock().await;
-        let Some(session) = guard.as_ref() else {
-            anyhow::bail!("session establishment failed unexpectedly");
-        };
+        let (owner, generation) = self.take_owner().await?;
         // UNCHECKED4 create, opened for writing; the library confirms the
         // open when the server asks and records each seqid-bearing reply.
-        let state = match self.client.open(session, &dir.0, OpenRequest::create(name, fattr4_new_file(mode))).await {
+        let state = match self.client.open(&owner, &dir.0, OpenRequest::create(name, fattr4_new_file(mode))).await {
             Ok((state, _info)) => state,
             Err(e) if e.nfs_status().is_some_and(|status| session_lost(status.as_u32())) => {
-                *guard = None;
+                let mut owners = self.owners.lock().await;
+                // Unless another create has already started over.
+                if owners.generation == generation {
+                    owners.forget();
+                }
                 return Ok(OpenCreate::SessionLost);
             },
-            Err(e) => return Err(v4_err(&e).context("OPEN(CREATE) failed")),
+            Err(e) => {
+                self.give_back(owner, generation).await;
+                return Err(v4_err(&e).context("OPEN(CREATE) failed"));
+            },
         };
         // CLOSE the open state -- it was only needed to create the file. A
         // failure is not fatal (the file exists); its outcome still moves
         // the sequence, which close_file records.
-        drop(self.client.close_file(session, &state).await);
+        drop(self.client.close_file(&owner, &state).await);
+        self.give_back(owner, generation).await;
         Ok(OpenCreate::Created(ShellHandle(state.fh)))
+    }
+}
+
+/// The open-owners file creation runs under.
+///
+/// NFSv4.0 keeps a sequence per open-owner, and an owner's OPEN and CLOSE
+/// must reach the server in that order (RFC 7530 sec. 9.1.7), so one owner
+/// creates one file at a time. Creating several files at once -- an upload
+/// of a tree -- takes several owners of the one client ID, each with its
+/// own sequence. In an NFSv4.1 or 4.2 session there is no such sequence
+/// (RFC 8881 sec. 8.13) and a single owner serves them all.
+#[derive(Default)]
+struct Owners {
+    /// The owner that holds the client ID; the others are made from it.
+    first: Option<Arc<Nfs4Session>>,
+    /// NFSv4.0 owners no create is using.
+    idle: Vec<Arc<Nfs4Session>>,
+    /// Owners made beside the first, for their names.
+    made: u64,
+    /// Counts the client IDs given up, so an owner of an old one is not
+    /// handed back into the pool of the next.
+    generation: u64,
+}
+
+impl Owners {
+    /// Give up the client ID and every owner under it.
+    fn forget(&mut self) {
+        self.first = None;
+        self.idle.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -498,6 +569,16 @@ impl ShellOps for V4Ops {
     async fn list_dir(&self, dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
         let base = &self.client;
         let d = dir.clone();
+        // The server's largest READ reply is also the largest READDIR page
+        // it will fill (knfsd bounds both by the same payload size). Asked
+        // for once, whatever the answer: a walk lists many directories.
+        let page = if let Some(page) = self.dir_page.get() {
+            *page
+        } else {
+            let page = self.io_sizes(dir).await.read.max(nfs_v4::DEFAULT_DIR_PAGE);
+            _ = self.dir_page.set(page);
+            page
+        };
         let entries = try_with_escalation(
             &self.identity(),
             &self.cred_cache,
@@ -506,9 +587,8 @@ impl ShellOps for V4Ops {
             is_v4_acces,
             |id| {
                 let rd = self.make_v4(&id);
-                let b = Arc::clone(base);
                 let fh = d.clone();
-                async move { list_dir_v4(&b, &rd, &fh).await }
+                async move { list_dir_v4(&rd, &fh, page).await }
             },
             "NFS4ERR_ACCESS: cannot list directory (exhausted credential ladder)",
         )
@@ -544,6 +624,14 @@ impl ShellOps for V4Ops {
 
     async fn write_unstable(&self, fh: &ShellHandle, offset: u64, data: &[u8]) -> anyhow::Result<WriteReply> {
         self.write_v4(fh, offset, data, StableHow4::Unstable).await
+    }
+
+    fn paced(&self) -> bool {
+        self.client.transport().paced()
+    }
+
+    fn round_trip(&self) -> Option<std::time::Duration> {
+        self.client.transport().round_trip()
     }
 
     async fn io_sizes(&self, fh: &ShellHandle) -> IoSizes {
@@ -665,7 +753,7 @@ impl ShellOps for V4Ops {
     fn change_identity(&mut self, uid: u32, gid: u32, hostname: &str) -> anyhow::Result<()> {
         let id = self.identity().switched(uid, gid);
         self.client = Arc::new(self.client.with_credential(id.credential(hostname), uid, gid));
-        *self.session.get_mut() = None;
+        self.owners.get_mut().forget();
         self.cred_cache.flush();
         Ok(())
     }
@@ -805,28 +893,17 @@ async fn getattr_owner_v4(client: &Nfs4Client, fh: &[u8]) -> Option<((u32, u32),
     Some(((uid, gid), mode))
 }
 
-async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
-    let entries = rd_client.readdir_plus(dir.as_bytes()).await.map_err(|e| v4_err(&e))?;
-
-    let dot_info = base_client.getattr(dir.as_bytes()).await.ok().map(|i| v4_info(&i));
-    let mut result = vec![ShellEntry::new(b".".to_vec(), dot_info, Some(dir.clone()))];
-
-    let dotdot_res = base_client.compound(vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Lookupp, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())]).await;
-    if let Ok(res) = dotdot_res
-        && res.status == 0
-    {
-        let fh = res.results.get(2).and_then(|op| match &op.data {
-            ResOpData::Fh(f) => Some(f.clone()),
-            _ => None,
-        });
-        let info = res.results.get(3).and_then(|op| match &op.data {
-            ResOpData::Getattr(a) => Some(v4_info(&Nfs4FileInfo::from(*a.clone()))),
-            _ => None,
-        });
-        result.push(ShellEntry::new(b"..".to_vec(), info, fh.map(ShellHandle)));
+/// List `dir` with `.` and `..`, which READDIR leaves out: the directory's
+/// own attributes and its parent come in the same COMPOUND as the first
+/// page, so a directory that fits in one costs one round trip.
+async fn list_dir_v4(client: &Nfs4Client, dir: &ShellHandle, page: u32) -> anyhow::Result<Vec<ShellEntry>> {
+    let listing = client.list_dir_around(dir.as_bytes(), page).await.map_err(|e| v4_err(&e))?;
+    let mut result = Vec::with_capacity(listing.entries.len().saturating_add(2));
+    result.push(ShellEntry::new(b".".to_vec(), listing.this.as_ref().map(v4_info), Some(dir.clone())));
+    if let Some((fh, info)) = listing.parent {
+        result.push(ShellEntry::new(b"..".to_vec(), info.as_ref().map(v4_info), Some(ShellHandle(fh))));
     }
-
-    for e in entries {
+    for e in listing.entries {
         result.push(ShellEntry::new(e.raw_name, e.info.as_ref().map(v4_info), e.fh.map(ShellHandle)));
     }
     Ok(result)
