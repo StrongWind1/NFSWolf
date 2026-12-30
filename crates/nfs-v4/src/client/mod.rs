@@ -57,6 +57,40 @@ pub const READ_FILE_MAX_BYTES: usize = 256 * 1024 * 1024;
 /// Bytes per READ or WRITE in the whole-file helpers.
 pub(crate) const IO_CHUNK: u32 = 65_536;
 
+/// Reply size asked for per READDIR page (`maxcount`) unless the caller
+/// names one.
+pub const DEFAULT_DIR_PAGE: u32 = 65_536;
+
+/// Smallest READDIR page asked for, whatever the caller or the session says:
+/// a `maxcount` too small for one entry gets `NFS4ERR_TOOSMALL`.
+const MIN_DIR_PAGE: u32 = 4096;
+
+/// The part of a READDIR page asked for as names: `dircount` is `maxcount`
+/// divided by this, as the Linux client sends it.
+const DIRCOUNT_SHARE: u32 = 8;
+
+/// A directory with what a listing shows around it: see
+/// [`Nfs4Client::list_dir_around`].
+#[derive(Debug, Clone, Default)]
+pub struct DirListing {
+    /// The directory's own attributes; `None` when the server sent none.
+    pub this: Option<Nfs4FileInfo>,
+    /// The parent directory's handle and attributes; `None` at the top of
+    /// the server's namespace, or when the server would not name it.
+    pub parent: Option<(Vec<u8>, Option<Nfs4FileInfo>)>,
+    /// Every entry of the directory.
+    pub entries: Vec<Nfs4DirEntry>,
+}
+
+/// A READDIR entry as a listing uses it: the handle taken out of the
+/// attributes, the rest of them as file information.
+fn plus_entry(e: DirEntry4) -> Nfs4DirEntry {
+    let mut attrs = e.attrs;
+    let rdattr_error = attrs.as_ref().and_then(Fattr4Decoded::rdattr_error);
+    let fh = attrs.as_mut().and_then(|a| a.filehandle.take());
+    Nfs4DirEntry { name: display_name(&e.name), raw_name: e.name, cookie: e.cookie, fh, info: attrs.map(Nfs4FileInfo::from), rdattr_error }
+}
+
 /// Most READDIR entries a listing will collect before giving up on `eof`.
 const MAX_READDIR_ENTRIES: usize = 1_000_000;
 
@@ -1408,7 +1442,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// As [`get_root_fh`](Self::get_root_fh).
     pub async fn list_dir_raw(&self, dir_fh: &[u8]) -> Result<Vec<Vec<u8>>, Nfs4Error<T::Error>> {
         let mut names = Vec::new();
-        self.readdir_pages(dir_fh, 4096, &AttrRequest::empty(), |e| names.push(e.name)).await?;
+        self.readdir_pages(dir_fh, 4096, DEFAULT_DIR_PAGE, &AttrRequest::empty(), None, |e| names.push(e.name)).await?;
         Ok(names)
     }
 
@@ -1437,7 +1471,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// As [`get_root_fh`](Self::get_root_fh).
     pub async fn readdir_with_attrs(&self, dir_fh: &[u8], attr_request: AttrRequest) -> Result<Vec<DirEntry4>, Nfs4Error<T::Error>> {
         let mut entries = Vec::new();
-        self.readdir_pages(dir_fh, 8192, &attr_request, |e| entries.push(e)).await?;
+        self.readdir_pages(dir_fh, 8192, DEFAULT_DIR_PAGE, &attr_request, None, |e| entries.push(e)).await?;
         Ok(entries)
     }
 
@@ -1454,14 +1488,81 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// As [`get_root_fh`](Self::get_root_fh).
     pub async fn readdir_plus(&self, dir_fh: &[u8]) -> Result<Vec<Nfs4DirEntry>, Nfs4Error<T::Error>> {
         let mut entries = Vec::new();
-        self.readdir_pages(dir_fh, 8192, &AttrRequest::shell_attrs_with_fh(), |e| {
-            let mut attrs = e.attrs;
-            let rdattr_error = attrs.as_ref().and_then(Fattr4Decoded::rdattr_error);
-            let fh = attrs.as_mut().and_then(|a| a.filehandle.take());
-            entries.push(Nfs4DirEntry { name: display_name(&e.name), raw_name: e.name, cookie: e.cookie, fh, info: attrs.map(Nfs4FileInfo::from), rdattr_error });
-        })
-        .await?;
+        self.readdir_pages(dir_fh, 8192, DEFAULT_DIR_PAGE, &AttrRequest::shell_attrs_with_fh(), None, |e| entries.push(plus_entry(e))).await?;
         Ok(entries)
+    }
+
+    /// List a directory together with its own attributes and its parent:
+    /// what a listing shows as `.` and `..`, which READDIR leaves out
+    /// (RFC 7530 sec. 16.24.4).
+    ///
+    /// One COMPOUND asks for all of it -- `GETATTR`, the first `READDIR`
+    /// page, then `LOOKUPP`, `GETFH` and `GETATTR` -- so a directory that
+    /// fits in a page costs one round trip. `page` is the reply size asked
+    /// for per `READDIR` (`maxcount`): a long directory is listed in fewer
+    /// round trips with a larger one. In a session it is kept under the
+    /// reply size the session allows.
+    ///
+    /// At the top of the server's namespace `LOOKUPP` fails and
+    /// [`DirListing::parent`] is `None`; the listing is not affected, because
+    /// the operations before it have already answered.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn list_dir_around(&self, dir_fh: &[u8], page: u32) -> Result<DirListing, Nfs4Error<T::Error>> {
+        const READDIR_AT: usize = 2;
+        let mut maxcount = self.readdir_maxcount(page);
+        let attr_request = AttrRequest::shell_attrs_with_fh();
+        let (mut res, dircount) = loop {
+            let dircount = maxcount / DIRCOUNT_SHARE;
+            let ops = vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Getattr(AttrRequest::shell_attrs()), ArgOp::Readdir { cookie: 0, cookieverf: [0; 8], dircount, maxcount, attr_request: attr_request.clone() }, ArgOp::Lookupp, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())];
+            let res = self.compound(ops).await?;
+            // Only what ran up to the listing decides: a status on LOOKUPP
+            // or after it leaves the listing as it is.
+            if res.results.len() > READDIR_AT && res.results.get(READDIR_AT).is_some_and(|op| op.status == 0) {
+                break (res, dircount);
+            }
+            // A server that finds the page too large for the reply is asked
+            // again for the size every server is known to take.
+            if maxcount > DEFAULT_DIR_PAGE && matches!(res.nfs_status(), Nfs4Status::RepTooBig | Nfs4Status::RepTooBigToCache | Nfs4Status::Resource) {
+                maxcount = DEFAULT_DIR_PAGE;
+                continue;
+            }
+            check_status(res.status)?;
+            return Err(Nfs4Error::MissingResult);
+        };
+        let this = match take(&mut res, 1) {
+            ResOpData::Getattr(attrs) => Some(Nfs4FileInfo::from(*attrs)),
+            _ => None,
+        };
+        let ResOpData::Readdir { cookieverf, entries: first, eof } = take(&mut res, READDIR_AT) else {
+            return Err(Nfs4Error::MissingResult);
+        };
+        let parent = match take(&mut res, 4) {
+            ResOpData::Fh(fh) => Some((
+                fh,
+                match take(&mut res, 5) {
+                    ResOpData::Getattr(attrs) => Some(Nfs4FileInfo::from(*attrs)),
+                    _ => None,
+                },
+            )),
+            _ => None,
+        };
+        let mut entries = Vec::with_capacity(first.len());
+        self.readdir_pages(dir_fh, dircount, maxcount, &attr_request, Some((cookieverf, first, eof)), |e| entries.push(plus_entry(e))).await?;
+        Ok(DirListing { this, parent, entries })
+    }
+
+    /// The `maxcount` to send for a READDIR page of `page` bytes: in a
+    /// session, no more than fits in the largest reply the session allows
+    /// beside the other operations of the COMPOUND.
+    fn readdir_maxcount(&self, page: u32) -> u32 {
+        // SEQUENCE, PUTFH, two GETATTRs, LOOKUPP and GETFH come to well
+        // under this.
+        const BESIDE_READDIR: u32 = 8192;
+        let limit = self.bound().map_or(u32::MAX, |bound| bound.session.fore_chan().maxresponsesize.saturating_sub(BESIDE_READDIR));
+        page.min(limit).max(MIN_DIR_PAGE)
     }
 
     /// Run READDIR to the end of the directory, handing each entry other
@@ -1478,16 +1579,24 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// and after [`MAX_READDIR_ENTRIES`] raw entries. It counts raw entries
     /// rather than the ones handed on, because a hostile server can send
     /// pages of nothing but `"."` and `".."` with a cycling cookie.
-    async fn readdir_pages(&self, dir_fh: &[u8], dircount: u32, attr_request: &AttrRequest, mut each: impl FnMut(DirEntry4) + Send) -> Result<(), Nfs4Error<T::Error>> {
+    ///
+    /// `first` is a first page the caller already has, with its verifier
+    /// and end-of-directory flag: the paging goes on from it.
+    async fn readdir_pages(&self, dir_fh: &[u8], dircount: u32, maxcount: u32, attr_request: &AttrRequest, mut first: Option<(Verifier4, Vec<DirEntry4>, bool)>, mut each: impl FnMut(DirEntry4) + Send) -> Result<(), Nfs4Error<T::Error>> {
         let mut raw_seen: usize = 0;
         let mut cookie: u64 = 0;
         let mut seen_cookies: HashSet<u64> = HashSet::new();
         // RFC 7530 sec. 16.24: the first call sends a zero verifier.
         let mut cookieverf: Verifier4 = [0; 8];
         loop {
-            let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Readdir { cookie, cookieverf, dircount, maxcount: 65536, attr_request: attr_request.clone() }]).await?;
-            let ResOpData::Readdir { cookieverf: server_verf, entries, eof } = take(&mut res, 1) else {
-                return Err(Nfs4Error::MissingResult);
+            let (server_verf, entries, eof) = if let Some(page) = first.take() {
+                page
+            } else {
+                let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Readdir { cookie, cookieverf, dircount, maxcount, attr_request: attr_request.clone() }]).await?;
+                let ResOpData::Readdir { cookieverf: server_verf, entries, eof } = take(&mut res, 1) else {
+                    return Err(Nfs4Error::MissingResult);
+                };
+                (server_verf, entries, eof)
             };
             cookieverf = server_verf;
             // An empty page leaves no cookie to resume from.

@@ -72,6 +72,6 @@ impl PooledNfs3 for Nfs3Client {
     }
 
     fn with_credential(&self, credential: crate::proto::auth::Credential, uid: u32, gid: u32) -> Self {
-        Self::new(self.transport().with_credential(credential, uid, gid))
+        Self::new(self.transport().with_credential(credential, uid, gid)).with_dir_page_size(self.dir_page_size())
     }
 }

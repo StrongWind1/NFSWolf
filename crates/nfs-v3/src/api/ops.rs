@@ -578,7 +578,11 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// when the server answers with a non-OK status: `NFS3ERR_NOTSUPP` from a server without
     /// READDIRPLUS, `NFS3ERR_BAD_COOKIE` when the directory changed under the cookie.
     pub async fn list_dir_page(&self, dir: &FileHandle, cookie: u64, cookieverf: cookieverf3) -> Result<DirPage, Nfs3Fault<T::Error>> {
-        let args = READDIRPLUS3args { dir: dir.to_nfs_fh3(), cookie, cookieverf, dircount: DIRCOUNT_HINT, maxcount: MAXCOUNT_HINT };
+        // `dircount` bounds the names alone and `maxcount` the whole reply.
+        // An eighth is what the Linux client asks for, and leaves room for
+        // the attributes and handle that come with each name.
+        let maxcount = self.dir_page_size();
+        let args = READDIRPLUS3args { dir: dir.to_nfs_fh3(), cookie, cookieverf, dircount: maxcount / DIRCOUNT_SHARE, maxcount };
         let ok = flatten(self.readdirplus(&args).await)?;
         let mut entries = Vec::new();
         let mut last_cookie = cookie;
@@ -600,7 +604,7 @@ impl<T: RpcTransport> Nfs3Client<T> {
     /// Returns `Nfs3Fault::Rpc` when the call gets no reply that decodes, and `Nfs3Fault::Status`
     /// when the server answers with a non-OK status.
     pub async fn list_names_page(&self, dir: &FileHandle, cookie: u64, cookieverf: cookieverf3) -> Result<NamePage, Nfs3Fault<T::Error>> {
-        let args = READDIR3args { dir: dir.to_nfs_fh3(), cookie, cookieverf, count: MAXCOUNT_HINT };
+        let args = READDIR3args { dir: dir.to_nfs_fh3(), cookie, cookieverf, count: self.dir_page_size() };
         let ok = flatten(self.readdir(&args).await)?;
         let mut entries = Vec::new();
         let mut last_cookie = cookie;
@@ -872,11 +876,9 @@ impl<T: RpcTransport> Nfs3Client<T> {
     }
 }
 
-/// Bytes of directory-entry names the server should aim to return per page.
-const DIRCOUNT_HINT: u32 = 8192;
-
-/// Bytes of total reply the server should aim not to exceed per page.
-const MAXCOUNT_HINT: u32 = 65536;
+/// The part of a READDIRPLUS page asked for as names: `dircount` is
+/// `maxcount` divided by this.
+const DIRCOUNT_SHARE: u32 = 8;
 
 /// Bytes requested per `READ` in [`Nfs3Client::read_all`].
 ///

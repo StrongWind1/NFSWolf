@@ -9,16 +9,21 @@ use crate::proto::nfs2::{Nfs2Client, PooledNfs2 as _};
 use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, observe_entries, try_with_escalation};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
+use super::transfer;
 
 /// NFSv2 backend wrapping a `Nfs2Client` over `PooledTransport`.
 pub(crate) struct V2Ops {
     client: Arc<Nfs2Client>,
     cred_cache: CredCache,
+    /// The LOOKUPs in flight that complete listings: NFSv2 has no
+    /// READDIRPLUS, so every entry of every listing costs one.
+    lookups: transfer::Budget,
 }
 
 impl V2Ops {
     pub(crate) fn new(client: Arc<Nfs2Client>) -> Self {
-        Self { client, cred_cache: CredCache::new() }
+        let lookups = transfer::per_entry_budget(client.transport().paced());
+        Self { client, cred_cache: CredCache::new(), lookups }
     }
 
     /// The pooled client re-keyed to `id` (UID, primary GID, supplementary groups).
@@ -167,7 +172,7 @@ impl ShellOps for V2Ops {
             |id| {
                 let c = self.make_v2(&id);
                 let fh = v2dir;
-                async move { list_dir_v2(&c, &fh).await }
+                async move { list_dir_v2(&c, &fh, &self.lookups).await }
             },
             "NFS2ERR_ACCES: cannot list directory (exhausted credential ladder)",
         )
@@ -409,14 +414,21 @@ async fn getattr_owner_v2(client: &Nfs2Client, fh: &Nfs2FileHandle) -> Option<((
 /// and nothing else (RFC 1094 sec. 2.2.17).
 const MAX_DIR_ENTRIES: usize = 100_000;
 
-async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle) -> anyhow::Result<Vec<ShellEntry>> {
+async fn list_dir_v2(client: &Nfs2Client, dir: &Nfs2FileHandle, lookups: &transfer::Budget) -> anyhow::Result<Vec<ShellEntry>> {
     let listing = client.list_dir(dir, MAX_DIR_ENTRIES).await.map_err(|e| v2err_to_anyhow(&e))?;
     if listing.truncated {
         tracing::warn!(entries = listing.entries.len(), "directory listing ended before the server said it was complete");
     }
+    // One LOOKUP per entry, several in flight: one after another, a
+    // directory costs a round trip for every name in it.
+    let mut calls = Vec::with_capacity(listing.entries.len());
+    for e in &listing.entries {
+        calls.push(transfer::limited(lookups, client.lookup(dir, &e.name)));
+    }
+    let looked_up = transfer::run_concurrently(transfer::MAX_PIPELINE_DEPTH, calls).await;
     let mut result = Vec::with_capacity(listing.entries.len());
-    for e in listing.entries {
-        let (info, handle) = match client.lookup(dir, &e.name).await {
+    for (e, found) in listing.entries.into_iter().zip(looked_up) {
+        let (info, handle) = match found {
             Ok((fh, attrs)) => (Some(v2_info(&attrs)), Some(from_v2_fh(&fh))),
             Err(_) => (None, None),
         };

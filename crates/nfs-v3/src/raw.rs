@@ -35,12 +35,36 @@ use onc_rpc_client::RpcTransport;
 #[derive(Debug)]
 pub struct Nfs3Client<T> {
     transport: T,
+    /// Bytes of reply asked for per page of a directory listing.
+    dir_page_size: u32,
 }
+
+/// Bytes of reply asked for per page of a directory listing unless
+/// [`Nfs3Client::with_dir_page_size`] says otherwise.
+pub const DEFAULT_DIR_PAGE: u32 = 65_536;
 
 impl<T: RpcTransport> Nfs3Client<T> {
     /// Wrap a transport.
     pub const fn new(transport: T) -> Self {
-        Self { transport }
+        Self { transport, dir_page_size: DEFAULT_DIR_PAGE }
+    }
+
+    /// The same client asking for up to `bytes` of reply per page of a
+    /// directory listing (`maxcount` of READDIRPLUS and `count` of READDIR,
+    /// RFC 1813 sec. 3.3.17 and 3.3.16).
+    ///
+    /// A page is one round trip, so a long directory is listed faster in
+    /// large pages. FSINFO's `dtpref` is the size the server prefers; a
+    /// server returns less than is asked for whenever it likes.
+    #[must_use]
+    pub const fn with_dir_page_size(mut self, bytes: u32) -> Self {
+        self.dir_page_size = bytes;
+        self
+    }
+
+    /// Bytes of reply asked for per page of a directory listing.
+    pub const fn dir_page_size(&self) -> u32 {
+        self.dir_page_size
     }
 
     /// Borrow the underlying transport.

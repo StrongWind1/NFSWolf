@@ -93,6 +93,30 @@ pub(crate) async fn limited<T>(budget: &Budget, call: impl Future<Output = T>) -
     call.await
 }
 
+/// A budget for the calls that complete one entry of a listing each, across
+/// every listing a command has in flight.
+pub(crate) fn per_entry_budget(paced: bool) -> Budget {
+    Semaphore::new(if paced { 1 } else { MAX_PIPELINE_DEPTH })
+}
+
+/// Run `jobs` with up to `depth` at once and return their outputs in order.
+pub(crate) async fn run_concurrently<T>(depth: usize, jobs: impl IntoIterator<Item = impl Future<Output = T> + Send + '_>) -> Vec<T> {
+    let mut window = Window::new();
+    let mut outputs = Vec::new();
+    for job in jobs {
+        if window.len() >= depth.max(1)
+            && let Some(output) = window.next().await
+        {
+            outputs.push(output);
+        }
+        window.push(job);
+    }
+    while let Some(output) = window.next().await {
+        outputs.push(output);
+    }
+    outputs
+}
+
 /// One in-flight call and, once it has finished, its output.
 pub(crate) struct Slot<'a, T> {
     future: Option<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
@@ -1028,6 +1052,25 @@ mod tests {
 
     /// Outputs come back in submission order even when later jobs finish
     /// first, and no more than `depth` jobs run at once.
+    #[tokio::test]
+    async fn run_concurrently_keeps_order_and_limit() {
+        let in_flight = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let jobs = (0..10u64).map(|i| {
+            let (in_flight, peak) = (&in_flight, &peak);
+            async move {
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = peak.fetch_max(now, Ordering::SeqCst);
+                // Later jobs finish first, so order must come from the window.
+                tokio::time::sleep(Duration::from_millis(20 - i)).await;
+                let _ = in_flight.fetch_sub(1, Ordering::SeqCst);
+                i
+            }
+        });
+        assert_eq!(run_concurrently(3, jobs).await, (0..10).collect::<Vec<_>>());
+        assert_eq!(peak.load(Ordering::SeqCst), 3);
+    }
+
     #[tokio::test]
     async fn download_stops_past_its_limit() {
         let want = pattern(500_000);

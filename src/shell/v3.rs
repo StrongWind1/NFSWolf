@@ -3,14 +3,15 @@
 use std::sync::Arc;
 
 use nfs_v3::wire::{Nfs3Option, sattr3, set_atime, set_mtime, stable_how};
-use nfs_v3::{Nfs3Fault, SpecialFile};
+use nfs_v3::{DEFAULT_DIR_PAGE, Nfs3Fault, SpecialFile};
 
 use crate::proto::nfs3::types::{DirEntryPlus, FileAttrs, FileHandle, FileType};
 use crate::proto::nfs3::{Nfs3Client, PooledNfs3 as _};
 
-use super::ops::{CredCache, Identity, IoSizes, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellError, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
+use super::ops::{CredCache, Identity, IoSizes, MAX_IO_SIZE, ObservedIdentities, ReadReply, ShellDeviceType, ShellEntry, ShellError, ShellFileInfo, ShellFileType, ShellHandle, ShellOps, WriteReply, observe_entries, try_with_escalation};
 #[cfg(target_os = "linux")]
 use super::ops::{ShellFsStat, ShellSetAttr, ShellTimeSpec};
+use super::transfer;
 
 /// NFSv3 backend wrapping a pooled `Nfs3Client` with credential escalation.
 pub(crate) struct V3Ops {
@@ -21,16 +22,44 @@ pub(crate) struct V3Ops {
     /// knfsd shares across every export, and a READ larger than a filesystem
     /// allows is answered short rather than refused.
     io_sizes: std::sync::OnceLock<IoSizes>,
+    /// The reply size to ask for per page of a directory listing, from the
+    /// same FSINFO.
+    dir_page: std::sync::OnceLock<u32>,
+    /// The LOOKUPs in flight that complete listings: one for each entry a
+    /// listing left without attributes or a handle.
+    lookups: transfer::Budget,
 }
 
 impl V3Ops {
     pub(crate) fn new(nfs3: Arc<Nfs3Client>) -> Self {
-        Self { nfs3, cred_cache: CredCache::new(), io_sizes: std::sync::OnceLock::new() }
+        let lookups = transfer::per_entry_budget(nfs3.transport().paced());
+        Self { nfs3, cred_cache: CredCache::new(), io_sizes: std::sync::OnceLock::new(), dir_page: std::sync::OnceLock::new(), lookups }
     }
 
     /// The pooled client re-keyed to `id` (UID, primary GID, supplementary groups).
     fn make_v3(&self, id: &Identity) -> Nfs3Client {
         self.nfs3.with_credential(id.credential(self.nfs3.machinename()), id.uid, id.gid)
+    }
+
+    /// The transfer sizes and the directory page size, from FSINFO
+    /// (RFC 1813 sec. 3.3.19).
+    ///
+    /// A server that refuses FSINFO gets the defaults, uncached, so a later
+    /// call may still learn the real sizes.
+    async fn limits(&self, fh: &ShellHandle) -> (IoSizes, u32) {
+        if let (Some(sizes), Some(page)) = (self.io_sizes.get(), self.dir_page.get()) {
+            return (*sizes, *page);
+        }
+        let Ok(info) = self.nfs3.info_fs(&to_v3_fh(fh)).await else {
+            return (IoSizes::DEFAULT, DEFAULT_DIR_PAGE);
+        };
+        tracing::debug!(rtmax = info.rtmax, rtpref = info.rtpref, wtmax = info.wtmax, wtpref = info.wtpref, dtpref = info.dtpref, "FSINFO");
+        // The preferred size, never above the maximum.
+        let sizes = IoSizes::from_server(preferred_within_max(info.rtpref, info.rtmax), preferred_within_max(info.wtpref, info.wtmax));
+        let page = dir_page_from(info.dtpref, info.rtmax);
+        _ = self.io_sizes.set(sizes);
+        _ = self.dir_page.set(page);
+        (sizes, page)
     }
 }
 
@@ -154,6 +183,7 @@ impl ShellOps for V3Ops {
 
     async fn list_dir(&self, dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
         let fh3 = to_v3_fh(dir);
+        let page = self.limits(dir).await.1;
         let entries = try_with_escalation(
             &self.identity(),
             &self.cred_cache,
@@ -161,9 +191,9 @@ impl ShellOps for V3Ops {
             getattr_owner(&self.nfs3, &fh3),
             is_nfs_acces,
             |id| {
-                let c = self.make_v3(&id);
+                let c = self.make_v3(&id).with_dir_page_size(page);
                 let fh = fh3.clone();
-                async move { list_dir_v3(&c, &fh).await }
+                async move { list_dir_v3(&c, &fh, &self.lookups).await }
             },
             "NFS3ERR_ACCES: cannot list directory (exhausted credential ladder)",
         )
@@ -210,18 +240,7 @@ impl ShellOps for V3Ops {
     }
 
     async fn io_sizes(&self, fh: &ShellHandle) -> IoSizes {
-        if let Some(sizes) = self.io_sizes.get() {
-            return *sizes;
-        }
-        // FSINFO (RFC 1813 sec. 3.3.19): the preferred size, never above the
-        // maximum. A server that refuses FSINFO gets the default, uncached, so
-        // a later file may still learn the real sizes.
-        let Ok(info) = self.nfs3.info_fs(&to_v3_fh(fh)).await else {
-            return IoSizes::DEFAULT;
-        };
-        let sizes = IoSizes::from_server(preferred_within_max(info.rtpref, info.rtmax), preferred_within_max(info.wtpref, info.wtmax));
-        _ = self.io_sizes.set(sizes);
-        sizes
+        self.limits(fh).await.0
     }
 
     async fn create_file(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> anyhow::Result<ShellHandle> {
@@ -431,12 +450,75 @@ const MAX_DIR_ENTRIES: usize = 1_000_000;
 /// rest out of any entry: the Linux server does for a mount point. Each such
 /// entry is looked up (`list_dir_filled`), so what is listed is what `cd`
 /// and `cat` will then find.
-async fn list_dir_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle) -> anyhow::Result<Vec<DirEntryPlus>> {
-    let listing = nfs3.list_dir_filled(dir_fh, MAX_DIR_ENTRIES, usize::MAX).await.map_err(|e| labelled("READDIR", &e))?;
+async fn list_dir_v3(nfs3: &Nfs3Client, dir_fh: &FileHandle, lookups: &transfer::Budget) -> anyhow::Result<Vec<DirEntryPlus>> {
+    let listing = nfs3.list_dir_capped(dir_fh, MAX_DIR_ENTRIES).await.map_err(|e| labelled("READDIR", &e))?;
     if listing.truncated {
-        tracing::warn!(entries = listing.entries.len(), "directory listing hit the entry cap; listing truncated");
+        tracing::warn!(entries = listing.value.len(), "directory listing hit the entry cap; listing truncated");
     }
-    Ok(listing.entries)
+    let mut entries = listing.value;
+    fill_entries(nfs3, dir_fh, &mut entries, lookups).await.map_err(|e| labelled("LOOKUP", &e))?;
+    Ok(entries)
+}
+
+/// What completing one entry of a listing found: its handle and attributes,
+/// or nothing when the server would not look it up.
+type Filled = Option<(FileHandle, Option<FileAttrs>)>;
+
+/// Complete the entries of a listing that came without attributes or
+/// without a handle, several LOOKUPs at a time.
+///
+/// The same rules as `Nfs3Client::fill_entries`, which sends them one after
+/// another: on a server without READDIRPLUS that is a round trip for every
+/// name in the directory. `..` is left alone (it may name a directory
+/// outside what was listed), `.` is `dir` itself, and what LOOKUP says
+/// replaces what the listing said -- for a mount point the two describe
+/// different objects. An entry the server refuses to look up stays bare.
+async fn fill_entries(nfs3: &Nfs3Client, dir: &FileHandle, entries: &mut [DirEntryPlus], lookups: &transfer::Budget) -> Result<(), Nfs3Fault<onc_rpc_client::RpcError>> {
+    let mut calls = Vec::new();
+    for (index, e) in entries.iter().enumerate() {
+        if (e.attrs.is_none() || e.handle.is_none()) && e.raw_name != b".." {
+            calls.push(fill_entry(nfs3, dir, index, &e.raw_name, lookups));
+        }
+    }
+    let found = transfer::run_concurrently(transfer::MAX_PIPELINE_DEPTH, calls).await;
+    for (index, filled) in found {
+        if let (Some((fh, attrs)), Some(entry)) = (filled?, entries.get_mut(index)) {
+            entry.attrs = attrs.or(entry.attrs);
+            entry.handle = Some(fh);
+        }
+    }
+    Ok(())
+}
+
+/// The handle and attributes of entry `index` of `dir`, named `name`.
+async fn fill_entry(nfs3: &Nfs3Client, dir: &FileHandle, index: usize, name: &[u8], lookups: &transfer::Budget) -> (usize, Result<Filled, Nfs3Fault<onc_rpc_client::RpcError>>) {
+    (index, transfer::limited(lookups, look_up_entry(nfs3, dir, name)).await)
+}
+
+/// The handle and attributes of the entry `name` of `dir`.
+async fn look_up_entry(nfs3: &Nfs3Client, dir: &FileHandle, name: &[u8]) -> Result<Filled, Nfs3Fault<onc_rpc_client::RpcError>> {
+    if name == b"." {
+        return match nfs3.attrs(dir).await {
+            Ok(attrs) => Ok(Some((dir.clone(), Some(attrs)))),
+            Err(Nfs3Fault::Status(_)) => Ok(Some((dir.clone(), None))),
+            Err(e) => Err(e),
+        };
+    }
+    let (fh, attrs) = match nfs3.resolve(dir, name).await {
+        Ok(found) => found,
+        Err(Nfs3Fault::Status(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // A LOOKUP reply may leave the attributes out too.
+    let attrs = match attrs {
+        Some(attrs) => Some(attrs),
+        None => match nfs3.attrs(&fh).await {
+            Ok(attrs) => Some(attrs),
+            Err(Nfs3Fault::Status(_)) => None,
+            Err(e) => return Err(e),
+        },
+    };
+    Ok(Some((fh, attrs)))
 }
 
 /// The names in a directory and nothing else, for tab completion: no LOOKUP
@@ -455,6 +537,17 @@ fn labelled<E: std::fmt::Display>(what: &str, e: &Nfs3Fault<E>) -> anyhow::Error
         },
         None => anyhow::anyhow!("{what}: {e}"),
     }
+}
+
+/// The reply size to ask for per page of a directory listing: what the
+/// server prefers (`dtpref`), no more than its largest READ reply or
+/// [`MAX_IO_SIZE`], and no less than was asked before the server had a say.
+///
+/// A page is a round trip, and a long directory is nothing but pages: at
+/// 64 KiB a directory of 200,000 entries is about a thousand of them.
+fn dir_page_from(dtpref: u32, rtmax: u32) -> u32 {
+    let ceiling = if rtmax == 0 { MAX_IO_SIZE } else { rtmax.min(MAX_IO_SIZE) };
+    dtpref.min(ceiling).max(DEFAULT_DIR_PAGE)
 }
 
 /// The preferred transfer size capped by the maximum, or whichever of the

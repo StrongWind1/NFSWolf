@@ -498,6 +498,9 @@ impl ShellOps for V4Ops {
     async fn list_dir(&self, dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
         let base = &self.client;
         let d = dir.clone();
+        // The server's largest READ reply is also the largest READDIR page
+        // it will fill (knfsd bounds both by the same payload size).
+        let page = self.io_sizes(dir).await.read.max(nfs_v4::DEFAULT_DIR_PAGE);
         let entries = try_with_escalation(
             &self.identity(),
             &self.cred_cache,
@@ -506,9 +509,8 @@ impl ShellOps for V4Ops {
             is_v4_acces,
             |id| {
                 let rd = self.make_v4(&id);
-                let b = Arc::clone(base);
                 let fh = d.clone();
-                async move { list_dir_v4(&b, &rd, &fh).await }
+                async move { list_dir_v4(&rd, &fh, page).await }
             },
             "NFS4ERR_ACCESS: cannot list directory (exhausted credential ladder)",
         )
@@ -809,28 +811,17 @@ async fn getattr_owner_v4(client: &Nfs4Client, fh: &[u8]) -> Option<((u32, u32),
     Some(((uid, gid), mode))
 }
 
-async fn list_dir_v4(base_client: &Nfs4Client, rd_client: &Nfs4Client, dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
-    let entries = rd_client.readdir_plus(dir.as_bytes()).await.map_err(|e| v4_err(&e))?;
-
-    let dot_info = base_client.getattr(dir.as_bytes()).await.ok().map(|i| v4_info(&i));
-    let mut result = vec![ShellEntry::new(b".".to_vec(), dot_info, Some(dir.clone()))];
-
-    let dotdot_res = base_client.compound(vec![ArgOp::Putfh(dir.0.clone()), ArgOp::Lookupp, ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())]).await;
-    if let Ok(res) = dotdot_res
-        && res.status == 0
-    {
-        let fh = res.results.get(2).and_then(|op| match &op.data {
-            ResOpData::Fh(f) => Some(f.clone()),
-            _ => None,
-        });
-        let info = res.results.get(3).and_then(|op| match &op.data {
-            ResOpData::Getattr(a) => Some(v4_info(&Nfs4FileInfo::from(*a.clone()))),
-            _ => None,
-        });
-        result.push(ShellEntry::new(b"..".to_vec(), info, fh.map(ShellHandle)));
+/// List `dir` with `.` and `..`, which READDIR leaves out: the directory's
+/// own attributes and its parent come in the same COMPOUND as the first
+/// page, so a directory that fits in one costs one round trip.
+async fn list_dir_v4(client: &Nfs4Client, dir: &ShellHandle, page: u32) -> anyhow::Result<Vec<ShellEntry>> {
+    let listing = client.list_dir_around(dir.as_bytes(), page).await.map_err(|e| v4_err(&e))?;
+    let mut result = Vec::with_capacity(listing.entries.len().saturating_add(2));
+    result.push(ShellEntry::new(b".".to_vec(), listing.this.as_ref().map(v4_info), Some(dir.clone())));
+    if let Some((fh, info)) = listing.parent {
+        result.push(ShellEntry::new(b"..".to_vec(), info.as_ref().map(v4_info), Some(ShellHandle(fh))));
     }
-
-    for e in entries {
+    for e in listing.entries {
         result.push(ShellEntry::new(e.raw_name, e.info.as_ref().map(v4_info), e.fh.map(ShellHandle)));
     }
     Ok(result)

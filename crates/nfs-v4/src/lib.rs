@@ -58,7 +58,10 @@ pub mod wire_v41;
 pub mod wire_v42;
 mod xdr;
 
-pub use client::{CopyNotifyReply, CopyOutcome, CopyRequest, DirDelegationRequest, ExchangeIdReply, Extent, LayoutCommitRequest, LayoutGetReply, LayoutGetRequest, LayoutStatsRequest, MinorVersion, Nfs4Client, Nfs4Error, OpenRequest, READ_FILE_MAX_BYTES, SessionParams, SessionRecovery};
+pub use client::{
+    CopyNotifyReply, CopyOutcome, CopyRequest, DEFAULT_DIR_PAGE, DirDelegationRequest, DirListing, ExchangeIdReply, Extent, LayoutCommitRequest, LayoutGetReply, LayoutGetRequest, LayoutStatsRequest, MinorVersion, Nfs4Client, Nfs4Error, OpenRequest, READ_FILE_MAX_BYTES, SessionParams,
+    SessionRecovery,
+};
 pub use session::Nfs4Session;
 pub use session41::{Nfs41Session, SlotOutcome, SlotReservation};
 pub use state::{LockRange, LockState, OpenState};
