@@ -66,9 +66,23 @@ impl Connector for TokioConnector {
 
     async fn connect_with_port(&self, addr: SocketAddr, local_port: u16) -> std::io::Result<Self::Connection> {
         let (socket, local_addr) = if addr.is_ipv4() { (TcpSocket::new_v4()?, SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), local_port)) } else { (TcpSocket::new_v6()?, SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), local_port)) };
+        // A port a connection was just closed from stays in TIME_WAIT for a
+        // minute, and bind() refuses it unless both sockets asked for this.
+        // A client that takes its source ports from a small range -- the
+        // few hundred below 1024, for a server that checks -- runs out of
+        // them after a few dozen connections, in one process or across
+        // several run one after another.
+        socket.set_reuseaddr(true)?;
         socket.bind(local_addr)?;
 
-        let stream = socket.connect(addr).await?;
+        let stream = match socket.connect(addr).await {
+            Ok(stream) => stream,
+            // With the option set, bind() no longer refuses a port that a
+            // live connection to this destination is using; connect() does.
+            // To the caller it is the same thing: the port is taken.
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, e)),
+            Err(e) => return Err(e),
+        };
         stream.set_nodelay(true)?;
         Ok(TokioIo::new(stream))
     }
