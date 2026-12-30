@@ -37,8 +37,14 @@ pub struct RpcClient<IO> {
     /// AUTH_SYS has nothing to verify and always sends AUTH_NONE here
     /// (RFC 5531 Appendix A); the field matters for AUTH_DH and RPCSEC_GSS.
     pub verifier: opaque_auth<'static>,
-    /// Reply verifier from the most recent successful call; `None` when it was
-    /// an empty AUTH_NONE verifier.
+    /// Reply verifier of the most recent call whose reply was `MSG_ACCEPTED`,
+    /// whatever its `accept_stat`; `None` when that verifier was an empty
+    /// AUTH_NONE one, and when the call got no accepted reply.
+    ///
+    /// The verifier of an accepted reply that reports an error is kept
+    /// because RFC 9289 sec. 4.1 needs it: a server answers the AUTH_TLS
+    /// probe with its token even when the reply's `accept_stat` is not
+    /// SUCCESS, as when the probe names a program version it does not have.
     ///
     /// When the server returns a reply verifier with flavor AUTH_SHORT (2),
     /// the body is an opaque session token that can be replayed as a
@@ -99,10 +105,11 @@ where
         let msg = rpc_msg { xid: self.xid, body: msg_body::CALL(call) };
         self.xid = self.xid.wrapping_add(1);
 
+        self.reply_verf = None;
         Self::send_call(&mut self.io, &msg, args).await?;
         let (result, reply_verf) = self.recv_reply_with_verf::<R>(msg.xid).await?;
         self.reply_verf = reply_verf;
-        Ok(result)
+        result
     }
 
     /// Read one call from the peer and answer it.
@@ -148,7 +155,7 @@ where
     /// Read the reply to call `xid`, answering any calls the peer sends
     /// first. Returns the decoded result and the reply verifier (if any --
     /// servers may return AUTH_SHORT tokens here).
-    async fn recv_reply_with_verf<T>(&mut self, xid: u32) -> Result<(T, Option<opaque_auth<'static>>), RpcError>
+    async fn recv_reply_with_verf<T>(&mut self, xid: u32) -> Result<(Result<T, RpcError>, Option<opaque_auth<'static>>), RpcError>
     where
         T: Unpack,
     {
@@ -160,7 +167,7 @@ where
                 self.answer(&record).await?;
                 continue;
             }
-            return parse_reply(record, xid);
+            return Ok(parse_reply_and_verf(record, xid));
         }
     }
 
@@ -238,38 +245,55 @@ pub(crate) async fn read_record(io: &mut impl AsyncRead) -> Result<Vec<u8>, RpcE
 
 /// Decode the reply in `record` as the answer to call `xid`.
 pub(crate) fn parse_reply<T: Unpack>(record: Vec<u8>, xid: u32) -> Result<(T, Option<opaque_auth<'static>>), RpcError> {
+    let (result, verf) = parse_reply_and_verf(record, xid);
+    result.map(|value| (value, verf))
+}
+
+/// Decode the reply in `record` as the answer to call `xid`, and return the
+/// verifier of an accepted reply beside the call's outcome.
+///
+/// The verifier belongs to the reply, not to its result: a `MSG_ACCEPTED`
+/// reply carries one whatever its `accept_stat` (RFC 5531 sec. 9), so it is
+/// returned for a call the server accepted and then failed, too.
+fn parse_reply_and_verf<T: Unpack>(record: Vec<u8>, xid: u32) -> (Result<T, RpcError>, Option<opaque_auth<'static>>) {
     let total_len = record.len();
     let mut cursor = std::io::Cursor::new(record);
-    let (resp_msg, _) = rpc_msg::unpack(&mut cursor)?;
+    let resp_msg = match rpc_msg::unpack(&mut cursor) {
+        Ok((msg, _)) => msg,
+        Err(e) => return (Err(e.into()), None),
+    };
 
     if resp_msg.xid != xid {
-        return Err(RpcError::UnexpectedXid);
+        return (Err(RpcError::UnexpectedXid), None);
     }
 
     let reply = match resp_msg.body {
         msg_body::REPLY(reply_body::MSG_ACCEPTED(reply)) => reply,
-        msg_body::REPLY(reply_body::MSG_DENIED(r)) => return Err(RpcError::from(r)),
-        msg_body::CALL(_) => return Err(RpcError::UnexpectedCall),
+        msg_body::REPLY(reply_body::MSG_DENIED(r)) => return (Err(RpcError::from(r)), None),
+        msg_body::CALL(_) => return (Err(RpcError::UnexpectedCall), None),
     };
 
+    // Surface the reply verifier -- AUTH_SHORT tokens live here, and so
+    // does the AUTH_NONE "STARTTLS" token that answers an AUTH_TLS probe
+    // (RFC 9289 sec. 4.1). Only an empty AUTH_NONE verifier carries nothing.
     let reply_verf = opaque_auth { flavor: reply.verf.flavor, body: onc_xdr::Opaque::owned(reply.verf.body.as_ref().to_vec()) };
+    let verf = if reply_verf.flavor == crate::rpc::auth_flavor::AUTH_NULL && reply_verf.body.as_ref().is_empty() { None } else { Some(reply_verf) };
 
     // try_from fails only for SUCCESS -- every other accept_stat maps to an
     // error, so falling through means the call was accepted.
     if let Ok(err) = RpcError::try_from(reply.reply_data) {
-        return Err(err);
+        return (Err(err), verf);
     }
 
-    let (final_value, _) = T::unpack(&mut cursor)?;
-    if cursor.position() != total_len as u64 {
-        let pos = cursor.position();
-        return Err(RpcError::NotFullyParsed { buf: cursor.into_inner(), pos });
-    }
-    // Surface the reply verifier -- AUTH_SHORT tokens live here, and so
-    // does the AUTH_NONE "STARTTLS" token that answers an AUTH_TLS probe
-    // (RFC 9289 sec. 4.1). Only an empty AUTH_NONE verifier carries nothing.
-    let verf = if reply_verf.flavor == crate::rpc::auth_flavor::AUTH_NULL && reply_verf.body.as_ref().is_empty() { None } else { Some(reply_verf) };
-    Ok((final_value, verf))
+    let result = T::unpack(&mut cursor).map_err(RpcError::from).and_then(|(value, _)| {
+        if cursor.position() == total_len as u64 {
+            Ok(value)
+        } else {
+            let pos = cursor.position();
+            Err(RpcError::NotFullyParsed { buf: cursor.into_inner(), pos })
+        }
+    });
+    (result, verf)
 }
 
 #[cfg(test)]
@@ -318,13 +342,22 @@ mod tests {
     /// An accepted, successful reply to a Void call, carrying `verf_flavor`
     /// and `verf_body` as its verifier, for XID 7.
     fn accepted_reply(verf_flavor: u32, verf_body: &[u8]) -> Vec<u8> {
+        // accept_stat SUCCESS, and a void result.
+        accepted_reply_with(verf_flavor, verf_body, &[0])
+    }
+
+    /// An accepted reply for XID 7 whose verifier is followed by `tail`: the
+    /// `accept_stat` and whatever that status carries.
+    fn accepted_reply_with(verf_flavor: u32, verf_body: &[u8], tail: &[u32]) -> Vec<u8> {
         let mut msg = Vec::new();
         for word in [7u32, 1, 0, verf_flavor, u32::try_from(verf_body.len()).unwrap()] {
             msg.extend_from_slice(&word.to_be_bytes());
         }
         msg.extend_from_slice(verf_body);
         msg.resize(msg.len().next_multiple_of(4), 0);
-        msg.extend_from_slice(&0u32.to_be_bytes()); // accept_stat SUCCESS
+        for word in tail {
+            msg.extend_from_slice(&word.to_be_bytes());
+        }
         let mut out = (0x8000_0000u32 | u32::try_from(msg.len()).unwrap()).to_be_bytes().to_vec();
         out.extend_from_slice(&msg);
         out
@@ -344,6 +377,26 @@ mod tests {
         let mut rpc = client(accepted_reply(0, b""));
         rpc.xid = 7;
         let Void = rpc.call::<Void, Void>(100_003, 3, 0, &Void).await.unwrap();
+        assert!(rpc.reply_verf.is_none());
+    }
+
+    /// The token is in the reply whatever the call's outcome: RFC 9289
+    /// sec. 4.1 has a server answer the AUTH_TLS probe with it even when the
+    /// reply's `accept_stat` is not SUCCESS. Here the probe names a program
+    /// version the server lacks (`PROG_MISMATCH`, with the range it has), and
+    /// a call that gets no accepted reply after that clears it.
+    #[tokio::test]
+    async fn the_verifier_of_an_accepted_reply_is_kept_when_the_call_fails() {
+        let mut rpc = client(accepted_reply_with(0, b"STARTTLS", &[2, 4, 4]));
+        rpc.xid = 7;
+        let err = rpc.call::<Void, Void>(100_003, 3, 0, &Void).await.expect_err("the version is not served");
+        assert!(matches!(err, RpcError::ProgMismatch { low: 4, high: 4 }), "{err:?}");
+        let verf = rpc.reply_verf.as_ref().expect("the verifier of the accepted reply");
+        assert_eq!((verf.flavor, verf.body.as_ref()), (crate::rpc::auth_flavor::AUTH_NULL, &b"STARTTLS"[..]));
+
+        // The scripted reply is used up: the next call reads nothing, and
+        // the verifier of the call before it is not left standing.
+        let _lost = rpc.call::<Void, Void>(100_003, 3, 0, &Void).await.expect_err("no reply");
         assert!(rpc.reply_verf.is_none());
     }
 
