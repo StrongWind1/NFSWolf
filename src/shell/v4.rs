@@ -44,6 +44,8 @@ pub(crate) struct V4Ops {
     /// them; see `V3Ops`'s field of the same name for why one value serves the
     /// session.
     io_sizes: std::sync::OnceLock<IoSizes>,
+    /// The reply size to ask for per page of a directory listing.
+    dir_page: std::sync::OnceLock<u32>,
     /// Opens held for a server that will not do I/O without one.
     opens: Arc<FileOpens>,
 }
@@ -153,7 +155,15 @@ impl FileOpens {
 
 impl V4Ops {
     pub(crate) fn new(client: Arc<Nfs4Client>) -> Self {
-        Self { client, owners: tokio::sync::Mutex::new(Owners::default()), cred_cache: CredCache::new(), instance_id: V4_INSTANCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), io_sizes: std::sync::OnceLock::new(), opens: Arc::new(FileOpens::default()) }
+        Self {
+            client,
+            owners: tokio::sync::Mutex::new(Owners::default()),
+            cred_cache: CredCache::new(),
+            instance_id: V4_INSTANCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            io_sizes: std::sync::OnceLock::new(),
+            dir_page: std::sync::OnceLock::new(),
+            opens: Arc::new(FileOpens::default()),
+        }
     }
 
     /// The opens this backend and every identity derived from it hold, for
@@ -560,8 +570,15 @@ impl ShellOps for V4Ops {
         let base = &self.client;
         let d = dir.clone();
         // The server's largest READ reply is also the largest READDIR page
-        // it will fill (knfsd bounds both by the same payload size).
-        let page = self.io_sizes(dir).await.read.max(nfs_v4::DEFAULT_DIR_PAGE);
+        // it will fill (knfsd bounds both by the same payload size). Asked
+        // for once, whatever the answer: a walk lists many directories.
+        let page = if let Some(page) = self.dir_page.get() {
+            *page
+        } else {
+            let page = self.io_sizes(dir).await.read.max(nfs_v4::DEFAULT_DIR_PAGE);
+            _ = self.dir_page.set(page);
+            page
+        };
         let entries = try_with_escalation(
             &self.identity(),
             &self.cred_cache,

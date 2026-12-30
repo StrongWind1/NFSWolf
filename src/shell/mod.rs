@@ -1988,10 +1988,9 @@ fn write_plain(file: std::fs::File, mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>
 ///
 /// The local file is created once the first READ has succeeded, so an entry
 /// that cannot be read leaves nothing behind that looks like an empty file.
-/// A file that fits in one reply -- most of a tree -- is written in place,
-/// with no writer thread to hand it to.
-async fn fetch_file<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, dest: &Path, budget: &transfer::Budget) -> anyhow::Result<u64> {
-    let chunk = ops.io_sizes(fh).await.read;
+/// A file that fits in one reply of `chunk` bytes -- most of a tree -- is
+/// written in place, with no writer thread to hand it to.
+async fn fetch_file<O: ShellOps>(ops: &O, fh: &ShellHandle, chunk: u32, size_hint: u64, dest: &Path, budget: &transfer::Budget) -> anyhow::Result<u64> {
     let first = transfer::limited(budget, ops.read_at(fh, 0, chunk)).await?;
     if first.eof || first.data.is_empty() {
         std::fs::write(dest, &first.data).map_err(|e| anyhow::anyhow!("write {}: {e}", name::show_local(dest)))?;
@@ -2070,14 +2069,17 @@ async fn download_tree<O: ShellOps>(ops: &O, root: &ShellHandle, local_root: &Pa
     let budget = transfer::Budget::new(depth);
     let bar = tree_spinner();
     let tree = TreeTransfer { ops, budget: &budget, bar: &bar };
-    let totals = run_tree(depth, get_dir_job(&tree, root.clone(), Vec::new(), local_root.to_path_buf()), "download").await;
+    // The READ size is asked for once, not before every file.
+    let chunk = ops.io_sizes(root).await.read;
+    let totals = run_tree(depth, get_dir_job(&tree, root.clone(), Vec::new(), local_root.to_path_buf(), chunk), "download").await;
     bar.finish_and_clear();
     totals
 }
 
 /// A job that makes the local directory `local`, lists the remote one `dir`
-/// and queues a job for everything in it.
-fn get_dir_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, dir: ShellHandle, at: walk::Position, local: std::path::PathBuf) -> walk::Job<'a, Moved> {
+/// and queues a job for everything in it. Files are read `chunk` bytes at a
+/// time.
+fn get_dir_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, dir: ShellHandle, at: walk::Position, local: std::path::PathBuf, chunk: u32) -> walk::Job<'a, Moved> {
     Box::pin(async move {
         let shown = name::show_local(&local);
         if let Err(e) = std::fs::create_dir_all(&local) {
@@ -2105,13 +2107,13 @@ fn get_dir_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, dir: ShellHandle,
                 if let Some(fh) = entry.handle
                     && deeper
                 {
-                    next.push((position.clone(), get_dir_job(tree, fh, position, local_entry)));
+                    next.push((position.clone(), get_dir_job(tree, fh, position, local_entry, chunk)));
                 }
             } else {
                 // Only an entry that came without a handle needs its
                 // directory again, to be looked up in.
                 let parent = if entry.handle.is_none() { Some(dir.clone()) } else { None };
-                next.push((position, get_file_job(tree, parent, entry, local_entry)));
+                next.push((position, get_file_job(tree, parent, entry, local_entry, chunk)));
             }
         }
         walk::Step { value: (shown, Ok(0)), next }
@@ -2120,7 +2122,7 @@ fn get_dir_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, dir: ShellHandle,
 
 /// A job that downloads the file `entry` to `local`, looking it up in
 /// `parent` first when the listing gave no handle for it.
-fn get_file_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, parent: Option<ShellHandle>, entry: ShellEntry, local: std::path::PathBuf) -> walk::Job<'a, Moved> {
+fn get_file_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, parent: Option<ShellHandle>, entry: ShellEntry, local: std::path::PathBuf, chunk: u32) -> walk::Job<'a, Moved> {
     Box::pin(async move {
         let fh = match (entry.handle, parent) {
             (Some(fh), _) => fh,
@@ -2131,7 +2133,7 @@ fn get_file_job<'a, O: ShellOps>(tree: &'a TreeTransfer<'a, O>, parent: Option<S
             (None, None) => return walk::Step::leaf((entry.name, Err(anyhow::anyhow!("no handle")))),
         };
         let size = entry.info.as_ref().map_or(0, |a| a.size);
-        let fetched = fetch_file(tree.ops, &fh, size, &local, tree.budget).await;
+        let fetched = fetch_file(tree.ops, &fh, chunk, size, &local, tree.budget).await;
         if fetched.is_ok() {
             tree.bar.set_message(entry.name.clone());
             tree.bar.inc(1);

@@ -51,6 +51,9 @@ impl V3Ops {
             return (*sizes, *page);
         }
         let Ok(info) = self.nfs3.info_fs(&to_v3_fh(fh)).await else {
+            // The page size is settled all the same: a walk lists many
+            // directories, and must not ask again before each of them.
+            _ = self.dir_page.set(DEFAULT_DIR_PAGE);
             return (IoSizes::DEFAULT, DEFAULT_DIR_PAGE);
         };
         tracing::debug!(rtmax = info.rtmax, rtpref = info.rtpref, wtmax = info.wtmax, wtpref = info.wtpref, dtpref = info.dtpref, "FSINFO");
@@ -183,7 +186,10 @@ impl ShellOps for V3Ops {
 
     async fn list_dir(&self, dir: &ShellHandle) -> anyhow::Result<Vec<ShellEntry>> {
         let fh3 = to_v3_fh(dir);
-        let page = self.limits(dir).await.1;
+        let page = match self.dir_page.get() {
+            Some(page) => *page,
+            None => self.limits(dir).await.1,
+        };
         let entries = try_with_escalation(
             &self.identity(),
             &self.cred_cache,
