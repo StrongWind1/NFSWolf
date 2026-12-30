@@ -23,6 +23,10 @@ confidence-threshold = 0.95
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+# xdr-oracle is an unpublished test-support crate, so the protocol crates name
+# it by path alone: cargo strips a version-less path dev-dependency on publish,
+# and one with a version would have to exist on crates.io.
+allow-wildcard-paths = true
 highlight = "all"
 
 # Transitive duplicates we cannot resolve -- different direct deps pin

@@ -220,7 +220,8 @@ impl<E> From<E> for Nfs4Error<E> {
 }
 
 impl<E> Nfs4Error<E> {
-    /// True for transient errors that should trip the circuit breaker.
+    /// True when the server reported trouble of its own instead of a decision
+    /// about the request; see [`Nfs4Status::is_transient`].
     pub fn is_transient(&self) -> bool {
         self.nfs_status().is_some_and(Nfs4Status::is_transient)
     }
@@ -276,6 +277,13 @@ impl<E> Nfs4Error<E> {
 /// Translate a non-zero COMPOUND status into a typed error.
 pub(crate) fn check_status<E>(status: u32) -> Result<(), Nfs4Error<E>> {
     if status == 0 { Ok(()) } else { Err(Nfs4Error::Status(Nfs4Status::from_u32(status))) }
+}
+
+/// A name or link target for display: UTF-8 where it is, replacement
+/// characters where not. What comes back may no longer name the file, so
+/// the bytes stay beside it wherever the caller might send the name again.
+pub(crate) fn display_name(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).into_owned()
 }
 
 /// Take the result data of the operation at `index`, leaving `None` behind.
@@ -1149,17 +1157,22 @@ impl<T: RpcTransport> Nfs4Client<T> {
 
     /// Navigate to `components` starting from root, return the resulting FH.
     ///
-    /// For root (`"/"`) pass an empty slice.
+    /// For root (`"/"`) pass an empty slice (`&[] as &[&str]`), or call
+    /// [`get_root_fh`](Self::get_root_fh).
     /// For `"/etc"` pass `&["etc"]`.
     /// For `"/etc/nfs"` pass `&["etc", "nfs"]`.
+    ///
+    /// Each component is sent as the bytes given (see
+    /// [`lookup`](Self::lookup)), so a slice of `&str` and a slice of byte
+    /// strings both work.
     ///
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn lookup_fh(&self, components: &[&str]) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
+    pub async fn lookup_fh(&self, components: &[impl AsRef<[u8]>]) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
         let mut ops = Vec::with_capacity(components.len() + 2);
         ops.push(ArgOp::Putrootfh);
-        ops.extend(components.iter().map(|c| ArgOp::Lookup((*c).to_owned())));
+        ops.extend(components.iter().map(|c| ArgOp::Lookup(c.as_ref().to_vec())));
         self.fh_after(ops).await
     }
 
@@ -1171,13 +1184,13 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn lookup_from_fh(&self, start_fh: &[u8], components: &[&str]) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
+    pub async fn lookup_from_fh(&self, start_fh: &[u8], components: &[impl AsRef<[u8]>]) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
         if components.is_empty() {
             return Ok(start_fh.to_vec());
         }
         let mut ops = Vec::with_capacity(components.len() + 2);
         ops.push(ArgOp::Putfh(start_fh.to_vec()));
-        ops.extend(components.iter().map(|c| ArgOp::Lookup((*c).to_owned())));
+        ops.extend(components.iter().map(|c| ArgOp::Lookup(c.as_ref().to_vec())));
         self.fh_after(ops).await
     }
 
@@ -1187,11 +1200,18 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// Issues PUTFH + LOOKUP + GETFH + GETATTR in one COMPOUND, avoiding the
     /// two-round-trip cost of a separate `lookup_from_fh` + getattr.
     ///
+    /// The name goes out as the bytes given: a `&str`, or the
+    /// [`raw_name`](Nfs4DirEntry::raw_name) of a listed entry whose name is
+    /// not UTF-8. UTF-8 is the preferred encoding of a name, not a required
+    /// one (RFC 7530 sec. 12.4), and a server that keeps names as bytes
+    /// matches them octet by octet (sec. 12.8). One that accepts only UTF-8
+    /// may answer `NFS4ERR_INVAL` (sec. 12.7).
+    ///
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn lookup(&self, dir_fh: &[u8], name: &str) -> Result<(Vec<u8>, Nfs4FileInfo), Nfs4Error<T::Error>> {
-        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Lookup(name.to_owned()), ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())]).await?;
+    pub async fn lookup(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(Vec<u8>, Nfs4FileInfo), Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Lookup(name.as_ref().to_vec()), ArgOp::Getfh, ArgOp::Getattr(AttrRequest::shell_attrs())]).await?;
         match (take(&mut res, 2), take(&mut res, 3)) {
             (ResOpData::Fh(fh), ResOpData::Getattr(attrs)) => Ok((fh, Nfs4FileInfo::from(*attrs))),
             _ => Err(Nfs4Error::MissingResult),
@@ -1343,8 +1363,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn secinfo(&self, dir_fh: &[u8], name: &str) -> Result<Vec<SecInfoEntry>, Nfs4Error<T::Error>> {
-        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Secinfo(name.to_owned())]).await?;
+    pub async fn secinfo(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<Vec<SecInfoEntry>, Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Secinfo(name.as_ref().to_vec())]).await?;
         match take(&mut res, 1) {
             ResOpData::SecFlavors(entries) => Ok(entries),
             _ => Err(Nfs4Error::MissingResult),
@@ -1355,10 +1375,14 @@ impl<T: RpcTransport> Nfs4Client<T> {
     // Directories
     // -----------------------------------------------------------------------
 
-    /// List directory entries for the directory at `dir_fh`.
+    /// List directory entries for the directory at `dir_fh`, for display.
     ///
     /// Returns entry names excluding `"."` and `".."`. Requests no inline
     /// attributes (`AttrRequest::empty`) to keep the response compact.
+    ///
+    /// A name that is not UTF-8 has its invalid bytes replaced, so it may
+    /// not name the entry any more; use
+    /// [`list_dir_raw`](Self::list_dir_raw) to get the names as sent.
     ///
     /// Pages through the whole directory (RFC 7530 sec. 16.24), stopping at
     /// `eof`, an empty page, a cookie that does not advance, or one million
@@ -1369,6 +1393,20 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
     pub async fn list_dir(&self, dir_fh: &[u8]) -> Result<Vec<String>, Nfs4Error<T::Error>> {
+        Ok(self.list_dir_raw(dir_fh).await?.iter().map(|name| display_name(name)).collect())
+    }
+
+    /// List directory entries for the directory at `dir_fh`, each name as
+    /// the bytes the server sent.
+    ///
+    /// Like [`list_dir`](Self::list_dir), without the conversion to text:
+    /// these are the names to pass back to [`lookup`](Self::lookup),
+    /// [`remove`](Self::remove) or [`rename`](Self::rename).
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn list_dir_raw(&self, dir_fh: &[u8]) -> Result<Vec<Vec<u8>>, Nfs4Error<T::Error>> {
         let mut names = Vec::new();
         self.readdir_pages(dir_fh, 4096, &AttrRequest::empty(), |e| names.push(e.name)).await?;
         Ok(names)
@@ -1420,7 +1458,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
             let mut attrs = e.attrs;
             let rdattr_error = attrs.as_ref().and_then(Fattr4Decoded::rdattr_error);
             let fh = attrs.as_mut().and_then(|a| a.filehandle.take());
-            entries.push(Nfs4DirEntry { name: e.name, cookie: e.cookie, fh, info: attrs.map(Nfs4FileInfo::from), rdattr_error });
+            entries.push(Nfs4DirEntry { name: display_name(&e.name), raw_name: e.name, cookie: e.cookie, fh, info: attrs.map(Nfs4FileInfo::from), rdattr_error });
         })
         .await?;
         Ok(entries)
@@ -1457,7 +1495,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
                 break;
             };
             raw_seen = raw_seen.saturating_add(entries.len());
-            entries.into_iter().filter(|e| e.name != "." && e.name != "..").for_each(&mut each);
+            entries.into_iter().filter(|e| e.name != b"." && e.name != b"..").for_each(&mut each);
             if eof {
                 break;
             }
@@ -1483,7 +1521,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn mkdir(&self, dir_fh: &[u8], name: &str) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+    pub async fn mkdir(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
         self.create(dir_fh, name, CreateType4::Dir, Fattr4::default()).await
     }
 
@@ -1492,7 +1530,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn mkdir_with_attrs(&self, dir_fh: &[u8], name: &str, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+    pub async fn mkdir_with_attrs(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized), attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
         self.create(dir_fh, name, CreateType4::Dir, attrs).await
     }
 
@@ -1500,11 +1538,14 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// Returns `(new_fh, change_info)`. Uses empty initial attributes.
     ///
+    /// The target is stored as the bytes given: a link's contents are
+    /// opaque to the server and need not be UTF-8 (RFC 7530 sec. 12.4).
+    ///
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn symlink(&self, dir_fh: &[u8], name: &str, target: &str) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
-        self.create(dir_fh, name, CreateType4::Lnk(target.to_owned()), Fattr4::default()).await
+    pub async fn symlink(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized), target: &(impl AsRef<[u8]> + ?Sized)) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+        self.create(dir_fh, name, CreateType4::Lnk(target.as_ref().to_vec()), Fattr4::default()).await
     }
 
     /// Create a symbolic link with explicit initial attributes (`createattrs`).
@@ -1512,8 +1553,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn symlink_with_attrs(&self, dir_fh: &[u8], name: &str, target: &str, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
-        self.create(dir_fh, name, CreateType4::Lnk(target.to_owned()), attrs).await
+    pub async fn symlink_with_attrs(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized), target: &(impl AsRef<[u8]> + ?Sized), attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+        self.create(dir_fh, name, CreateType4::Lnk(target.as_ref().to_vec()), attrs).await
     }
 
     /// CREATE -- create anything but a regular file: a directory, a
@@ -1525,7 +1566,7 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn create(&self, dir_fh: &[u8], name: &str, objtype: CreateType4, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
+    pub async fn create(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized), objtype: CreateType4, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4), Nfs4Error<T::Error>> {
         self.create_with_attrset(dir_fh, name, objtype, attrs).await.map(|(fh, cinfo, _)| (fh, cinfo))
     }
 
@@ -1535,8 +1576,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn create_with_attrset(&self, dir_fh: &[u8], name: &str, objtype: CreateType4, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4, Vec<u32>), Nfs4Error<T::Error>> {
-        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Create { objtype, objname: name.to_owned(), createattrs: attrs }, ArgOp::Getfh]).await?;
+    pub async fn create_with_attrset(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized), objtype: CreateType4, attrs: Fattr4) -> Result<(Vec<u8>, ChangeInfo4, Vec<u32>), Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Create { objtype, objname: name.as_ref().to_vec(), createattrs: attrs }, ArgOp::Getfh]).await?;
         match (take(&mut res, 1), take(&mut res, 2)) {
             (ResOpData::Create { cinfo, attrset }, ResOpData::Fh(fh)) => Ok((fh, cinfo, attrset)),
             _ => Err(Nfs4Error::MissingResult),
@@ -1550,8 +1591,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn remove(&self, dir_fh: &[u8], name: &str) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
-        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Remove { target: name.to_owned() }]).await?;
+    pub async fn remove(&self, dir_fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Remove { target: name.as_ref().to_vec() }]).await?;
         match take(&mut res, 1) {
             ResOpData::ChangeInfo(ci) => Ok(ci),
             _ => Err(Nfs4Error::MissingResult),
@@ -1567,8 +1608,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn rename(&self, src_dir_fh: &[u8], oldname: &str, dst_dir_fh: &[u8], newname: &str) -> Result<(ChangeInfo4, ChangeInfo4), Nfs4Error<T::Error>> {
-        let mut res = self.run(vec![ArgOp::Putfh(src_dir_fh.to_vec()), ArgOp::Savefh, ArgOp::Putfh(dst_dir_fh.to_vec()), ArgOp::Rename { oldname: oldname.to_owned(), newname: newname.to_owned() }]).await?;
+    pub async fn rename(&self, src_dir_fh: &[u8], oldname: &(impl AsRef<[u8]> + ?Sized), dst_dir_fh: &[u8], newname: &(impl AsRef<[u8]> + ?Sized)) -> Result<(ChangeInfo4, ChangeInfo4), Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(src_dir_fh.to_vec()), ArgOp::Savefh, ArgOp::Putfh(dst_dir_fh.to_vec()), ArgOp::Rename { oldname: oldname.as_ref().to_vec(), newname: newname.as_ref().to_vec() }]).await?;
         match take(&mut res, 3) {
             ResOpData::RenameInfo { source, target } => Ok((source, target)),
             _ => Err(Nfs4Error::MissingResult),
@@ -1583,8 +1624,8 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
-    pub async fn link(&self, src_fh: &[u8], dir_fh: &[u8], newname: &str) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
-        let mut res = self.run(vec![ArgOp::Putfh(src_fh.to_vec()), ArgOp::Savefh, ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Link { newname: newname.to_owned() }]).await?;
+    pub async fn link(&self, src_fh: &[u8], dir_fh: &[u8], newname: &(impl AsRef<[u8]> + ?Sized)) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
+        let mut res = self.run(vec![ArgOp::Putfh(src_fh.to_vec()), ArgOp::Savefh, ArgOp::Putfh(dir_fh.to_vec()), ArgOp::Link { newname: newname.as_ref().to_vec() }]).await?;
         match take(&mut res, 3) {
             ResOpData::ChangeInfo(ci) => Ok(ci),
             _ => Err(Nfs4Error::MissingResult),
@@ -1595,12 +1636,27 @@ impl<T: RpcTransport> Nfs4Client<T> {
     // Reading and writing by stateid
     // -----------------------------------------------------------------------
 
-    /// Read symbolic link target (RFC 7530 sec. 16.25).
+    /// Read symbolic link target (RFC 7530 sec. 16.25), for display.
+    ///
+    /// A target that is not UTF-8 has its invalid bytes replaced; use
+    /// [`readlink_raw`](Self::readlink_raw) to get it as sent.
     ///
     /// # Errors
     ///
     /// As [`get_root_fh`](Self::get_root_fh).
     pub async fn readlink(&self, fh: &[u8]) -> Result<String, Nfs4Error<T::Error>> {
+        Ok(display_name(&self.readlink_raw(fh).await?))
+    }
+
+    /// Read symbolic link target as the bytes the server sent.
+    ///
+    /// `linktext4` is opaque: the server stores a link's contents without
+    /// interpreting them, and they need not be UTF-8 (RFC 7530 sec. 12.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`get_root_fh`](Self::get_root_fh).
+    pub async fn readlink_raw(&self, fh: &[u8]) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
         let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Readlink]).await?;
         match take(&mut res, 1) {
             ResOpData::Readlink(target) => Ok(target),

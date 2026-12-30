@@ -57,6 +57,7 @@ All XDR data types from RFC 4506 are implemented:
 - [x] MOUNT v3: NULL, MNT, UMNT, UMNTALL, DUMP, EXPORT
 - [x] Auth flavor extraction from MNT response
 - [x] Export list with group parsing
+- [x] Every encoding checked against the XDR of both RFCs (`tests/xdr/`), and the client run against a scripted mount daemon that checks each call against its version's procedure table
 
 ### nfs-v2 (RFC 1094)
 
@@ -65,6 +66,7 @@ All 18 NFSv2 procedures implemented:
 - [x] NULL, GETATTR, SETATTR, ROOT, LOOKUP, READLINK
 - [x] READ, WRITECACHE, WRITE, CREATE, REMOVE, RENAME
 - [x] LINK, SYMLINK, MKDIR, RMDIR, READDIR, STATFS
+- [x] Every argument and result checked field by field against RFC 1094's XDR (`tests/xdr/rfc1094-nfsv2.x`, a transcription: the RFC predates the XDR language of RFC 4506)
 
 ### nfs-v3 (RFC 1813)
 
@@ -74,6 +76,14 @@ All 22 NFSv3 procedures implemented:
 - [x] READ, WRITE, CREATE, MKDIR, SYMLINK, MKNOD
 - [x] REMOVE, RMDIR, RENAME, LINK, READDIR, READDIRPLUS
 - [x] FSSTAT, FSINFO, PATHCONF, COMMIT
+- [x] Every argument and result, on success and on failure, checked field by field against RFC 1813's XDR (`tests/xdr/rfc1813-nfsv3.x`, 142 definitions and the procedure table)
+- [x] Client behaviour the RFC leaves to the client, run against an in-process server: cookie and verifier paging, READDIR when READDIRPLUS is `NFS3ERR_NOTSUPP`, a restart after `NFS3ERR_BAD_COOKIE`, short reads and writes, the write verifier, the three CREATE modes, the SETATTR guard
+- [x] Live-tested against Linux knfsd (read and write) and Windows Server (read only)
+
+- [x] Entries a listing returns without attributes or a handle (every READDIR entry; a mount point in a Linux server's READDIRPLUS) completed by LOOKUP
+- [x] `NFS3ERR_JUKEBOX` resent by the pooled transport, for the requests that are safe to send twice
+
+Not covered: the lock manager and status monitor protocols of RFC 1813 Appendix II (removed with the lock-DoS module), and NFSv3 over UDP beyond the single-call probes. WebNFS (RFC 2054) is probed, not implemented as a feature: `analyze` tries the public file handle over NFSv3 and NFSv2 and, when it answers, a multi-component LOOKUP in each form of RFC 2054 Section 6.1 (relative, absolute, and a native path behind `0x80`), and `escape` takes the public handle as a seed. The symbolic-link rules of Section 6.2 are not followed. No server with WebNFS was at hand: the probes are checked for what they send, not for what a server answers.
 
 ### nfs-v4 (RFC 7530, RFC 8881, RFC 7862)
 

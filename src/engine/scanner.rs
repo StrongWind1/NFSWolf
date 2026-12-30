@@ -271,6 +271,22 @@ impl ScanJob {
     }
 }
 
+/// The port to pin the MOUNT client to, out of the portmapper's
+/// `(version, protocol, port)` registrations for the mount program.
+///
+/// The client speaks TCP, so only a TCP registration will do. A mount daemon
+/// without a fixed port registers one port for TCP and another for UDP, and
+/// a TCP connection to the UDP one is refused, which used to cost the scan
+/// its export list whenever that entry happened to come first. MOUNT v3 is
+/// preferred, since it returns the flavors an export accepts (RFC 1813
+/// Appendix I); the lowest port breaks a tie, so the choice is the same on
+/// every run.
+fn tcp_mount_port(registrations: impl Iterator<Item = (u32, u32, u16)>) -> Option<u16> {
+    // IPPROTO_TCP, as the portmapper reports it (RFC 1057 Appendix A).
+    const TCP: u32 = 6;
+    registrations.filter(|&(_, protocol, _)| protocol == TCP).map(|(version, _, port)| (version != 3, port)).min().map(|(_, port)| port)
+}
+
 /// Probe a single host. Returns `None` if no NFS version is confirmed.
 ///
 /// Three-phase pipeline: (1) port discovery with parallel RPC + NFS probes,
@@ -576,7 +592,14 @@ async fn scan_host(target: TargetSpec, job: ScanJob) -> Option<HostResult> {
     // mountd port via UDP DUMP/GETPORT, pin the client to that port so
     // EXPORT and DUMP calls connect directly instead of trying GETPORT
     // through the unreachable TCP portmapper.
-    let explicit_mount_port = job.mount_port.or_else(|| if portmap_reachability.has_tcp() { None } else { mountd_ports.iter().next().copied() });
+    let explicit_mount_port = job.mount_port.or_else(|| {
+        if portmap_reachability.has_tcp() {
+            return None;
+        }
+        // Nothing registered for TCP: the port the fallback probe answered
+        // on, or failing that the lowest one known, so runs agree.
+        tcp_mount_port(mount_from_dump.iter().chain(mount_from_getport.iter()).copied()).or_else(|| mountd_ports.iter().min().copied())
+    });
     let mount_client = job.mount_client(explicit_mount_port);
 
     // =======================================================================
@@ -890,5 +913,31 @@ async fn connect_tcp_for_rpcbind(addr: SocketAddr, proxy: Option<&str>) -> anyho
     } else {
         let stream = TcpStream::connect(addr).await?;
         Ok(TokioIo::new(stream))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tcp_mount_port;
+
+    const TCP: u32 = 6;
+    const UDP: u32 = 17;
+
+    /// A mount daemon with no fixed port, as `rpcinfo -p` lists it: each
+    /// version on one port for UDP and another for TCP.
+    #[test]
+    fn the_mount_port_to_pin_is_a_tcp_one() {
+        let floating = [(1, UDP, 51_234), (1, TCP, 43_567), (2, UDP, 51_234), (2, TCP, 43_567), (3, UDP, 51_234), (3, TCP, 43_567)];
+        assert_eq!(tcp_mount_port(floating.into_iter()), Some(43_567));
+        // Whatever order the portmapper lists them in.
+        assert_eq!(tcp_mount_port(floating.into_iter().rev()), Some(43_567));
+    }
+
+    #[test]
+    fn mount_v3_is_preferred_and_udp_alone_is_no_port() {
+        assert_eq!(tcp_mount_port([(1, TCP, 600), (3, TCP, 700)].into_iter()), Some(700));
+        assert_eq!(tcp_mount_port([(1, TCP, 900), (1, TCP, 600)].into_iter()), Some(600));
+        assert_eq!(tcp_mount_port([(3, UDP, 700), (1, UDP, 600)].into_iter()), None);
+        assert_eq!(tcp_mount_port(std::iter::empty()), None);
     }
 }

@@ -1,0 +1,44 @@
+Provenance of nfs-mount
+=======================
+
+This crate contains code derived from the Vaiz/nfs3 project
+<https://github.com/Vaiz/nfs3>, which is released into the public domain under
+the Unlicense.
+
+The Unlicense places no conditions on copying, modification, or relicensing.
+This NOTICE records the origin as a matter of good practice, not obligation.
+
+Code absorbed from Vaiz/nfs3 (Unlicense), by way of the nfs-v3 crate it was
+first absorbed into:
+
+  From crate nfs3_types:
+    src/mount.rs                -> src/wire.rs (the MOUNT version 3 types)
+
+  From crate nfs3_client:
+    src/mount.rs                -> src/client.rs (the MOUNT version 3 calls)
+    src/error.rs (MountError)   -> src/error.rs
+
+Written by the NFSWolf authors (Apache-2.0, no upstream origin):
+
+    src/wire.rs                 -- the MOUNT version 1 types, and statuses kept
+                                   when the protocol does not name them
+    src/client.rs               -- MOUNT version 1, one client for both
+                                   versions, MountedHandle
+    tests/integration/*.rs      -- conformance tests and the scripted mount
+                                   daemon
+
+Test fixtures
+-------------
+
+The files under tests/xdr/ hold the XDR definitions of the two MOUNT versions
+so that the test suite can check this crate's encodings against the
+specifications themselves:
+
+  rfc1813-mount3.x   RFC 1813 Appendix I, lifted unchanged from its text
+  rfc1094-mount1.x   RFC 1094 Appendix A, transcribed into the XDR language of
+                     RFC 4506, which RFC 1094 predates
+
+Both RFCs (Sun Microsystems, 1995 and 1989) predate the IETF Trust's licence
+for code components and carry no copyright notice; each says "Distribution of
+this memo is unlimited". The files are used by the tests only and are not part
+of the published crate.

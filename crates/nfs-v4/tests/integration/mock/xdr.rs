@@ -57,6 +57,8 @@ impl Args {
         }
     }
 
+    /// The text at `path`: an address, never a file name or a link target,
+    /// which are bytes and are read with [`bytes`](Self::bytes).
     pub fn string(&self, path: &str) -> String {
         String::from_utf8(self.bytes(path)).unwrap_or_else(|_| panic!("`{path}` is not UTF-8"))
     }

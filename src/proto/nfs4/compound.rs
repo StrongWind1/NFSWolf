@@ -272,8 +272,8 @@ impl Nfs4DirectClient {
             let Some(last_cookie) = entries.last().map(|e| e.cookie) else { break };
             raw_seen = raw_seen.saturating_add(entries.len());
             for e in entries {
-                if e.name != "." && e.name != ".." {
-                    names.push(e.name.clone());
+                if e.name != b"." && e.name != b".." {
+                    names.push(String::from_utf8_lossy(&e.name).into_owned());
                 }
             }
             if eof {

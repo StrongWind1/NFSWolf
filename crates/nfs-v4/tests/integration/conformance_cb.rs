@@ -277,7 +277,7 @@ fn at(path: &str, field: &str) -> String {
 
 /// What the RFC's `notify_entry4` at `path` should decode to.
 fn entry(v: &Vector, path: &str) -> nfs_v4::cb::NotifyEntry4 {
-    nfs_v4::cb::NotifyEntry4 { file: v.string(&at(path, "ne_file")), attrs: Fattr4 { bitmap: AttrRequest { words: v.words(&at(path, "ne_attrs.attrmask")) }, attrvals: v.bytes(&at(path, "ne_attrs.attr_vals")) } }
+    nfs_v4::cb::NotifyEntry4 { file: v.bytes(&at(path, "ne_file")), attrs: Fattr4 { bitmap: AttrRequest { words: v.words(&at(path, "ne_attrs.attrmask")) }, attrvals: v.bytes(&at(path, "ne_attrs.attr_vals")) } }
 }
 
 fn remove(v: &Vector, path: &str) -> nfs_v4::cb::NotifyRemove4 {
@@ -319,6 +319,14 @@ fn directory_notifications_of_every_type() {
     // NOTIFY4_REMOVE_ENTRY (2).
     let v = s.generate("notify_remove4", &[]);
     assert_eq!(one_change(2, &v.bytes), DirNotification::RemoveEntry(remove(&v, "")));
+    v.finish();
+
+    // An entry whose name is not UTF-8 is named by its bytes, the ones a
+    // READDIR of the directory listed (RFC 8881 sec. 14.4).
+    let v = s.generate("notify_remove4", &[("nrm_old_entry.ne_file", "hex:636166e9ff")]);
+    let DirNotification::RemoveEntry(gone) = one_change(2, &v.bytes) else { panic!("a removal") };
+    assert_eq!(gone.old_entry.file, b"caf\xe9\xff");
+    assert_eq!(gone, remove(&v, ""));
     v.finish();
 
     // NOTIFY4_ADD_ENTRY (3), with and without its three optional parts.

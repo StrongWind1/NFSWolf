@@ -12,6 +12,10 @@
 #   nfs-v3          -- NFS v3 (RFC 1813)
 #   nfs-v4          -- NFS v4.0/4.1/4.2 (RFC 7530 / 8881 / 7862)
 #
+# A ninth crate, xdr-oracle, is test support and is not published: the
+# XDR-language interpreter the protocol crates' conformance tests check
+# their encodings against.
+#
 # Origin: Vaiz/nfs3 (Unlicense) plus NFSv2, NFSv4, MOUNT, and rpcbind
 # layers written for NFSWolf.  See the NOTICE file in each crate.
 # ---------------------------------------------------------------------------

@@ -83,7 +83,7 @@ pub(crate) fn build_export_lookup_ops(components: &[&str]) -> Vec<crate::proto::
     let mut ops = Vec::with_capacity(components.len() + 2);
     ops.push(ArgOp::Putrootfh);
     for &c in components {
-        ops.push(ArgOp::Lookup(c.to_owned()));
+        ops.push(ArgOp::Lookup(c.as_bytes().to_vec()));
     }
     ops.push(ArgOp::Getfh);
     ops

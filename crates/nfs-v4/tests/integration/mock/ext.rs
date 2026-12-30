@@ -247,13 +247,13 @@ impl State {
             },
 
             // --- extended attributes (RFC 8276) ----------------------------
-            "OP_GETXATTR" => match self.cur(ctx)?.xattrs.get(&op.string("gxa_name")) {
+            "OP_GETXATTR" => match self.cur(ctx)?.xattrs.get(&op.bytes("gxa_name")) {
                 Some(value) => Ok(W::new().opaque(value).done()),
                 None => fail("NFS4ERR_NOXATTR"),
             },
             "OP_SETXATTR" => {
                 let id = self.cur(ctx)?.id;
-                let (option, key, value) = (op.u32("sxa_option"), op.string("sxa_key"), op.bytes("sxa_value"));
+                let (option, key, value) = (op.u32("sxa_option"), op.bytes("sxa_key"), op.bytes("sxa_value"));
                 let exists = self.fs.node(id).is_some_and(|n| n.xattrs.contains_key(&key));
                 if option == k("SETXATTR4_CREATE") && exists {
                     return fail("NFS4ERR_EXIST");
@@ -272,14 +272,14 @@ impl State {
             "OP_REMOVEXATTR" => {
                 let id = self.cur(ctx)?.id;
                 let before = self.change(id);
-                if self.fs.nodes.get_mut(&id).expect("the current filehandle").xattrs.remove(&op.string("rxa_name")).is_none() {
+                if self.fs.nodes.get_mut(&id).expect("the current filehandle").xattrs.remove(&op.bytes("rxa_name")).is_none() {
                     return fail("NFS4ERR_NOXATTR");
                 }
                 self.fs.touch(id);
                 Ok(self.cinfo(before, id).done())
             },
             "OP_LISTXATTRS" => {
-                let names: Vec<String> = self.cur(ctx)?.xattrs.keys().cloned().collect();
+                let names: Vec<Vec<u8>> = self.cur(ctx)?.xattrs.keys().cloned().collect();
                 let (cookie, maxcount) = (op.u64("lxa_cookie") as usize, op.u32("lxa_maxcount") as usize);
                 // As many names as fit `maxcount`: the cookie, the count and
                 // the end-of-list flag take 16 bytes, each name its length
@@ -299,7 +299,7 @@ impl State {
                 let next = cookie + page.len();
                 let mut out = W::new().u64(next as u64).u32(page.len() as u32);
                 for name in page {
-                    out = out.str(name);
+                    out = out.opaque(name);
                 }
                 Ok(out.bool(next >= names.len()).done())
             },

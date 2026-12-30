@@ -151,6 +151,10 @@ impl<'a, W: Write> Enc<'a, W> {
 
     /// A string: the same wire form as variable-length opaque
     /// (RFC 4506 sec. 4.11).
+    ///
+    /// For the strings that are text: tags, owners, network addresses. A
+    /// file name or a link target is not one of them and goes out through
+    /// [`opaque`](Self::opaque), byte for byte (see [`Dec::string`]).
     pub(crate) fn string(&mut self, s: &str) {
         self.opaque(s.as_bytes());
     }
@@ -276,9 +280,17 @@ impl<'a, R: Read> Dec<'a, R> {
         Ok(data)
     }
 
-    /// A string. Invalid UTF-8 is replaced, not refused: a server may put any
-    /// bytes in a name, and that is something to report, not a reason to drop
-    /// the reply.
+    /// A string of text: a tag, an owner, a network address. Invalid UTF-8
+    /// is replaced, not refused: a server may put any bytes in one, and that
+    /// is something to report, not a reason to drop the reply.
+    ///
+    /// Not for file names or link targets, which are read with
+    /// [`opaque`](Self::opaque) and kept as bytes. `component4` is an
+    /// `opaque<>` under its typedefs and `linktext4` is one outright
+    /// (RFC 7530 sec. 2.1); servers that store names as uninterpreted bytes
+    /// are common (sec. 12.3) and compare them octet by octet (sec. 12.8),
+    /// and a link's contents are opaque to the protocol (sec. 12.4). A
+    /// replaced byte would make such a name one the server does not have.
     pub(crate) fn string(&mut self) -> onc_xdr::Result<String> {
         let bytes = self.opaque()?;
         Ok(match String::from_utf8(bytes) {

@@ -23,6 +23,9 @@ pub(crate) fn render(results: &[AnalysisResult], out: &mut dyn Write) -> anyhow:
         if let Some(summary) = result.write_probes_summary() {
             writeln!(out, "Write probes: {summary}")?;
         }
+        for line in result.untested_lines() {
+            writeln!(out, "Not tested: {}", sanitize_control(&line))?;
+        }
         writeln!(out, "Timestamp: {}", result.timestamp)?;
         writeln!(out)?;
 
@@ -64,7 +67,7 @@ pub(super) fn sanitize_control(s: &str) -> String {
         if cp < 0x20 || cp == 0x7f || (0x80..=0x9f).contains(&cp) {
             // Infallible: fmt::Write for String never fails.
             let _ = write!(out, "\\x{cp:02x}");
-        } else if is_bidi_or_zero_width(cp) {
+        } else if crate::output::hides_or_reorders(ch) {
             // Infallible: fmt::Write for String never fails.
             let _ = write!(out, "\\u{{{cp:04x}}}");
         } else {
@@ -72,21 +75,6 @@ pub(super) fn sanitize_control(s: &str) -> String {
         }
     }
     out
-}
-
-/// Identify Unicode bidi-control and zero-width formatting codepoints.
-///
-/// These visually reorder or hide text in a terminal without being C0/C1 control
-/// bytes (CVE-2021-42574 "trojan source"), so the report sanitizer neutralizes
-/// them alongside the classic control bytes.
-const fn is_bidi_or_zero_width(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x200b..=0x200f   // zero-width space/non-joiner/joiner, LRM, RLM
-        | 0x202a..=0x202e // bidi embeddings/overrides: LRE, RLE, PDF, LRO, RLO
-        | 0x2066..=0x2069 // bidi isolates: LRI, RLI, FSI, PDI
-        | 0xfeff          // zero-width no-break space / BOM
-    )
 }
 
 /// Return a severity label string without colour codes.
@@ -132,19 +120,5 @@ mod tests {
         assert_eq!(sanitize_control("normal text"), "normal text");
         assert_eq!(sanitize_control(""), "");
         assert_eq!(sanitize_control("abc123!@#"), "abc123!@#");
-    }
-
-    #[test]
-    fn is_bidi_boundary_values() {
-        assert!(is_bidi_or_zero_width(0x200b));
-        assert!(is_bidi_or_zero_width(0x200f));
-        assert!(!is_bidi_or_zero_width(0x200a));
-        assert!(!is_bidi_or_zero_width(0x2010));
-        assert!(is_bidi_or_zero_width(0x202a));
-        assert!(is_bidi_or_zero_width(0x202e));
-        assert!(is_bidi_or_zero_width(0x2066));
-        assert!(is_bidi_or_zero_width(0x2069));
-        assert!(is_bidi_or_zero_width(0xfeff));
-        assert!(!is_bidi_or_zero_width(0x0041)); // 'A'
     }
 }

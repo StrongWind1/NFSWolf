@@ -198,7 +198,7 @@ pub struct COMMIT3args {
     pub count: count3,
 }
 
-#[derive(Debug, XdrCodec)]
+#[derive(Debug, Default, XdrCodec)]
 pub struct COMMIT3resfail {
     pub file_wcc: wcc_data,
 }
@@ -308,7 +308,7 @@ pub struct LINK3args<'a> {
     pub link: diropargs3<'a>,
 }
 
-#[derive(Debug, XdrCodec)]
+#[derive(Debug, Default, XdrCodec)]
 pub struct LINK3resfail {
     pub file_attributes: post_op_attr,
     pub linkdir_wcc: wcc_data,
@@ -361,7 +361,7 @@ pub struct MKNOD3args<'a> {
     pub what: mknoddata3,
 }
 
-#[derive(Debug, XdrCodec)]
+#[derive(Debug, Default, XdrCodec)]
 pub struct MKNOD3resfail {
     pub dir_wcc: wcc_data,
 }
@@ -515,7 +515,7 @@ pub struct RMDIR3args<'a> {
     pub object: diropargs3<'a>,
 }
 
-#[derive(Debug, XdrCodec)]
+#[derive(Debug, Default, XdrCodec)]
 pub struct RMDIR3resfail {
     pub dir_wcc: wcc_data,
 }
@@ -743,6 +743,7 @@ impl std::fmt::Display for ftype3 {
     }
 }
 
+/// What MKNOD is to create (RFC 1813 sec. 3.3.11).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum mknoddata3 {
@@ -750,7 +751,13 @@ pub enum mknoddata3 {
     NF3BLK(devicedata3),
     NF3SOCK(sattr3),
     NF3FIFO(sattr3),
-    default,
+    /// The union's `default: void` arm: any other type, with no body.
+    ///
+    /// A server answers it with `NFS3ERR_BADTYPE`. The type is kept so the
+    /// request can be sent and a decoded one reads back as it was sent. Giving
+    /// it one of the four types above encodes that type without its body,
+    /// which is not a well-formed request.
+    Other(ftype3),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, XdrCodec)]
@@ -1100,7 +1107,7 @@ impl Pack for mknoddata3 {
         4 + match self {
             Self::NF3CHR(val) | Self::NF3BLK(val) => val.packed_size(),
             Self::NF3SOCK(val) | Self::NF3FIFO(val) => val.packed_size(),
-            Self::default => 0,
+            Self::Other(_) => 0,
         }
     }
 
@@ -1110,7 +1117,7 @@ impl Pack for mknoddata3 {
             Self::NF3BLK(val) => ftype3::NF3BLK.pack(out)? + val.pack(out)?,
             Self::NF3SOCK(val) => ftype3::NF3SOCK.pack(out)? + val.pack(out)?,
             Self::NF3FIFO(val) => ftype3::NF3FIFO.pack(out)? + val.pack(out)?,
-            &Self::default => return Err(onc_xdr::Error::InvalidEnumValue(u32::MAX)),
+            Self::Other(kind) => kind.pack(out)?,
         })
     }
 }
@@ -1118,31 +1125,31 @@ impl Pack for mknoddata3 {
 impl Unpack for mknoddata3 {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let mut sz = 0;
-        let (v, dsz): (u32, _) = Unpack::unpack(input)?;
+        let (kind, dsz): (ftype3, _) = Unpack::unpack(input)?;
         sz += dsz;
 
-        let v = match v {
-            4 => {
+        let v = match kind {
+            ftype3::NF3CHR => {
                 let (val, fsz) = Unpack::unpack(input)?;
                 sz += fsz;
                 Self::NF3CHR(val)
             },
-            3 => {
+            ftype3::NF3BLK => {
                 let (val, fsz) = Unpack::unpack(input)?;
                 sz += fsz;
                 Self::NF3BLK(val)
             },
-            6 => {
+            ftype3::NF3SOCK => {
                 let (val, fsz) = Unpack::unpack(input)?;
                 sz += fsz;
                 Self::NF3SOCK(val)
             },
-            7 => {
+            ftype3::NF3FIFO => {
                 let (val, fsz) = Unpack::unpack(input)?;
                 sz += fsz;
                 Self::NF3FIFO(val)
             },
-            _ => Self::default,
+            other => Self::Other(other),
         };
 
         Ok((v, sz))

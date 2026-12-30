@@ -1442,7 +1442,7 @@ mod tests {
     fn every_attribute_round_trips() {
         let t = NfsTime4::new(1_700_000_000, 5);
         let ace = NfsAce4 { ace_type: 0, flag: 0, access_mask: 0x1F, who: "OWNER@".to_owned() };
-        let path = Fs4Pathname(vec!["a".to_owned(), "bc".to_owned()]);
+        let path = Fs4Pathname(vec![b"a".to_vec(), b"bc".to_vec()]);
         let all = vec![
             Attr4::SupportedAttrs(vec![1, 2, 3]),
             Attr4::Type(NfsFtype4::Reg),

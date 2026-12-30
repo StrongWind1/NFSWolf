@@ -523,11 +523,11 @@ mod tests {
     struct NoCompleter;
 
     impl crate::shell::complete::RemoteCompleter for NoCompleter {
-        fn list_dir_entries(&self, _handle: &[u8]) -> Vec<String> {
+        fn list_dir_entries(&self, _handle: &[u8]) -> Vec<Vec<u8>> {
             Vec::new()
         }
 
-        fn resolve_path(&self, _start: &[u8], _path: &str) -> Option<Vec<u8>> {
+        fn resolve_path(&self, _start: &[u8], _components: &[Vec<u8>]) -> Option<Vec<u8>> {
             None
         }
     }
@@ -574,11 +574,11 @@ mod tests {
             std::future::ready(self.behaviour.sizes)
         }
 
-        fn lookup(&self, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
+        fn lookup(&self, _dir: &ShellHandle, _name: &[u8]) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn lookup_path(&self, _start: &ShellHandle, _path: &str) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
+        fn lookup_path(&self, _start: &ShellHandle, _components: &[Vec<u8>]) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
@@ -590,39 +590,39 @@ mod tests {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn create_file(&self, _dir: &ShellHandle, _name: &str, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+        fn create_file(&self, _dir: &ShellHandle, _name: &[u8], _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn mkdir(&self, _dir: &ShellHandle, _name: &str, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+        fn mkdir(&self, _dir: &ShellHandle, _name: &[u8], _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn remove(&self, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<()>> {
+        fn remove(&self, _dir: &ShellHandle, _name: &[u8]) -> impl Future<Output = anyhow::Result<()>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn rmdir(&self, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<()>> {
+        fn rmdir(&self, _dir: &ShellHandle, _name: &[u8]) -> impl Future<Output = anyhow::Result<()>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn rename(&self, _from_dir: &ShellHandle, _from: &str, _to_dir: &ShellHandle, _to: &str) -> impl Future<Output = anyhow::Result<()>> {
+        fn rename(&self, _from_dir: &ShellHandle, _from: &[u8], _to_dir: &ShellHandle, _to: &[u8]) -> impl Future<Output = anyhow::Result<()>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn symlink(&self, _dir: &ShellHandle, _name: &str, _target: &str) -> impl Future<Output = anyhow::Result<()>> {
+        fn symlink(&self, _dir: &ShellHandle, _name: &[u8], _target: &[u8]) -> impl Future<Output = anyhow::Result<()>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn hard_link(&self, _fh: &ShellHandle, _dir: &ShellHandle, _name: &str) -> impl Future<Output = anyhow::Result<()>> {
+        fn hard_link(&self, _fh: &ShellHandle, _dir: &ShellHandle, _name: &[u8]) -> impl Future<Output = anyhow::Result<()>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn mknod(&self, _dir: &ShellHandle, _name: &str, _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
+        fn mknod(&self, _dir: &ShellHandle, _name: &[u8], _dev_type: ShellDeviceType, _major: u32, _minor: u32, _mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 
-        fn readlink(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<String>> {
+        fn readlink(&self, _fh: &ShellHandle) -> impl Future<Output = anyhow::Result<Vec<u8>>> {
             std::future::ready(Err(anyhow::anyhow!("not used by transfers")))
         }
 

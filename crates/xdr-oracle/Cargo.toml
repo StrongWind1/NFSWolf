@@ -1,0 +1,16 @@
+[package]
+name = "xdr-oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Test support for the NFSWolf protocol crates: an XDR-language interpreter their conformance tests check encodings against."
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

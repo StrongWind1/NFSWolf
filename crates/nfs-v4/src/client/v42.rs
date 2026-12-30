@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use onc_rpc_client::RpcTransport;
 
-use super::{MinorVersion, Nfs4Client, Nfs4Error, check_status, take};
+use super::{MinorVersion, Nfs4Client, Nfs4Error, check_status, display_name, take};
 use crate::attr::{bitmap_bits, bitmap_of};
 use crate::ops::ArgOp;
 use crate::pnfs::LayoutWccBody;
@@ -485,15 +485,17 @@ impl<T: RpcTransport> Nfs4Client<T> {
     ///
     /// `name` is the attribute's name without the `user.` prefix: the
     /// protocol carries user attributes only, and the prefix is not sent.
+    /// It goes out as the bytes given: `xattrkey4` is a `component4`,
+    /// handled as file names are and never interpreted (RFC 8276 sec. 8.1).
     ///
     /// # Errors
     ///
     /// `NFS4ERR_NOXATTR` when the file has no such attribute;
     /// `Nfs4Error::WrongMinorVersion` below NFSv4.2; otherwise
     /// `Nfs4Error::Rpc`, `Nfs4Error::Status` or `Nfs4Error::MissingResult`.
-    pub async fn getxattr(&self, fh: &[u8], name: &str) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
+    pub async fn getxattr(&self, fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<Vec<u8>, Nfs4Error<T::Error>> {
         self.require(MinorVersion::V42)?;
-        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Getxattr { name: name.to_owned() }]).await?;
+        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Getxattr { name: name.as_ref().to_vec() }]).await?;
         match take(&mut res, 1) {
             ResOpData::Getxattr(value) => Ok(value),
             _ => Err(Nfs4Error::MissingResult),
@@ -511,9 +513,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// `NFS4ERR_XATTR2BIG` when the value is too large;
     /// `Nfs4Error::WrongMinorVersion` below NFSv4.2; otherwise
     /// `Nfs4Error::Rpc`, `Nfs4Error::Status` or `Nfs4Error::MissingResult`.
-    pub async fn setxattr(&self, fh: &[u8], name: &str, value: &[u8], option: SetxattrOption4) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
+    pub async fn setxattr(&self, fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized), value: &[u8], option: SetxattrOption4) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
         self.require(MinorVersion::V42)?;
-        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Setxattr { option, key: name.to_owned(), value: value.to_vec() }]).await?;
+        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Setxattr { option, key: name.as_ref().to_vec(), value: value.to_vec() }]).await?;
         match take(&mut res, 1) {
             ResOpData::ChangeInfo(cinfo) => Ok(cinfo),
             _ => Err(Nfs4Error::MissingResult),
@@ -526,9 +528,9 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`getxattr`](Self::getxattr).
-    pub async fn removexattr(&self, fh: &[u8], name: &str) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
+    pub async fn removexattr(&self, fh: &[u8], name: &(impl AsRef<[u8]> + ?Sized)) -> Result<ChangeInfo4, Nfs4Error<T::Error>> {
         self.require(MinorVersion::V42)?;
-        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Removexattr { name: name.to_owned() }]).await?;
+        let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Removexattr { name: name.as_ref().to_vec() }]).await?;
         match take(&mut res, 1) {
             ResOpData::ChangeInfo(cinfo) => Ok(cinfo),
             _ => Err(Nfs4Error::MissingResult),
@@ -536,10 +538,13 @@ impl<T: RpcTransport> Nfs4Client<T> {
     }
 
     /// `LISTXATTRS` -- one page of a file's extended attribute names
-    /// (RFC 8276 sec. 8.4.3).
+    /// (RFC 8276 sec. 8.4.3), for display.
     ///
     /// Returns `(names, cookie, eof)`; pass the cookie back for the next
-    /// page. `maxcount` bounds the reply in bytes.
+    /// page. `maxcount` bounds the reply in bytes. A name that is not UTF-8
+    /// has its invalid bytes replaced; use
+    /// [`listxattrs_page_raw`](Self::listxattrs_page_raw) to get the names
+    /// as sent.
     ///
     /// # Errors
     ///
@@ -547,6 +552,18 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// `Nfs4Error::WrongMinorVersion` below NFSv4.2; otherwise
     /// `Nfs4Error::Rpc`, `Nfs4Error::Status` or `Nfs4Error::MissingResult`.
     pub async fn listxattrs_page(&self, fh: &[u8], cookie: u64, maxcount: u32) -> Result<(Vec<String>, u64, bool), Nfs4Error<T::Error>> {
+        let (names, cookie, eof) = self.listxattrs_page_raw(fh, cookie, maxcount).await?;
+        Ok((names.iter().map(|name| display_name(name)).collect(), cookie, eof))
+    }
+
+    /// `LISTXATTRS` -- one page of a file's extended attribute names, each
+    /// as the bytes the server sent: the names to pass back to
+    /// [`getxattr`](Self::getxattr) or [`removexattr`](Self::removexattr).
+    ///
+    /// # Errors
+    ///
+    /// As [`listxattrs_page`](Self::listxattrs_page).
+    pub async fn listxattrs_page_raw(&self, fh: &[u8], cookie: u64, maxcount: u32) -> Result<(Vec<Vec<u8>>, u64, bool), Nfs4Error<T::Error>> {
         self.require(MinorVersion::V42)?;
         let mut res = self.run(vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Listxattrs { cookie, maxcount }]).await?;
         match take(&mut res, 1) {
@@ -555,8 +572,22 @@ impl<T: RpcTransport> Nfs4Client<T> {
         }
     }
 
-    /// Every extended attribute name of a file:
+    /// Every extended attribute name of a file, for display:
     /// [`listxattrs_page`](Self::listxattrs_page) to the end.
+    ///
+    /// A name that is not UTF-8 has its invalid bytes replaced; use
+    /// [`listxattrs_raw`](Self::listxattrs_raw) to get the names as sent.
+    ///
+    /// # Errors
+    ///
+    /// As [`listxattrs_page`](Self::listxattrs_page).
+    pub async fn listxattrs(&self, fh: &[u8]) -> Result<Vec<String>, Nfs4Error<T::Error>> {
+        Ok(self.listxattrs_raw(fh).await?.iter().map(|name| display_name(name)).collect())
+    }
+
+    /// Every extended attribute name of a file, each as the bytes the
+    /// server sent: [`listxattrs_page_raw`](Self::listxattrs_page_raw) to
+    /// the end.
     ///
     /// If the server answers `NFS4ERR_TOOSMALL`, `maxcount` is doubled up to
     /// 1 MiB. The server is untrusted, so the end-of-list flag is not the
@@ -566,13 +597,13 @@ impl<T: RpcTransport> Nfs4Client<T> {
     /// # Errors
     ///
     /// As [`listxattrs_page`](Self::listxattrs_page).
-    pub async fn listxattrs(&self, fh: &[u8]) -> Result<Vec<String>, Nfs4Error<T::Error>> {
+    pub async fn listxattrs_raw(&self, fh: &[u8]) -> Result<Vec<Vec<u8>>, Nfs4Error<T::Error>> {
         let mut all = Vec::new();
         let mut cookie = 0u64;
         let mut maxcount = 8192u32;
         let mut seen_cookies: HashSet<u64> = HashSet::new();
         loop {
-            let (page, next, eof) = match self.listxattrs_page(fh, cookie, maxcount).await {
+            let (page, next, eof) = match self.listxattrs_page_raw(fh, cookie, maxcount).await {
                 Ok(ok) => ok,
                 Err(Nfs4Error::Status(Nfs4Status::TooSmall)) if maxcount < MAX_XATTR_PAGE_BYTES => {
                     maxcount = maxcount.saturating_mul(2).min(MAX_XATTR_PAGE_BYTES);

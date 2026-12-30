@@ -21,9 +21,10 @@ Code absorbed from Vaiz/nfs3 (Unlicense):
 Written by the NFSWolf authors (Apache-2.0, no upstream origin):
 
     src/api/*.rs                -- the domain API: file handles, attributes and
-                                   20 of the 22 procedures (all but MKNOD and
-                                   READDIR) expressed in domain terms rather
-                                   than raw XDR
+                                   the 22 procedures expressed in domain terms
+                                   rather than raw XDR
+    tests/integration/*.rs      -- conformance tests, the in-process server and
+                                   the live tests
     src/error.rs                -- Nfs3Error classification, including the
                                    STALE vs BADHANDLE handle oracle
                                    (RFC 1813 sec. 2.6)
@@ -37,3 +38,17 @@ Deviations from upstream (workspace-wide):
     range instead of collapsing to an opaque error.
   * The NFSv3 server implementation was not absorbed; NFSWolf depends on the
     published nfs3_server crate as a dev-dependency for integration tests.
+
+Test fixtures
+-------------
+
+tests/xdr/rfc1813-nfsv3.x holds the XDR definitions of RFC 1813 ("NFS Version
+3 Protocol Specification", B. Callaghan, B. Pawlowski, P. Staubach, Sun
+Microsystems, June 1995), lifted unchanged from sections 2.5 and 3 of its text
+so that the test suite can check this crate's encodings against the
+specification itself.
+
+RFC 1813 predates the IETF Trust's licence for code components and carries no
+copyright notice; its "Status of this Memo" reads "Distribution of this memo is
+unlimited". The file is used by the tests only and is not part of the published
+crate.

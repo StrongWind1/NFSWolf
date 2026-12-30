@@ -713,6 +713,8 @@ version = "1.3.1"
 dependencies = [
  "onc-rpc-client",
  "onc-xdr",
+ "tokio",
+ "xdr-oracle",
 ]
 
 [[package]]
@@ -724,6 +726,7 @@ dependencies = [
  "onc-xdr",
  "tokio",
  "tracing",
+ "xdr-oracle",
 ]
 
 [[package]]
@@ -732,8 +735,11 @@ version = "1.3.1"
 dependencies = [
  "nfs-mount",
  "onc-rpc-client",
+ "onc-rpcbind",
  "onc-xdr",
+ "tokio",
  "tracing",
+ "xdr-oracle",
 ]
 
 [[package]]
@@ -746,6 +752,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
+ "xdr-oracle",
 ]
 
 [[package]]
@@ -1741,6 +1748,10 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "xdr-oracle"
+version = "1.3.1"
 
 [[package]]
 name = "zerocopy"

@@ -254,6 +254,11 @@ fn print_result(r: &AnalysisResult) {
         let line = if r.write_probes == Some(true) { summary.normal() } else { summary.yellow() };
         println!("  {}  {}", "Write probes:".dimmed(), line);
     }
+    // A check listed here reached no verdict; its finding being absent from
+    // the report says nothing either way.
+    for line in r.untested_lines() {
+        println!("  {}  {}", "Not tested:".dimmed(), crate::output::sanitize_terminal(&line).yellow());
+    }
     println!();
 
     // Exports table

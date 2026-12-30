@@ -25,6 +25,11 @@ pub(crate) fn render(results: &[AnalysisResult], out: &mut dyn Write) -> anyhow:
         if let Some(summary) = result.write_probes_summary() {
             writeln!(out, "  Write probes: {summary}")?;
         }
+        // A check listed here did not come to a verdict: its finding being
+        // absent below says nothing either way.
+        for line in result.untested_lines() {
+            writeln!(out, "  {} {}", "Not tested:".yellow(), sanitize_control(&line))?;
+        }
         writeln!(out)?;
 
         if result.findings.is_empty() {

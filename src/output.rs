@@ -72,10 +72,32 @@ pub(crate) fn banner(title: &str) {
 /// the untrusted NFS server (file content via `from_utf8_lossy`, MOUNT export
 /// list). ESC (0x1b) is valid UTF-8 and survives lossy decoding, so a malicious
 /// server could otherwise rewrite the operator's screen the instant `analyze`
-/// prints. Mirrors the report renderers' `sanitize_control`; C0/DEL/C1 -> '.'.
+/// prints. Mirrors the report renderers' `sanitize_control`: C0/DEL/C1 and the
+/// characters of [`hides_or_reorders`] become '.'.
 #[must_use]
 pub(crate) fn sanitize_terminal(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { '.' } else { c }).collect()
+    s.chars().map(|c| if c.is_control() || hides_or_reorders(c) { '.' } else { c }).collect()
+}
+
+/// Whether `c` hides itself or changes how the text around it is laid out,
+/// without being a control character to `char::is_control`.
+///
+/// The bidirectional controls make a terminal draw text in another order
+/// than it is stored (CVE-2021-42574, "trojan source"): `cod<U+202E>gpj.exe`
+/// is displayed as `codexe.jpg`. The zero-width characters make two different
+/// names look the same, and the line and paragraph separators break a line
+/// where the text has no newline. Anything printed from a server is checked
+/// against this as well as for control characters.
+#[must_use]
+pub(crate) const fn hides_or_reorders(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}'   // zero-width space/non-joiner/joiner, LRM, RLM
+        | '\u{2028}' | '\u{2029}' // line separator, paragraph separator
+        | '\u{202a}'..='\u{202e}' // bidi embeddings/overrides: LRE, RLE, PDF, LRO, RLO
+        | '\u{2066}'..='\u{2069}' // bidi isolates: LRI, RLI, FSI, PDI
+        | '\u{feff}'               // zero-width no-break space / BOM
+    )
 }
 
 // --- file handle display -----------------------------------------------------
@@ -212,6 +234,26 @@ pub(crate) fn print_findings_summary(findings: &[crate::engine::analyzer::Findin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The edges of each range, and the characters next to them that are
+    /// ordinary text.
+    #[test]
+    fn hidden_and_reordering_characters_are_told_from_text() {
+        for c in ['\u{200b}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}'] {
+            assert!(hides_or_reorders(c), "{:04x}", u32::from(c));
+        }
+        for c in ['A', '\u{200a}', '\u{2010}', '\u{2027}', '\u{202f}', '\u{2065}', '\u{206a}', '\u{e9}'] {
+            assert!(!hides_or_reorders(c), "{:04x}", u32::from(c));
+        }
+    }
+
+    /// A right-to-left override would show a name backwards; a terminal
+    /// line never carries one.
+    #[test]
+    fn sanitize_terminal_replaces_reordering_characters() {
+        assert_eq!(sanitize_terminal("/srv/cod\u{202e}gpj.exe"), "/srv/cod.gpj.exe");
+        assert_eq!(sanitize_terminal("a\u{200b}b\u{2028}c"), "a.b.c");
+    }
 
     #[test]
     fn sanitize_terminal_replaces_control_chars() {

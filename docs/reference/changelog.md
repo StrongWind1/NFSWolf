@@ -14,6 +14,34 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Open files by handle in an NFSv4.1 or 4.2 session when a server refuses the anonymous stateid (`NFS4ERR_LOCKED`), so `cat`, `get` and the FUSE mount read from servers with mandatory share reservations
 - Add SSV state protection to `nfs-v4`: subkey derivation, `SET_SSV` digests in both directions, and the SSV mechanism's integrity and sealed tokens
 - Add calls from server to client to `onc-rpc-client`: the `CallbackService` trait, answered by `DirectTransport`, and `MuxTransport` for concurrent calls and callbacks on one connection
+- Sanitize server-supplied names, link targets, export paths and mount-table entries before printing them, in the shell, `scan` and `escape`
+- Refuse `\` and `:` in a downloaded name on Windows, where `get -r` could otherwise write outside its directory
+- Fix F-7.3, which could not fire against Linux knfsd: mount points arrive in READDIRPLUS without a handle and are now looked up; F-4.4 and `escape`'s child seeds gain the same entries
+- Record the checks of `analyze` that reached no verdict (`untested` in JSON, `Not tested` in the reports) instead of leaving their findings out silently
+- Resend on `NFS3ERR_JUKEBOX` in the pooled transport for every subcommand, for the requests that are safe to send twice; `RpcTransport::call_checked` carries the predicate
+- Classify escape probes by status instead of error text (an NFSv4 denial was never recognised), and stop reporting `root_squash`, "read-only" or "access denied" from a failed call
+- Make `escape`'s WebNFS and `NFSPROC_ROOT` seeds connect without MOUNT, and send a real multi-component LOOKUP in the NFSv2 public-handle check
+- Carry file names and link targets as bytes from the wire to the shell and the FUSE mount, over NFSv2, NFSv3 and NFSv4: the shell lists names in printable ASCII with `\xNN` for every other byte, so a name that is not UTF-8 is no longer lost and names that draw alike are listed apart
+- Name files saved by `get` and `get -r` by the remote name's bytes on Unix, and by a percent-encoded name elsewhere that no reserved character or device name survives
+- Breaking (`nfs-v2`): names and link targets are `Vec<u8>` in the wire types, and `readdir` returns `DirPage` with the `eof` flag; add `list_dir`, `write_all`, `readlink_raw`, `Nfs2SetAttr::UNCHANGED`, `Timeval::server_time` and `Nfs2FileAttr::is_fifo`
+- Breaking (`nfs-v4`): every `component4` and `linktext4` is `Vec<u8>`; `CreateType4::LnkRaw` is removed; add `readlink_raw`, `list_dir_raw`, `listxattrs_raw` and `raw_name` on `Nfs4DirEntry`
+- Fix NFSv2 over FUSE: `touch` set times to 1970, a truncate past 4 GiB was reported as done, a FIFO was listed as a character device 255:255, and device numbers past 255 were misread
+- Tell a refusal by its status in the NFSv2 and NFSv4 credential ladders, not by the error text
+- Fix F-7.2 being tested on a server's first export only (the probe rebound source port 1024), F-2.11 firing on every Linux export for climbing the pseudo-filesystem, F-3.4 being decided by a probe that read any failure as acceptance, F-3.8 missing NFSv4-only servers, and F-1.8 never reaching the servers that answer `AUTH_TOOWEAK`
+- Record every `analyze` check that ends without a verdict, not only three of them
+- Fix `scan` pinning its MOUNT client to a UDP-registered port when the portmapper answers over UDP only, which lost the export list on some runs
+- Rewrite Unicode bidirectional controls, zero-width characters and line separators in everything printed from a server, so a name cannot be drawn as another
+- Try the absolute and native path forms of a WebNFS multi-component LOOKUP (RFC 2054 Section 6.1) when the public handle answers
+- Run the `nfs-v2` client end to end against an in-process NFSv2 server that checks requests and replies against the XDR of RFC 1094
+- Refuse a file over `nfs-v2`'s `read_file` limit when its size is first reported, not after reading 256 MiB of it
+- Check every `nfs-v2` encoding against the XDR of RFC 1094; bound NFSv2 tab completion against a server that never ends a listing
+- Check every `nfs-v3` and `nfs-mount` encoding against the XDR of RFC 1813 and RFC 1094 Appendix A, run the NFSv3 client end to end against an in-process server, and add live tests (`NFS_TEST_HOST`, `NFS_TEST_EXPORT`) that pass against Linux knfsd and, reading only, against Windows Server
+- List a directory with READDIR when an NFSv3 server answers READDIRPLUS with `NFS3ERR_NOTSUPP`, and start a listing over once after `NFS3ERR_BAD_COOKIE`
+- Report `brute-handle` probes that got no verdict instead of counting them as misses, stop a sweep after 16 in a row, and bound the directory loops of `analyze`'s F-7.3 and F-4.4 checks
+- Keep the NFS status of a failed NFSv3 READ, listing or MKNOD so FUSE answers its errno, and tell a refusal by the status and not by the error text
+- Breaking (`nfs-v3`): `mknoddata3::Other(ftype3)` replaces `default`, `path_conf` returns `PathConf`, `set_attrs` returns the new attributes, `commit_range` returns the write verifier, directory entries gain `raw_name`
+- Add `create_file_guarded`, `create_file_exclusive`, `make_node`, `list_names_page`, `set_attrs_guarded` and `read_link_raw` to `nfs-v3`; names are accepted as bytes
+- Move the XDR interpreter of the conformance tests into `xdr-oracle`, an unpublished workspace crate shared by `nfs-v4`, `nfs-v3` and `nfs-mount`
 - Check every `nfs-v4` encoding against the XDR published in the RFCs, run the client end to end against an in-process NFSv4 server, and add live tests (`NFS_TEST_HOST`) that pass against Linux knfsd in NFSv4.0, 4.1 and 4.2 and Windows Server in NFSv4.1: state, locks, delegation recall, directory delegations, `CB_OFFLOAD`, sparse files, extended attributes, server-side copy and clone, pNFS input and output through flexible-files layouts, block and SCSI layouts, and layout recall
 - Decode the flexible-files layout and device address the Linux server sends, whose declared lengths are a few bytes off what it writes
 - Queue a recall once in `nfs-v4`'s `CbState` however often the server repeats it (the Linux server sends `CB_LAYOUTRECALL` again every 10 ms until the layout is returned)
@@ -100,7 +128,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Breaking (`nfs-v4`): `LockState` gains `seqid`, `Nfs4Client::unlock` takes `&mut LockState` and no session, `Fattr4Decoded` gains `filehandle`, `maxread`, `maxwrite` and `rawdev`, `Nfs4FileInfo` gains `rawdev`
 - Breaking (`nfs-v3`): `WriteAck` gains `verifier`
 - Add `#[xdr(other)]` open enums, `AsyncWrite::async_flush`, `Nfs4Client::transfer_limits`, capped NFSv3 listing and read helpers, and `TooLarge` errors in `nfs-v2` and `nfs-v4`
-- Deprecate `Nfs4Session::next_seqid`, `nfs_v3::CreateMode` and `nfs_v3::DirEntry`
+- Deprecate `Nfs4Session::next_seqid` and `nfs_v3::CreateMode`
 - Compile every crate README as a doctest and fix the examples, none of which compiled
 - Restructure the README, add a `clean` usage page, align the findings catalog with the analyzer, and make every docs page pass vnu and pa11y WCAG 2 AAA (checked in CI)
 - Remove four orphaned source files left over from the `nfs-mount` extraction

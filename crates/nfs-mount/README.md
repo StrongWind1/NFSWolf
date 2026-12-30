@@ -17,6 +17,7 @@
   <a href="#usage">Usage</a> &bull;
   <a href="#api-reference">API reference</a> &bull;
   <a href="#protocol-coverage">Protocol coverage</a> &bull;
+  <a href="#verification">Verification</a> &bull;
   <a href="#safety-and-hardening">Safety</a>
 </p>
 
@@ -82,6 +83,14 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
 
 `null()`, `export()`, `umnt()`, `dump()` and `umntall()` are version-neutral: they go out under whichever version the client was constructed with, since the wire format is the same in v1 and v3. The version-neutral `mnt()` method returns a `MountedHandle` regardless of which version is configured. MOUNT v1 errors (raw UNIX errno values) are mapped to `mountstat3` for uniform error handling.
 
+## Verification
+
+- **Against the RFCs.** The test suite carries the XDR of both versions (`tests/xdr/`: [RFC 1813] appendix I as printed, [RFC 1094] appendix A transcribed into current XDR) and uses the workspace's XDR interpreter. The MNT results of both versions, every `mountstat3`, the DUMP and EXPORT lists and the `dirpath` argument are encoded or decoded by this crate and checked against what the RFC's definition produces, field by field.
+- **End to end.** The client runs against a scripted mount daemon behind the transport seam, which checks every call against the procedure table of the version it was made under.
+- **Against a real server.** The `nfs-v3` live tests mount through this crate: `NULL`, `EXPORT`, `MNT`, `DUMP` and `UMNT` have passed against Linux `rpc.mountd` and Windows Server.
+
+The length bounds the RFCs put on a path (1024 bytes), a name (255) and a version 3 handle (64) are exported as constants and enforced on neither side: an over-long path can be sent to see the server's `MNT3ERR_NAMETOOLONG`, and a server that breaks a bound is seen doing it.
+
 ## Safety and hardening
 
 - `MountedHandle::accepts_auth_sys()` and `is_auth_sys_only()` let callers check whether an export requires Kerberos before attempting NFS operations.
@@ -99,6 +108,10 @@ onc-xdr-derive
             |    +-- nfs-v3
             +-- nfs-v4
 ```
+
+## Provenance
+
+The MOUNT version 3 types and calls derive from [Vaiz/nfs3](https://github.com/Vaiz/nfs3) (Unlicense / public domain). The test suite includes the XDR definitions of both RFCs. See [NOTICE](NOTICE).
 
 ## License
 

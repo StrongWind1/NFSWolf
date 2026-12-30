@@ -19,12 +19,66 @@ use crate::proto::nfs3::types::FileHandle;
 /// is version-neutral. Implemented by `Nfs3EscapeProbe` (wrapping `Nfs3Client`)
 /// and the analyzer's NFSv4 probe.
 pub(crate) trait EscapeProbe: Send + Sync {
-    /// GETATTR on a raw handle. Returns `Ok((is_directory, fileid))` or `Err`.
-    /// On permission denied, the error message must contain "ACCES" or "PERM".
-    fn probe_getattr(&self, handle: &[u8]) -> impl Future<Output = anyhow::Result<(bool, u64)>> + Send;
+    /// GETATTR on a raw handle. Returns `Ok((is_directory, fileid))`, or what
+    /// the server made of the handle instead.
+    fn probe_getattr(&self, handle: &[u8]) -> impl Future<Output = Result<(bool, u64), ProbeRefusal>> + Send;
 
     /// LOOKUP a name in a directory. Returns the child handle bytes.
-    fn probe_lookup(&self, dir: &[u8], name: &str) -> impl Future<Output = anyhow::Result<Vec<u8>>> + Send;
+    fn probe_lookup(&self, dir: &[u8], name: &str) -> impl Future<Output = Result<Vec<u8>, ProbeRefusal>> + Send;
+}
+
+/// What a probe learned when it got no attributes.
+///
+/// The escape search steers by these. They used to be read back out of the
+/// text of an error, which only the NFSv3 probe wrote in a form the search
+/// recognised: an NFSv4 denial, reported as a status number, never was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeRefusal {
+    /// The server resolved the handle and refused the caller (`ACCES`,
+    /// `PERM`). The handle names something real.
+    Denied,
+    /// The server accepted the handle's layout and found nothing there
+    /// (`STALE`): right format, wrong object.
+    Stale,
+    /// The server rejected the handle, or the request, for any other reason.
+    Rejected,
+    /// No verdict: the call got no reply, or the server reported trouble of
+    /// its own (`JUKEBOX`, `IO`, `SERVERFAULT`; `DELAY` and `RESOURCE` in
+    /// NFSv4). Nothing was learned about the handle.
+    NoVerdict,
+}
+
+impl ProbeRefusal {
+    /// Whether the refusal shows that the server accepts the handle's format.
+    const fn format_accepted(self) -> bool {
+        matches!(self, Self::Denied | Self::Stale)
+    }
+}
+
+impl<E> From<&nfs_v3::Nfs3Fault<E>> for ProbeRefusal {
+    fn from(fault: &nfs_v3::Nfs3Fault<E>) -> Self {
+        match fault.status() {
+            Some(status) if status.is_permission_denied() => Self::Denied,
+            Some(status) if status.is_handle_oracle_hit() => Self::Stale,
+            Some(status) if status.is_transient() => Self::NoVerdict,
+            Some(_) => Self::Rejected,
+            None => Self::NoVerdict,
+        }
+    }
+}
+
+impl From<nfs_v4::wire::Nfs4Status> for ProbeRefusal {
+    fn from(status: nfs_v4::wire::Nfs4Status) -> Self {
+        if status.is_permission_denied() {
+            Self::Denied
+        } else if status.is_stale() {
+            Self::Stale
+        } else if status.is_transient() {
+            Self::NoVerdict
+        } else {
+            Self::Rejected
+        }
+    }
 }
 
 /// Configuration for the escape algorithm.
@@ -51,6 +105,19 @@ pub(crate) enum EscapeRootOutcome {
     StaleNoRoot,
     /// Server rejected handle format (BADHANDLE or non-Linux).
     Unsupported,
+    /// The search was not completed: probes went unanswered, or the server
+    /// reported trouble of its own instead of a verdict on the handle. An
+    /// escape was neither found nor ruled out.
+    NoVerdict,
+}
+
+/// What the probes of one search have shown so far.
+#[derive(Default)]
+struct Tally {
+    /// Some probe showed that the server accepts the handle's format.
+    format_accepted: bool,
+    /// Probes that came back with no verdict.
+    unanswered: usize,
 }
 
 /// Run the full escape algorithm: known candidates -> BTRFS subvols -> filesystem-specific constructors -> brute-force.
@@ -76,8 +143,16 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
     let export_fileid = if seed_fileid_type == 0 {
         None // type-0 root handle --fileid identity check would reject valid escapes
     } else {
-        probe.probe_getattr(export_handle).await.ok().map(|(_, id)| id)
+        match probe.probe_getattr(export_handle).await {
+            Ok((_, id)) => Some(id),
+            // Without the export's own file ID, a candidate that is the
+            // export itself cannot be told from an escape, so nothing found
+            // from here on could be trusted.
+            Err(ProbeRefusal::NoVerdict) => return EscapeRootOutcome::NoVerdict,
+            Err(_) => None,
+        }
     };
+    let mut tally = Tally::default();
 
     // Phase 1: INO32_GEN candidates (standard Linux handle format, various root inodes)
     let known = FileHandleAnalyzer::construct_root_candidates(&fh);
@@ -85,7 +160,7 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
         if config.announce {
             tracing::debug!("Probing {} ...", candidate.label);
         }
-        if probe_candidate(probe, candidate, export_fileid, export_handle).await {
+        if probe_candidate(probe, candidate, export_fileid, export_handle, &mut tally).await {
             tracing::debug!(candidate = %candidate.label, "escape probe: confirmed");
             return EscapeRootOutcome::Success(candidate.clone());
         }
@@ -98,7 +173,7 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
         if config.announce && announced.insert(candidate.inode_number) {
             tracing::debug!("Probing BTRFS subvol {} ...", candidate.inode_number);
         }
-        if probe_candidate(probe, candidate, export_fileid, export_handle).await {
+        if probe_candidate(probe, candidate, export_fileid, export_handle, &mut tally).await {
             tracing::debug!(subvol = candidate.inode_number, "escape probe: BTRFS subvol confirmed");
             return EscapeRootOutcome::Success(candidate.clone());
         }
@@ -121,7 +196,7 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
         if config.announce {
             tracing::debug!("Probing {} ...", candidate.label);
         }
-        if probe_candidate(probe, candidate, export_fileid, export_handle).await {
+        if probe_candidate(probe, candidate, export_fileid, export_handle, &mut tally).await {
             tracing::debug!(candidate = %candidate.label, "escape probe: confirmed");
             return EscapeRootOutcome::Success(candidate.clone());
         }
@@ -130,8 +205,8 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
     // Phase 2: Brute-force scan.
     // 2a: inodes 1..=5 with gen 0..=5 (catches reiserfs gen=1, NTFS gen=5, etc.)
     // 2b: inodes 6..=max_root_scan with gen=0 only (wider sweep, gen=0 covers most FSes)
-    let mut found_stale = !known.is_empty() || !btrfs.is_empty();
-    if found_stale && config.announce {
+    tally.format_accepted = !known.is_empty() || !btrfs.is_empty();
+    if tally.format_accepted && config.announce {
         tracing::debug!("Known candidates returned STALE -- brute-force scanning inodes 1..={}", config.max_root_scan);
     }
 
@@ -140,7 +215,7 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
         for generation in 0..=5 {
             let candidates = FileHandleAnalyzer::construct_candidates_all_variants(&fh, inode, generation);
             for candidate in &candidates {
-                if let Some(outcome) = probe_brute_force(probe, candidate, export_fileid, export_handle, &mut found_stale).await {
+                if let Some(outcome) = probe_brute_force(probe, candidate, export_fileid, export_handle, &mut tally).await {
                     return outcome;
                 }
             }
@@ -151,35 +226,44 @@ pub(crate) async fn find_escape_root(probe: &(impl EscapeProbe + ?Sized), export
     for inode in 6..=config.max_root_scan {
         let candidates = FileHandleAnalyzer::construct_candidates_all_variants(&fh, inode, 0);
         for candidate in &candidates {
-            if let Some(outcome) = probe_brute_force(probe, candidate, export_fileid, export_handle, &mut found_stale).await {
+            if let Some(outcome) = probe_brute_force(probe, candidate, export_fileid, export_handle, &mut tally).await {
                 return outcome;
             }
         }
     }
 
-    let outcome = if found_stale { EscapeRootOutcome::StaleNoRoot } else { EscapeRootOutcome::Unsupported };
-    tracing::debug!(found_stale, "escape complete: no root handle found");
+    // A candidate that went unanswered may have been the root: the search
+    // found nothing, but it did not rule an escape out either.
+    let outcome = if tally.unanswered > 0 {
+        EscapeRootOutcome::NoVerdict
+    } else if tally.format_accepted {
+        EscapeRootOutcome::StaleNoRoot
+    } else {
+        EscapeRootOutcome::Unsupported
+    };
+    tracing::debug!(format_accepted = tally.format_accepted, unanswered = tally.unanswered, "escape complete: no root handle found");
     outcome
 }
 
 /// Probe a brute-force candidate. Returns `Some(Success)` if the candidate is
 /// confirmed as the filesystem root, `None` to continue scanning.
-/// Updates `found_stale` when the handle format is accepted.
-async fn probe_brute_force(probe: &(impl EscapeProbe + ?Sized), candidate: &EscapeResult, export_fileid: Option<u64>, export_handle: &[u8], found_stale: &mut bool) -> Option<EscapeRootOutcome> {
+/// Updates the tally when the handle format is accepted or the probe goes
+/// unanswered.
+async fn probe_brute_force(probe: &(impl EscapeProbe + ?Sized), candidate: &EscapeResult, export_fileid: Option<u64>, export_handle: &[u8], tally: &mut Tally) -> Option<EscapeRootOutcome> {
     match probe.probe_getattr(candidate.root_handle.as_bytes()).await {
         Ok((true, fileid)) => {
             if export_fileid.is_none_or(|exp| fileid != exp) && candidate.root_handle.as_bytes() != export_handle && is_root_dir(probe, candidate.root_handle.as_bytes(), fileid).await {
                 return Some(EscapeRootOutcome::Success(candidate.clone()));
             }
-            *found_stale = true;
+            tally.format_accepted = true;
         },
         Ok((false, _)) => {
-            *found_stale = true;
+            tally.format_accepted = true;
         },
-        Err(e) => {
-            let msg = format!("{e:#}");
-            if is_acces(&msg) || msg.contains("STALE") || msg.contains("stale") {
-                *found_stale = true;
+        Err(ProbeRefusal::NoVerdict) => tally.unanswered += 1,
+        Err(refusal) => {
+            if refusal.format_accepted() {
+                tally.format_accepted = true;
             }
         },
     }
@@ -187,7 +271,7 @@ async fn probe_brute_force(probe: &(impl EscapeProbe + ?Sized), candidate: &Esca
 }
 
 /// Test a single candidate handle against the probe.
-async fn probe_candidate(probe: &(impl EscapeProbe + ?Sized), candidate: &EscapeResult, export_fileid: Option<u64>, export_handle: &[u8]) -> bool {
+async fn probe_candidate(probe: &(impl EscapeProbe + ?Sized), candidate: &EscapeResult, export_fileid: Option<u64>, export_handle: &[u8], tally: &mut Tally) -> bool {
     match probe.probe_getattr(candidate.root_handle.as_bytes()).await {
         Ok((is_dir, fileid)) => {
             if !is_dir {
@@ -205,12 +289,13 @@ async fn probe_candidate(probe: &(impl EscapeProbe + ?Sized), candidate: &Escape
             }
             true
         },
-        Err(e) => {
-            let msg = format!("{e:#}");
-            // ACCES/PERM = format accepted, root_squash blocks read.
-            // The handle format is valid even though we cannot read attrs.
-            is_acces(&msg)
+        Err(ProbeRefusal::NoVerdict) => {
+            tally.unanswered += 1;
+            false
         },
+        // ACCES/PERM = format accepted, root_squash blocks read.
+        // The handle format is valid even though we cannot read attrs.
+        Err(refusal) => refusal == ProbeRefusal::Denied,
     }
 }
 
@@ -232,11 +317,6 @@ async fn is_root_dir(probe: &(impl EscapeProbe + ?Sized), handle: &[u8], self_fi
     parent_fileid == self_fileid
 }
 
-/// Check if an error message indicates a permission denial.
-fn is_acces(msg: &str) -> bool {
-    msg.contains("ACCES") || msg.contains("PERM")
-}
-
 // --- Concrete EscapeProbe implementations ---
 
 /// `EscapeProbe` wrapping a pooled NFSv3 client.
@@ -249,15 +329,15 @@ pub(crate) struct Nfs3EscapeProbe<'a> {
 }
 
 impl EscapeProbe for Nfs3EscapeProbe<'_> {
-    async fn probe_getattr(&self, handle: &[u8]) -> anyhow::Result<(bool, u64)> {
+    async fn probe_getattr(&self, handle: &[u8]) -> Result<(bool, u64), ProbeRefusal> {
         let fh = FileHandle::from_bytes(handle);
-        let attrs = self.client.attrs(&fh).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let attrs = self.client.attrs(&fh).await.map_err(|e| ProbeRefusal::from(&e))?;
         Ok((attrs.file_type == nfs_v3::FileType::Directory, attrs.fileid))
     }
 
-    async fn probe_lookup(&self, dir: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
+    async fn probe_lookup(&self, dir: &[u8], name: &str) -> Result<Vec<u8>, ProbeRefusal> {
         let fh = FileHandle::from_bytes(dir);
-        let (child, _) = self.client.resolve(&fh, name).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (child, _) = self.client.resolve(&fh, name).await.map_err(|e| ProbeRefusal::from(&e))?;
         Ok(child.as_bytes().to_vec())
     }
 }
@@ -273,11 +353,13 @@ mod tests {
     }
 
     impl MockProbe {
-        fn getattr(&self, handle: &[u8]) -> anyhow::Result<(bool, u64)> {
-            anyhow::ensure!(handle.len() >= 8, "BADHANDLE");
+        fn getattr(&self, handle: &[u8]) -> Result<(bool, u64), ProbeRefusal> {
+            if handle.len() < 8 {
+                return Err(ProbeRefusal::Rejected);
+            }
             let fileid_type = handle.get(3).copied().unwrap_or(0);
             if fileid_type != 1 {
-                anyhow::bail!("NFS3ERR_BADHANDLE");
+                return Err(ProbeRefusal::Rejected);
             }
             // INO32_GEN: inode at bytes [fsid_len..fsid_len+4].
             // For fsid_type=7 (24-byte fsid): inode starts at byte 28.
@@ -292,27 +374,21 @@ mod tests {
             };
             let inode_offset = 4 + fsid_len;
             if handle.len() < inode_offset + 4 {
-                anyhow::bail!("NFS3ERR_STALE");
+                return Err(ProbeRefusal::Stale);
             }
             let inode = u32::from_le_bytes([handle[inode_offset], handle[inode_offset + 1], handle[inode_offset + 2], handle[inode_offset + 3]]);
-            if inode == self.accept_inode {
-                Ok((true, u64::from(inode)))
-            } else {
-                anyhow::bail!("NFS3ERR_STALE");
-            }
+            if inode == self.accept_inode { Ok((true, u64::from(inode))) } else { Err(ProbeRefusal::Stale) }
         }
     }
 
     impl EscapeProbe for MockProbe {
-        fn probe_getattr(&self, handle: &[u8]) -> impl Future<Output = anyhow::Result<(bool, u64)>> {
+        fn probe_getattr(&self, handle: &[u8]) -> impl Future<Output = Result<(bool, u64), ProbeRefusal>> {
             std::future::ready(self.getattr(handle))
         }
 
-        async fn probe_lookup(&self, dir: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
-            if name == ".." || name == "etc" || name == "bin" || name == "usr" {
-                return Ok(dir.to_vec());
-            }
-            anyhow::bail!("NFS3ERR_NOENT");
+        fn probe_lookup(&self, dir: &[u8], name: &str) -> impl Future<Output = Result<Vec<u8>, ProbeRefusal>> {
+            let known = name == ".." || name == "etc" || name == "bin" || name == "usr";
+            std::future::ready(if known { Ok(dir.to_vec()) } else { Err(ProbeRefusal::Rejected) })
         }
     }
 
@@ -337,13 +413,48 @@ mod tests {
         assert!(matches!(result, EscapeRootOutcome::Unsupported));
     }
 
+    /// A server that answers no probe has ruled nothing out, and the search
+    /// says so instead of calling the handle format unsupported.
+    #[tokio::test]
+    async fn a_search_that_goes_unanswered_has_no_verdict() {
+        struct Silent;
+        impl EscapeProbe for Silent {
+            fn probe_getattr(&self, _handle: &[u8]) -> impl Future<Output = Result<(bool, u64), ProbeRefusal>> {
+                std::future::ready(Err(ProbeRefusal::NoVerdict))
+            }
+            fn probe_lookup(&self, _dir: &[u8], _name: &str) -> impl Future<Output = Result<Vec<u8>, ProbeRefusal>> {
+                std::future::ready(Err(ProbeRefusal::NoVerdict))
+            }
+        }
+        let config = EscapeConfig { btrfs_subvols: 0, max_root_scan: 5, announce: false };
+        // A type-0 seed skips the baseline GETATTR; the candidates go unanswered.
+        let mut seed = vec![0x01, 0x00, 0x07, 0x00];
+        seed.extend_from_slice(&[0; 24]);
+        assert!(matches!(find_escape_root(&Silent, &seed, &config).await, EscapeRootOutcome::NoVerdict));
+        // A type-1 seed needs its own file ID first, and does not get it.
+        seed[3] = 0x01;
+        seed.extend_from_slice(&[0; 8]);
+        assert!(matches!(find_escape_root(&Silent, &seed, &config).await, EscapeRootOutcome::NoVerdict));
+    }
+
+    /// What the search steers by comes from the status, whichever version
+    /// answered: a denial and a stale handle both show that the handle's
+    /// format is accepted, and trouble on the server shows nothing.
     #[test]
-    fn is_acces_detects_permission_errors() {
-        assert!(is_acces("NFS3ERR_ACCES"));
-        assert!(is_acces("NFS3ERR_PERM"));
-        assert!(is_acces("operation denied: ACCES"));
-        assert!(!is_acces("NFS3ERR_STALE"));
-        assert!(!is_acces("timeout"));
+    fn a_refusal_is_classified_by_its_status() {
+        use nfs_v3::{Nfs3Error, Nfs3Fault};
+        use nfs_v4::wire::Nfs4Status;
+        let v3 = |status| ProbeRefusal::from(&Nfs3Fault::<std::io::Error>::Status(status));
+        assert_eq!((v3(Nfs3Error::Acces), v3(Nfs3Error::Perm)), (ProbeRefusal::Denied, ProbeRefusal::Denied));
+        assert_eq!((v3(Nfs3Error::Stale), v3(Nfs3Error::BadHandle)), (ProbeRefusal::Stale, ProbeRefusal::Rejected));
+        assert_eq!((v3(Nfs3Error::Jukebox), v3(Nfs3Error::Io)), (ProbeRefusal::NoVerdict, ProbeRefusal::NoVerdict));
+        assert_eq!(ProbeRefusal::from(&Nfs3Fault::Rpc(std::io::Error::from(std::io::ErrorKind::TimedOut))), ProbeRefusal::NoVerdict);
+        // An NFSv4 denial is a denial too: as a status number in an error's
+        // text it used to go unrecognised.
+        assert_eq!((ProbeRefusal::from(Nfs4Status::Acces), ProbeRefusal::from(Nfs4Status::Stale)), (ProbeRefusal::Denied, ProbeRefusal::Stale));
+        assert_eq!((ProbeRefusal::from(Nfs4Status::Delay), ProbeRefusal::from(Nfs4Status::BadHandle)), (ProbeRefusal::NoVerdict, ProbeRefusal::Rejected));
+        assert!(ProbeRefusal::Denied.format_accepted() && ProbeRefusal::Stale.format_accepted());
+        assert!(!ProbeRefusal::Rejected.format_accepted() && !ProbeRefusal::NoVerdict.format_accepted());
     }
 }
 

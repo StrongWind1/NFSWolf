@@ -675,7 +675,7 @@ impl State {
                 let Some(source) = ctx.sfh else {
                     return fail("NFS4ERR_NOFILEHANDLE");
                 };
-                let name = op.string("newname");
+                let name = op.bytes("newname");
                 if self.fs.node(source).is_some_and(Node::is_dir) {
                     return fail("NFS4ERR_ISDIR");
                 }
@@ -699,7 +699,7 @@ impl State {
             "OP_LOCKU" => self.locku(ctx, op),
             "OP_LOOKUP" => {
                 let dir = self.cur_dir(ctx)?;
-                match self.fs.lookup(dir, &op.string("objname")) {
+                match self.fs.lookup(dir, op.bytes("objname")) {
                     Some(id) => {
                         ctx.cfh = Some(id);
                         Ok(Vec::new())
@@ -776,12 +776,12 @@ impl State {
             },
             "OP_READDIR" => self.readdir(ctx, op),
             "OP_READLINK" => match &self.cur(ctx)?.kind {
-                Kind::Symlink(target) => Ok(W::new().str(target).done()),
+                Kind::Symlink(target) => Ok(W::new().opaque(target).done()),
                 _ => fail("NFS4ERR_INVAL"),
             },
             "OP_REMOVE" => {
                 let dir = self.cur_dir(ctx)?;
-                let target = op.string("target");
+                let target = op.bytes("target");
                 let Some(id) = self.fs.lookup(dir, &target) else {
                     return fail("NFS4ERR_NOENT");
                 };
@@ -798,7 +798,7 @@ impl State {
                     return fail("NFS4ERR_NOFILEHANDLE");
                 };
                 let (before_from, before_to) = (self.change(from_dir), self.change(to_dir));
-                if !self.fs.rename(from_dir, &op.string("oldname"), to_dir, &op.string("newname")) {
+                if !self.fs.rename(from_dir, op.bytes("oldname"), to_dir, op.bytes("newname")) {
                     return fail("NFS4ERR_NOENT");
                 }
                 // The source directory's change, then the target's.
@@ -824,7 +824,7 @@ impl State {
             },
             "OP_SECINFO" | "OP_SECINFO_NO_NAME" => {
                 let node = self.cur(ctx)?.id;
-                if name == "OP_SECINFO" && self.fs.lookup(node, &op.string("name")).is_none() {
+                if name == "OP_SECINFO" && self.fs.lookup(node, op.bytes("name")).is_none() {
                     return fail("NFS4ERR_NOENT");
                 }
                 // SECINFO consumes the current filehandle (RFC 8881
@@ -1270,15 +1270,16 @@ impl State {
 
     fn create(&mut self, ctx: &mut Ctx, op: &Op<'_>) -> OpRes {
         let dir = self.cur_dir(ctx)?;
-        let name = op.string("objname");
+        let name = op.bytes("objname");
         let kind = match op.u32("objtype.type") {
             2 => Kind::Dir(std::collections::BTreeMap::new()),
-            5 => Kind::Symlink(op.string("objtype.linkdata")),
+            5 => Kind::Symlink(op.bytes("objtype.linkdata")),
             t @ (3 | 4) => Kind::Special(t, (op.u32("objtype.devdata.specdata1"), op.u32("objtype.devdata.specdata2"))),
             t @ (6 | 7) => Kind::Special(t, (0, 0)),
             _ => return fail("NFS4ERR_BADTYPE"),
         };
-        if name.is_empty() || name.contains('/') {
+        // The one byte no name may hold, whatever its encoding.
+        if name.is_empty() || name.contains(&b'/') {
             return fail("NFS4ERR_INVAL");
         }
         if self.fs.lookup(dir, &name).is_some() {
@@ -1309,7 +1310,7 @@ impl State {
         for (index, (name, id)) in page {
             let node = self.fs.node(*id).expect("a directory entry names a node");
             // The cookie resumes after this entry: one more than its place.
-            out = out.bool(true).u64(index as u64 + 1).str(name).raw(&self.fattr(ctx.role, node, &request));
+            out = out.bool(true).u64(index as u64 + 1).opaque(name).raw(&self.fattr(ctx.role, node, &request));
         }
         Ok(out.bool(false).bool(eof).done())
     }
@@ -1361,13 +1362,13 @@ impl State {
         let mut attrset = Vec::new();
         let (dir, before) = (ctx.cfh.expect("checked above"), self.change(ctx.cfh.expect("checked above")));
         let by_name = if claim == k("CLAIM_NULL") {
-            Some(op.string("claim.file"))
+            Some(op.bytes("claim.file"))
         } else if claim == k("CLAIM_DELEGATE_CUR") {
             let (_, other) = op.stateid("claim.delegate_cur_info.delegate_stateid");
             if !matches!(self.states.get(&other).map(|s| &s.kind), Some(StateKind::Deleg { clientid: c, .. }) if *c == clientid) {
                 return fail("NFS4ERR_BAD_STATEID");
             }
-            Some(op.string("claim.delegate_cur_info.file"))
+            Some(op.bytes("claim.delegate_cur_info.file"))
         } else if claim == k("CLAIM_DELEG_CUR_FH") {
             let (_, other) = op.stateid("claim.oc_delegate_stateid");
             if !matches!(self.states.get(&other).map(|s| &s.kind), Some(StateKind::Deleg { clientid: c, .. }) if *c == clientid) {

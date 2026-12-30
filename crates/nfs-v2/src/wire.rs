@@ -2,11 +2,12 @@
 //!
 //! Simpler than NFSv3: fixed 32-byte handles, 32-bit file sizes,
 //! no READDIRPLUS, synchronous writes only.
-//! All types implement `onc_xdr::{Pack`, Unpack} for wire encoding.
-//! XDR encoding rules (RFC 1094 S1.2):
-//! - File handles: fixed 32 bytes, no length prefix
-//! - Strings: 4-byte length + data + zero-padding to 4-byte boundary
-//! - All integers: big-endian u32
+//! All types implement `onc_xdr::{Pack, Unpack}` for wire encoding.
+//! The encoding is XDR (RFC 4506; RFC 1094 sec. 1.2 names it as the
+//! protocol's data representation):
+//! - File handles: fixed 32 bytes, no length prefix (sec. 4.9)
+//! - Strings: 4-byte length + data + zero-padding to 4-byte boundary (sec. 4.11)
+//! - Integers: big-endian, 4 bytes (sec. 4.1 and 4.2)
 
 #![expect(non_camel_case_types, reason = "identifiers are transcribed verbatim from RFC 1094's XDR definitions; renaming them to Rust conventions would break the correspondence a reader needs when checking this module against the spec")]
 #![expect(missing_docs, reason = "these are mechanical transcriptions of the RFC's XDR type table -- per-field prose would restate the field name and nothing more. The module doc cites the defining RFC section, which is the real documentation")]
@@ -17,7 +18,7 @@
 
 use std::io::{Read, Write};
 
-use onc_xdr::{Pack, Unpack};
+use onc_xdr::{Opaque, Pack, Unpack};
 
 /// NFSv2 fixed-size file handle (32 bytes, RFC 1094 S2.3.3).
 /// Unlike v3's variable-length opaque, v2 handles are always exactly 32 bytes.
@@ -220,9 +221,11 @@ impl std::fmt::Display for Nfs2Stat {
 
 /// NFSv2 file type.
 ///
-/// RFC 1094 S2.3.2 defines values 0-5. The Linux kernel header (nfs2.h)
-/// extends these with NF2SOCK (6), NF2BAD (7), and NF2FIFO (8), which a
-/// real Linux knfsd v2 server returns for socket and FIFO inodes.
+/// RFC 1094 S2.3.2 defines values 0-5. The Linux kernel header
+/// (`include/uapi/linux/nfs2.h`) extends these with NF2SOCK (6), NF2BAD (7)
+/// and NF2FIFO (8). The Linux server sends 6 for a socket. It never sends 8:
+/// a FIFO goes out as NFCHR with the device number [`NFS2_FIFO_DEV`], which
+/// is what [`Nfs2FileAttr::is_fifo`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u32)]
@@ -339,12 +342,38 @@ impl Unpack for Nfs2FileHandle {
 // --- Timeval ---
 
 /// UNIX timeval (seconds + microseconds) used in NFSv2 timestamps (RFC 1094 S2.3.4).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeval {
     /// Seconds since epoch.
     pub seconds: u32,
     /// Microseconds within the second.
     pub useconds: u32,
+}
+
+impl Timeval {
+    /// A time that `sattr` leaves as it is: both words -1 (RFC 1094
+    /// sec. 2.3.6, "a value of -1 indicates a field that should be ignored").
+    pub const UNCHANGED: Self = Self { seconds: SATTR_UNCHANGED, useconds: SATTR_UNCHANGED };
+
+    /// The `useconds` value that asks for the server's own clock: see
+    /// [`server_time`](Self::server_time).
+    pub const SERVER_TIME_USECONDS: u32 = 1_000_000;
+
+    /// A time in `sattr` that asks the server to use its own clock.
+    ///
+    /// RFC 1094 has no such request; NFSv3 added one (`SET_TO_SERVER_TIME`).
+    /// NFSv2 clients and servers settled on a convention from Sun instead:
+    /// a `useconds` of 1,000,000, which no real time has. The Linux client
+    /// sends it for `touch` (`xdr_encode_current_server_time` in
+    /// `fs/nfs/nfs2xdr.c`), and the Linux server reads it in `mtime` as
+    /// "set both times to now" (`svcxdr_decode_sattr` in `fs/nfsd/nfsxdr.c`).
+    ///
+    /// `client_seconds` is the caller's own clock, which is what a server
+    /// that does not know the convention is left with.
+    #[must_use]
+    pub const fn server_time(client_seconds: u32) -> Self {
+        Self { seconds: client_seconds, useconds: Self::SERVER_TIME_USECONDS }
+    }
 }
 
 impl Pack for Timeval {
@@ -380,7 +409,7 @@ pub struct Nfs2FileAttr {
     pub uid: u32,
     /// Owner group ID.
     pub gid: u32,
-    /// File size in bytes (32-bit: 2 GB max).
+    /// File size in bytes. The field is unsigned, so it reaches 4 GiB - 1.
     pub size: u32,
     /// Block size for I/O.
     pub blocksize: u32,
@@ -404,6 +433,26 @@ impl Nfs2FileAttr {
     /// Zero-valued attributes for error response branches where no attrs are on the wire.
     const fn zeroed() -> Self {
         Self { ftype: FType::NonFile, mode: 0, nlink: 0, uid: 0, gid: 0, size: 0, blocksize: 0, rdev: 0, blocks: 0, fsid: 0, fileid: 0, atime: Timeval { seconds: 0, useconds: 0 }, mtime: Timeval { seconds: 0, useconds: 0 }, ctime: Timeval { seconds: 0, useconds: 0 } }
+    }
+}
+
+/// The device number that marks an NFCHR entry as a FIFO: all ones.
+///
+/// NFSv2 has no file type for a FIFO (RFC 1094 sec. 2.3.2), so servers send
+/// one as a character device with this number, and clients turn it back. The
+/// Linux server writes all ones for everything that is not a device
+/// (`svcxdr_encode_fattr` in `fs/nfsd/nfsxdr.c`, whose type table maps a FIFO
+/// to NFCHR) and the Linux client reads the pair as a FIFO (`decode_fattr`
+/// in `fs/nfs/nfs2xdr.c`).
+pub const NFS2_FIFO_DEV: u32 = 0xFFFF_FFFF;
+
+impl Nfs2FileAttr {
+    /// Whether these are the attributes of a FIFO: the type 8 of the Linux
+    /// header, or the character device numbered [`NFS2_FIFO_DEV`] that
+    /// servers send in practice.
+    #[must_use]
+    pub const fn is_fifo(&self) -> bool {
+        matches!(self.ftype, FType::Fifo) || (matches!(self.ftype, FType::Character) && self.rdev == NFS2_FIFO_DEV)
     }
 }
 
@@ -458,7 +507,10 @@ impl Unpack for Nfs2FileAttr {
 pub const SATTR_UNCHANGED: u32 = 0xFFFF_FFFF;
 
 /// Settable attributes for SETATTR  --  fields set to `SATTR_UNCHANGED` are not modified.
-#[derive(Debug, Clone, Copy)]
+///
+/// Start from [`UNCHANGED`](Self::UNCHANGED) and set the fields to change:
+/// `Nfs2SetAttr { mode: 0o600, ..Nfs2SetAttr::UNCHANGED }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Nfs2SetAttr {
     /// New file mode, or `SATTR_UNCHANGED`.
     pub mode: u32,
@@ -472,6 +524,11 @@ pub struct Nfs2SetAttr {
     pub atime: Timeval,
     /// New modification time.
     pub mtime: Timeval,
+}
+
+impl Nfs2SetAttr {
+    /// Attributes that change nothing: every field -1 (RFC 1094 sec. 2.3.6).
+    pub const UNCHANGED: Self = Self { mode: SATTR_UNCHANGED, uid: SATTR_UNCHANGED, gid: SATTR_UNCHANGED, size: SATTR_UNCHANGED, atime: Timeval::UNCHANGED, mtime: Timeval::UNCHANGED };
 }
 
 impl Pack for Nfs2SetAttr {
@@ -502,35 +559,58 @@ impl Unpack for Nfs2SetAttr {
     }
 }
 
+// --- Names ---
+
+// A `filename` and a `path` are XDR strings (RFC 1094 sec. 2.3.7 and 2.3.8),
+// and an XDR string is a counted run of bytes (RFC 4506 sec. 4.11). The RFC
+// names no character set, and a server sends whatever bytes its file system
+// holds, so both are kept as bytes: text would lose the ones that are not
+// UTF-8, and the name sent back would be a different name.
+
+fn name_packed_size(name: &[u8]) -> usize {
+    Opaque::borrowed(name).packed_size()
+}
+
+fn pack_name(name: &[u8], out: &mut impl Write) -> onc_xdr::Result<usize> {
+    Opaque::borrowed(name).pack(out)
+}
+
+fn unpack_name(input: &mut impl Read) -> onc_xdr::Result<(Vec<u8>, usize)> {
+    let (name, n) = Opaque::unpack(input)?;
+    Ok((name.into_owned(), n))
+}
+
 // --- Directory operation types ---
 
-/// Arguments for LOOKUP and CREATE (fhandle + filename).
+/// `diropargs` (RFC 1094 sec. 2.3.10): a directory and a name in it. The
+/// whole argument of LOOKUP, REMOVE and RMDIR, and the part of CREATE, MKDIR,
+/// RENAME, LINK and SYMLINK that names an entry.
 #[derive(Debug, Clone)]
 pub struct DirOpArgs {
     /// Parent directory handle.
     pub dir: Nfs2FileHandle,
-    /// Filename within the directory.
-    pub name: String,
+    /// Filename within the directory, as the bytes to send.
+    pub name: Vec<u8>,
 }
 
 impl Pack for DirOpArgs {
     fn packed_size(&self) -> usize {
-        FHSIZE + onc_xdr::string_packed_size(&self.name)
+        FHSIZE + name_packed_size(&self.name)
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.dir.pack(out)? + onc_xdr::pack_string(&self.name, out)?)
+        Ok(self.dir.pack(out)? + pack_name(&self.name, out)?)
     }
 }
 
 impl Unpack for DirOpArgs {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let (dir, n0) = Nfs2FileHandle::unpack(input)?;
-        let (name, n1) = onc_xdr::unpack_string(input)?;
+        let (name, n1) = unpack_name(input)?;
         Ok((Self { dir, name }, n0 + n1))
     }
 }
 
-/// Result of LOOKUP or CREATE.
+/// `diropres` (RFC 1094 sec. 2.3.11): the result of LOOKUP, CREATE and MKDIR.
 #[derive(Debug, Clone)]
 pub struct DirOpRes {
     /// Status code.
@@ -594,6 +674,19 @@ impl Unpack for AttrStatRes {
     }
 }
 
+impl Pack for AttrStatRes {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + self.attrs.packed_size() } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + self.attrs.pack(out)?)
+    }
+}
+
 // --- Read ---
 
 /// Arguments for the READ procedure.
@@ -605,7 +698,7 @@ pub struct ReadArgs {
     pub offset: u32,
     /// Number of bytes to read.
     pub count: u32,
-    /// Unused (set to 0 per RFC 1094).
+    /// Unused, and gone in NFSv3 (RFC 1094 sec. 2.2.7). Sent as zero.
     pub totalcount: u32,
 }
 
@@ -659,6 +752,19 @@ impl Unpack for ReadRes {
     }
 }
 
+impl Pack for ReadRes {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + self.attrs.packed_size() + Opaque::borrowed(&self.data).packed_size() } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + self.attrs.pack(out)? + Opaque::borrowed(&self.data).pack(out)?)
+    }
+}
+
 // --- Write ---
 
 /// Arguments for the WRITE procedure.
@@ -666,11 +772,11 @@ impl Unpack for ReadRes {
 pub struct WriteArgs {
     /// File handle.
     pub file: Nfs2FileHandle,
-    /// Unused (set to 0 per RFC 1094).
+    /// Ignored by the server, and gone in NFSv3 (RFC 1094 sec. 2.2.9). Sent as zero.
     pub beginoffset: u32,
     /// Byte offset for the write.
     pub offset: u32,
-    /// Unused (set to 0 per RFC 1094).
+    /// Ignored by the server, and gone in NFSv3 (RFC 1094 sec. 2.2.9). Sent as zero.
     pub totalcount: u32,
     /// Data to write.
     pub data: Vec<u8>,
@@ -697,6 +803,17 @@ impl Pack for WriteArgs {
     }
 }
 
+impl Unpack for WriteArgs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (file, n0) = Nfs2FileHandle::unpack(input)?;
+        let (beginoffset, n1) = u32::unpack(input)?;
+        let (offset, n2) = u32::unpack(input)?;
+        let (totalcount, n3) = u32::unpack(input)?;
+        let (data, n4) = Opaque::unpack(input)?;
+        Ok((Self { file, beginoffset, offset, totalcount, data: data.into_owned() }, n0 + n1 + n2 + n3 + n4))
+    }
+}
+
 // --- READDIR ---
 
 /// Arguments for the READDIR procedure.
@@ -719,13 +836,22 @@ impl Pack for ReaddirArgs {
     }
 }
 
+impl Unpack for ReaddirArgs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (dir, n0) = Nfs2FileHandle::unpack(input)?;
+        let (cookie, n1) = u32::unpack(input)?;
+        let (count, n2) = u32::unpack(input)?;
+        Ok((Self { dir, cookie, count }, n0 + n1 + n2))
+    }
+}
+
 /// Single READDIR entry.
 #[derive(Debug, Clone)]
 pub struct ReaddirEntry {
     /// Inode number.
     pub fileid: u32,
-    /// File name.
-    pub name: String,
+    /// File name, as the bytes the server sent.
+    pub name: Vec<u8>,
     /// Cookie for resuming enumeration after this entry.
     pub cookie: u32,
 }
@@ -733,9 +859,18 @@ pub struct ReaddirEntry {
 impl Unpack for ReaddirEntry {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let (fileid, n0) = u32::unpack(input)?;
-        let (name, n1) = onc_xdr::unpack_string(input)?;
+        let (name, n1) = unpack_name(input)?;
         let (cookie, n2) = u32::unpack(input)?;
         Ok((Self { fileid, name, cookie }, n0 + n1 + n2))
+    }
+}
+
+impl Pack for ReaddirEntry {
+    fn packed_size(&self) -> usize {
+        4 + name_packed_size(&self.name) + 4
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        Ok(self.fileid.pack(out)? + pack_name(&self.name, out)? + self.cookie.pack(out)?)
     }
 }
 
@@ -775,6 +910,19 @@ impl Unpack for StatFsRes {
     }
 }
 
+impl Pack for StatFsRes {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + 4 * 5 } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + self.tsize.pack(out)? + self.bsize.pack(out)? + self.blocks.pack(out)? + self.bfree.pack(out)? + self.bavail.pack(out)?)
+    }
+}
+
 // --- Compound argument and result types (RFC 1094) ---
 //
 // Several NFSv2 procedures take two or three concatenated structures with no
@@ -798,6 +946,14 @@ impl Pack for sattrargs {
     }
 }
 
+impl Unpack for sattrargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (fh, n0) = Nfs2FileHandle::unpack(input)?;
+        let (attrs, n1) = Nfs2SetAttr::unpack(input)?;
+        Ok((Self { fh, attrs }, n0 + n1))
+    }
+}
+
 /// Wire-encodes diropargs followed by sattr (for CREATE/MKDIR).
 #[derive(Debug)]
 pub struct createargs {
@@ -811,6 +967,14 @@ impl Pack for createargs {
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
         Ok(self.args.pack(out)? + self.attrs.pack(out)?)
+    }
+}
+
+impl Unpack for createargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (args, n0) = DirOpArgs::unpack(input)?;
+        let (attrs, n1) = Nfs2SetAttr::unpack(input)?;
+        Ok((Self { args, attrs }, n0 + n1))
     }
 }
 
@@ -830,6 +994,14 @@ impl Pack for renameargs {
     }
 }
 
+impl Unpack for renameargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (from, n0) = DirOpArgs::unpack(input)?;
+        let (to, n1) = DirOpArgs::unpack(input)?;
+        Ok((Self { from, to }, n0 + n1))
+    }
+}
+
 /// Wire-encodes fhandle followed by diropargs (for LINK).
 #[derive(Debug)]
 pub struct linkargs {
@@ -846,20 +1018,38 @@ impl Pack for linkargs {
     }
 }
 
+impl Unpack for linkargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (fh, n0) = Nfs2FileHandle::unpack(input)?;
+        let (to, n1) = DirOpArgs::unpack(input)?;
+        Ok((Self { fh, to }, n0 + n1))
+    }
+}
+
 /// Wire-encodes diropargs + target string + sattr (for SYMLINK).
 #[derive(Debug)]
 pub struct symlinkargs {
     pub from: DirOpArgs,
-    pub target: String,
+    /// The link's target, as the bytes to store.
+    pub target: Vec<u8>,
     pub attrs: Nfs2SetAttr,
 }
 
 impl Pack for symlinkargs {
     fn packed_size(&self) -> usize {
-        self.from.packed_size() + onc_xdr::string_packed_size(&self.target) + self.attrs.packed_size()
+        self.from.packed_size() + name_packed_size(&self.target) + self.attrs.packed_size()
     }
     fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
-        Ok(self.from.pack(out)? + onc_xdr::pack_string(&self.target, out)? + self.attrs.pack(out)?)
+        Ok(self.from.pack(out)? + pack_name(&self.target, out)? + self.attrs.pack(out)?)
+    }
+}
+
+impl Unpack for symlinkargs {
+    fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
+        let (from, n0) = DirOpArgs::unpack(input)?;
+        let (target, n1) = unpack_name(input)?;
+        let (attrs, n2) = Nfs2SetAttr::unpack(input)?;
+        Ok((Self { from, target, attrs }, n0 + n1 + n2))
     }
 }
 
@@ -867,7 +1057,8 @@ impl Pack for symlinkargs {
 #[derive(Debug)]
 pub struct readlinkres {
     pub status: Nfs2Stat,
-    pub data: String,
+    /// The link's target, as the bytes the server holds.
+    pub data: Vec<u8>,
 }
 
 impl Unpack for readlinkres {
@@ -876,10 +1067,23 @@ impl Unpack for readlinkres {
     fn unpack(input: &mut impl Read) -> onc_xdr::Result<(Self, usize)> {
         let (status, n0) = Nfs2Stat::unpack(input)?;
         if status != Nfs2Stat::Ok {
-            return Ok((Self { status, data: String::new() }, n0));
+            return Ok((Self { status, data: Vec::new() }, n0));
         }
-        let (data, n1) = onc_xdr::unpack_string(input)?;
+        let (data, n1) = unpack_name(input)?;
         Ok((Self { status, data }, n0 + n1))
+    }
+}
+
+impl Pack for readlinkres {
+    fn packed_size(&self) -> usize {
+        if self.status == Nfs2Stat::Ok { 4 + name_packed_size(&self.data) } else { 4 }
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        Ok(n + pack_name(&self.data, out)?)
     }
 }
 
@@ -915,6 +1119,31 @@ impl Unpack for readdirres {
         let (eof, dn) = bool::unpack(input)?;
         n += dn;
         Ok((Self { status, entries, eof }, n))
+    }
+}
+
+impl Pack for readdirres {
+    fn packed_size(&self) -> usize {
+        if self.status != Nfs2Stat::Ok {
+            return 4;
+        }
+        // Each entry follows a TRUE word; a FALSE word ends the list, then the EOF flag.
+        4 + self.entries.iter().map(|e| 4 + e.packed_size()).sum::<usize>() + 4 + 4
+    }
+    fn pack(&self, out: &mut impl Write) -> onc_xdr::Result<usize> {
+        let mut n = self.status.pack(out)?;
+        if self.status != Nfs2Stat::Ok {
+            return Ok(n);
+        }
+        // `entry *entries` (RFC 1094 sec 2.2.17): optional-data, so every
+        // entry is preceded by TRUE and the list is closed by FALSE.
+        for entry in &self.entries {
+            n += true.pack(out)?;
+            n += entry.pack(out)?;
+        }
+        n += false.pack(out)?;
+        n += self.eof.pack(out)?;
+        Ok(n)
     }
 }
 
@@ -1108,7 +1337,7 @@ mod tests {
 
     #[test]
     fn diropargs_pack_includes_handle_and_string() {
-        let args = DirOpArgs { dir: Nfs2FileHandle::from_bytes(&[0; 32]), name: "test".to_owned() };
+        let args = DirOpArgs { dir: Nfs2FileHandle::from_bytes(&[0; 32]), name: b"test".to_vec() };
         let mut buf = Vec::new();
         let n = args.pack(&mut buf).unwrap();
         // 32 (handle) + 4 (string len) + 4 (data "test") = 40 bytes
@@ -1419,6 +1648,20 @@ mod tests {
         let mut repacked = Vec::new();
         _ = attr.pack(&mut repacked).unwrap();
         assert_eq!(repacked, GOLDEN);
+    }
+
+    /// A FIFO has no type of its own in RFC 1094: it arrives as a character
+    /// device with the device number all ones, and a real character device
+    /// does not.
+    #[test]
+    fn a_fifo_is_a_character_device_numbered_all_ones() {
+        let t = Timeval { seconds: 0, useconds: 0 };
+        let attrs = |ftype, rdev| Nfs2FileAttr { ftype, mode: 0o010_644, nlink: 1, uid: 0, gid: 0, size: 0, blocksize: 4096, rdev, blocks: 0, fsid: 1, fileid: 2, atime: t, mtime: t, ctime: t };
+        assert!(attrs(FType::Character, NFS2_FIFO_DEV).is_fifo());
+        assert!(attrs(FType::Fifo, 0).is_fifo());
+        assert!(!attrs(FType::Character, 0x0103).is_fifo());
+        assert!(!attrs(FType::Regular, NFS2_FIFO_DEV).is_fifo());
+        assert!(!attrs(FType::Socket, NFS2_FIFO_DEV).is_fifo());
     }
 
     /// Golden vector: `DirOpRes` error branch (RFC 1094 diropres union).

@@ -363,9 +363,23 @@ pub(crate) fn format_rwx(mode: u32) -> String {
 /// One directory entry returned by `ShellOps::list_dir`.
 #[derive(Debug, Clone)]
 pub(crate) struct ShellEntry {
+    /// The name as text: the escaped form of [`raw`](Self::raw), which is
+    /// safe to print and which typed back names the same entry
+    /// (`shell::name`). For a name that is printable UTF-8 with no backslash
+    /// the two are the same bytes.
     pub name: String,
+    /// The name as the server sent it, which is what goes back on the wire.
+    pub raw: Vec<u8>,
     pub info: Option<ShellFileInfo>,
     pub handle: Option<ShellHandle>,
+}
+
+impl ShellEntry {
+    /// An entry named by the bytes the server sent. The text form is derived
+    /// here and nowhere else, so the two cannot disagree.
+    pub(crate) fn new(raw: Vec<u8>, info: Option<ShellFileInfo>, handle: Option<ShellHandle>) -> Self {
+        Self { name: super::name::escape(&raw), raw, info, handle }
+    }
 }
 
 /// Opaque file handle that works for v2 (fixed 32) and v3/v4 (variable).
@@ -525,12 +539,19 @@ where
 ///
 /// One implementation per NFS version. The shell is generic over this trait
 /// so every command is written once.
+///
+/// Names cross this trait as bytes, in both directions: a file name on an
+/// NFS server has no encoding, and one held as text could not name every
+/// file. The shell turns typed text into bytes and bytes into text at its
+/// own edge (`shell::name`); FUSE passes the kernel's bytes through.
 pub(crate) trait ShellOps: Send + Sync + 'static {
     // -- Navigation --
 
-    fn lookup(&self, dir: &ShellHandle, name: &str) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> + Send;
+    fn lookup(&self, dir: &ShellHandle, name: &[u8]) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> + Send;
 
-    fn lookup_path(&self, start: &ShellHandle, path: &str) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> + Send;
+    /// Walk `components` from `start`, one name at a time. `..` is the
+    /// parent; an empty list is `start` itself.
+    fn lookup_path(&self, start: &ShellHandle, components: &[Vec<u8>]) -> impl Future<Output = anyhow::Result<(ShellHandle, ShellFileInfo)>> + Send;
 
     fn getattr(&self, fh: &ShellHandle) -> impl Future<Output = anyhow::Result<ShellFileInfo>> + Send;
 
@@ -584,23 +605,26 @@ pub(crate) trait ShellOps: Send + Sync + 'static {
 
     /// Create `name` in `dir`, or truncate it to empty if it already exists:
     /// every caller is about to write the file's whole new contents.
-    fn create_file(&self, dir: &ShellHandle, name: &str, mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> + Send;
+    fn create_file(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> + Send;
 
-    fn mkdir(&self, dir: &ShellHandle, name: &str, mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> + Send;
+    fn mkdir(&self, dir: &ShellHandle, name: &[u8], mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> + Send;
 
-    fn remove(&self, dir: &ShellHandle, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn remove(&self, dir: &ShellHandle, name: &[u8]) -> impl Future<Output = anyhow::Result<()>> + Send;
 
-    fn rmdir(&self, dir: &ShellHandle, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn rmdir(&self, dir: &ShellHandle, name: &[u8]) -> impl Future<Output = anyhow::Result<()>> + Send;
 
-    fn rename(&self, from_dir: &ShellHandle, from: &str, to_dir: &ShellHandle, to: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn rename(&self, from_dir: &ShellHandle, from: &[u8], to_dir: &ShellHandle, to: &[u8]) -> impl Future<Output = anyhow::Result<()>> + Send;
 
-    fn symlink(&self, dir: &ShellHandle, name: &str, target: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Create a symbolic link. The target is bytes for the same reason a
+    /// name is, and is stored as given.
+    fn symlink(&self, dir: &ShellHandle, name: &[u8], target: &[u8]) -> impl Future<Output = anyhow::Result<()>> + Send;
 
-    fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn hard_link(&self, fh: &ShellHandle, dir: &ShellHandle, name: &[u8]) -> impl Future<Output = anyhow::Result<()>> + Send;
 
-    fn mknod(&self, dir: &ShellHandle, name: &str, dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> + Send;
+    fn mknod(&self, dir: &ShellHandle, name: &[u8], dev_type: ShellDeviceType, major: u32, minor: u32, mode: u32) -> impl Future<Output = anyhow::Result<ShellHandle>> + Send;
 
-    fn readlink(&self, fh: &ShellHandle) -> impl Future<Output = anyhow::Result<String>> + Send;
+    /// A symbolic link's target, as the bytes the server holds.
+    fn readlink(&self, fh: &ShellHandle) -> impl Future<Output = anyhow::Result<Vec<u8>>> + Send;
 
     fn set_mode(&self, fh: &ShellHandle, mode: u32) -> impl Future<Output = anyhow::Result<()>> + Send;
 

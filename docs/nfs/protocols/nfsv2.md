@@ -41,6 +41,17 @@ Once you have one handle from the same export, 24 of the 32 bytes are known (hea
 
 RFC 1094 Section 3.5 defines `MAXDATA = 8192`. Each READ or WRITE carries at most 8,192 bytes of file data. Some older implementations restrict this further to 4 KB. nfswolf's `read_file()` helper reads entire files in 8 KB chunks with a 256 MiB hard cap.
 
+### Names without a character set
+
+A `filename` and a `path` are XDR strings (RFC 1094 Sections 2.3.7 and 2.3.8), and the RFC names no character set for them: a name is whatever bytes the server's file system holds. A share filled from Latin-1 clients has names that are not valid UTF-8. nfswolf keeps names as bytes from the wire to the shell, where every byte outside printable ASCII is shown as `\xNN` (see [Names that are not text](../../usage/shell.md#names-that-are-not-text)).
+
+### What the RFC leaves to convention
+
+Two things NFSv2 has no words for are settled by convention between implementations, and nfswolf follows the Linux client and server:
+
+- **Setting a time to "now".** `sattr` can leave a time alone (both words `-1`) or set it to a value. NFSv3 added `SET_TO_SERVER_TIME`; NFSv2 implementations instead send the invalid value `useconds = 1000000`, which the Linux server reads in `mtime` as "set both times to the server's clock". `touch` on an NFSv2 mount depends on it.
+- **A FIFO.** `ftype` has no value for one (RFC 1094 Section 2.3.2 stops at `NFLNK = 5`). A server sends a FIFO as a character device whose device number is all ones, and the client turns it back. The Linux header also defines type 8 (`NF2FIFO`), which its server never sends.
+
 ### Synchronous writes
 
 RFC 1094 Section 2.2: "When a procedure returns to the client, the client can assume that the operation has completed and any data associated with the request is now on stable storage." Every WRITE must be flushed to disk before the server replies. NFSv3 introduced async writes with a COMMIT procedure to solve the performance bottleneck this creates.

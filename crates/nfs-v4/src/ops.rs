@@ -190,6 +190,21 @@ pub const OP_ILLEGAL: u32 = 10044;
 ///
 /// On the wire: the four-byte operation number, then the operation's
 /// arguments.
+///
+/// # Names
+///
+/// A file name (`component4`) is held as `Vec<u8>` and sent as it is.
+/// The type is an `opaque<>` under its typedefs (RFC 7530 sec. 2.1), UTF-8
+/// is only the preferred encoding (sec. 12.4), and servers that keep names
+/// as uninterpreted bytes are common (sec. 12.3): they store what arrives
+/// and compare it octet by octet (sec. 12.8). A name that is not UTF-8 is
+/// therefore a name such a server may hold, and the bytes it listed are the
+/// only ones that name the file. A server that insists on UTF-8 may answer
+/// `NFS4ERR_INVAL` instead (sec. 12.7). From NFSv4.1 the `fs_charset_cap`
+/// attribute says which kind a file system is: with
+/// [`FSCHARSET_CAP4_CONTAINS_NON_UTF8`](crate::attr::FSCHARSET_CAP4_CONTAINS_NON_UTF8)
+/// set, names and link targets pass in both directions unconverted
+/// (RFC 8881 sec. 14.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ArgOp {
@@ -218,8 +233,8 @@ pub enum ArgOp {
     Create {
         /// What to create.
         objtype: CreateType4,
-        /// Its name in the current directory.
-        objname: String,
+        /// Its name in the current directory, as bytes.
+        objname: Vec<u8>,
         /// Its initial attributes.
         createattrs: Fattr4,
     },
@@ -240,8 +255,8 @@ pub enum ArgOp {
     /// LINK (op 11): hard-link the saved filehandle into the current
     /// directory.
     Link {
-        /// Name of the new link.
-        newname: String,
+        /// Name of the new link, as bytes.
+        newname: Vec<u8>,
     },
     /// LOCK (op 12): take a byte-range lock.
     Lock {
@@ -280,8 +295,9 @@ pub enum ArgOp {
         /// Length; `u64::MAX` means to the end of the file.
         length: u64,
     },
-    /// LOOKUP (op 15): step into a name in the current directory.
-    Lookup(String),
+    /// LOOKUP (op 15): step into a name in the current directory. The name
+    /// is bytes; see [`ArgOp`] on names.
+    Lookup(Vec<u8>),
     /// LOOKUPP (op 16): step to the parent directory.
     Lookupp,
     /// NVERIFY (op 17): continue only if the attributes differ.
@@ -361,16 +377,16 @@ pub enum ArgOp {
     Readlink,
     /// REMOVE (op 28): remove a name from the current directory.
     Remove {
-        /// The name.
-        target: String,
+        /// The name, as bytes.
+        target: Vec<u8>,
     },
     /// RENAME (op 29): move a name from the saved directory to the current
     /// one.
     Rename {
-        /// Name in the saved directory.
-        oldname: String,
-        /// Name in the current directory.
-        newname: String,
+        /// Name in the saved directory, as bytes.
+        oldname: Vec<u8>,
+        /// Name in the current directory, as bytes.
+        newname: Vec<u8>,
     },
     /// RENEW (op 30): renew a lease. Not part of NFSv4.1, where any
     /// SEQUENCE renews it.
@@ -382,8 +398,9 @@ pub enum ArgOp {
     Restorefh,
     /// SAVEFH (op 32): save the current filehandle.
     Savefh,
-    /// SECINFO (op 33): the security flavors a name accepts.
-    Secinfo(String),
+    /// SECINFO (op 33): the security flavors a name accepts. The name is
+    /// bytes; see [`ArgOp`] on names.
+    Secinfo(Vec<u8>),
     /// SETATTR (op 34): change attributes.
     Setattr {
         /// A stateid that permits the change; needed when setting the size
@@ -783,15 +800,17 @@ pub enum ArgOp {
     // --- Extended attributes (RFC 8276 sec. 8.4) ---
     /// GETXATTR (op 72): the value of an extended attribute.
     Getxattr {
-        /// The attribute's name, without a namespace prefix.
-        name: String,
+        /// The attribute's name, without a namespace prefix. Bytes, like a
+        /// file name: `xattrkey4` is a `component4`, handled as file names
+        /// are and never interpreted (RFC 8276 sec. 8.1).
+        name: Vec<u8>,
     },
     /// SETXATTR (op 73): set an extended attribute.
     Setxattr {
         /// Whether the attribute may be created or replaced.
         option: SetxattrOption4,
-        /// The attribute's name.
-        key: String,
+        /// The attribute's name, as bytes.
+        key: Vec<u8>,
         /// Its value.
         value: Vec<u8>,
     },
@@ -804,8 +823,8 @@ pub enum ArgOp {
     },
     /// REMOVEXATTR (op 75): remove an extended attribute.
     Removexattr {
-        /// The attribute's name.
-        name: String,
+        /// The attribute's name, as bytes.
+        name: Vec<u8>,
     },
 
     // --- Weak cache consistency for layouts (RFC 9766 sec. 3) ---
@@ -1065,7 +1084,7 @@ impl Pack for ArgOp {
             },
             Self::Create { objtype, objname, createattrs } => {
                 e.put(objtype);
-                e.string(objname);
+                e.opaque(objname);
                 e.put(createattrs);
             },
             Self::Delegpurge { clientid } | Self::Renew { clientid } | Self::DestroyClientid { clientid } => {
@@ -1077,8 +1096,9 @@ impl Pack for ArgOp {
             Self::Getattr(attr_request) => {
                 e.put(attr_request);
             },
+            // component4 (and xattrkey4, which is one): the bytes as given.
             Self::Link { newname: name } | Self::Lookup(name) | Self::Remove { target: name } | Self::Secinfo(name) | Self::Getxattr { name } | Self::Removexattr { name } => {
-                e.string(name);
+                e.opaque(name);
             },
             Self::Lock { locktype, reclaim, offset, length, locker } => {
                 e.u32(locktype.as_u32());
@@ -1140,8 +1160,8 @@ impl Pack for ArgOp {
                 e.put(attr_request);
             },
             Self::Rename { oldname, newname } => {
-                e.string(oldname);
-                e.string(newname);
+                e.opaque(oldname);
+                e.opaque(newname);
             },
             Self::Setattr { stateid, obj_attributes } => {
                 e.stateid(stateid);
@@ -1339,7 +1359,7 @@ impl Pack for ArgOp {
             // --- Extended attributes ---
             Self::Setxattr { option, key, value } => {
                 e.u32(option.as_u32());
-                e.string(key);
+                e.opaque(key);
                 e.opaque(value);
             },
             Self::Listxattrs { cookie, maxcount } => {
@@ -1441,10 +1461,11 @@ impl CompoundBuilder {
         self.op(ArgOp::Putfh(fh))
     }
 
-    /// LOOKUP: step into a name.
+    /// LOOKUP: step into a name. The name is sent as the bytes given, so
+    /// a `&str` and the `raw_name` of a directory entry both work.
     #[must_use]
-    pub fn lookup(self, name: &str) -> Self {
-        self.op(ArgOp::Lookup(name.to_owned()))
+    pub fn lookup(self, name: &(impl AsRef<[u8]> + ?Sized)) -> Self {
+        self.op(ArgOp::Lookup(name.as_ref().to_vec()))
     }
 
     /// LOOKUPP: step to the parent.
@@ -1503,8 +1524,8 @@ impl CompoundBuilder {
 
     /// SECINFO: the security flavors a name accepts.
     #[must_use]
-    pub fn secinfo(self, name: &str) -> Self {
-        self.op(ArgOp::Secinfo(name.to_owned()))
+    pub fn secinfo(self, name: &(impl AsRef<[u8]> + ?Sized)) -> Self {
+        self.op(ArgOp::Secinfo(name.as_ref().to_vec()))
     }
 
     /// `SECINFO_NO_NAME`: the security flavors of the current filehandle
@@ -1547,26 +1568,26 @@ impl CompoundBuilder {
 
     /// CREATE: create anything but a regular file.
     #[must_use]
-    pub fn create(self, objtype: CreateType4, objname: &str, createattrs: Fattr4) -> Self {
-        self.op(ArgOp::Create { objtype, objname: objname.to_owned(), createattrs })
+    pub fn create(self, objtype: CreateType4, objname: &(impl AsRef<[u8]> + ?Sized), createattrs: Fattr4) -> Self {
+        self.op(ArgOp::Create { objtype, objname: objname.as_ref().to_vec(), createattrs })
     }
 
     /// REMOVE: remove a name.
     #[must_use]
-    pub fn remove(self, target: &str) -> Self {
-        self.op(ArgOp::Remove { target: target.to_owned() })
+    pub fn remove(self, target: &(impl AsRef<[u8]> + ?Sized)) -> Self {
+        self.op(ArgOp::Remove { target: target.as_ref().to_vec() })
     }
 
     /// RENAME: move a name from the saved directory to the current one.
     #[must_use]
-    pub fn rename(self, oldname: &str, newname: &str) -> Self {
-        self.op(ArgOp::Rename { oldname: oldname.to_owned(), newname: newname.to_owned() })
+    pub fn rename(self, oldname: &(impl AsRef<[u8]> + ?Sized), newname: &(impl AsRef<[u8]> + ?Sized)) -> Self {
+        self.op(ArgOp::Rename { oldname: oldname.as_ref().to_vec(), newname: newname.as_ref().to_vec() })
     }
 
     /// LINK: hard-link the saved filehandle into the current directory.
     #[must_use]
-    pub fn link(self, newname: &str) -> Self {
-        self.op(ArgOp::Link { newname: newname.to_owned() })
+    pub fn link(self, newname: &(impl AsRef<[u8]> + ?Sized)) -> Self {
+        self.op(ArgOp::Link { newname: newname.as_ref().to_vec() })
     }
 
     /// OPEN: open or create a regular file.
@@ -1579,14 +1600,14 @@ impl CompoundBuilder {
     /// sequence number 1: a probe of whether a file can be opened, for a
     /// client that has done SETCLIENTID and nothing else.
     #[must_use]
-    pub fn open_read(self, name: &str) -> Self {
+    pub fn open_read(self, name: &(impl AsRef<[u8]> + ?Sized)) -> Self {
         self.op(ArgOp::Open {
             seqid: 1,
             share_access: 1, // OPEN4_SHARE_ACCESS_READ
             share_deny: 0,   // OPEN4_SHARE_DENY_NONE
             owner: OpenOwner4 { clientid: 0, owner: b"nfswolf".to_vec() },
             openhow: OpenFlag4::NoCreate,
-            claim: OpenClaim4::Null(name.to_owned()),
+            claim: OpenClaim4::Null(name.as_ref().to_vec()),
         })
     }
 
@@ -1876,14 +1897,14 @@ impl CompoundBuilder {
 
     /// `GETXATTR`: read an extended attribute (RFC 8276, NFSv4.2).
     #[must_use]
-    pub fn getxattr(self, name: &str) -> Self {
-        self.op(ArgOp::Getxattr { name: name.to_owned() })
+    pub fn getxattr(self, name: &(impl AsRef<[u8]> + ?Sized)) -> Self {
+        self.op(ArgOp::Getxattr { name: name.as_ref().to_vec() })
     }
 
     /// `SETXATTR`: write an extended attribute (RFC 8276, NFSv4.2).
     #[must_use]
-    pub fn setxattr(self, option: SetxattrOption4, key: &str, value: Vec<u8>) -> Self {
-        self.op(ArgOp::Setxattr { option, key: key.to_owned(), value })
+    pub fn setxattr(self, option: SetxattrOption4, key: &(impl AsRef<[u8]> + ?Sized), value: Vec<u8>) -> Self {
+        self.op(ArgOp::Setxattr { option, key: key.as_ref().to_vec(), value })
     }
 
     /// `LISTXATTRS`: list extended attribute names (RFC 8276, NFSv4.2).
@@ -1894,8 +1915,8 @@ impl CompoundBuilder {
 
     /// `REMOVEXATTR`: delete an extended attribute (RFC 8276, NFSv4.2).
     #[must_use]
-    pub fn removexattr(self, name: &str) -> Self {
-        self.op(ArgOp::Removexattr { name: name.to_owned() })
+    pub fn removexattr(self, name: &(impl AsRef<[u8]> + ?Sized)) -> Self {
+        self.op(ArgOp::Removexattr { name: name.as_ref().to_vec() })
     }
 
     /// `LAYOUT_WCC`: report data-server weak cache consistency attributes (RFC 9766, NFSv4.2).
@@ -1921,7 +1942,7 @@ mod tests {
         assert_eq!(ArgOp::Illegal.min_minor_version(), 0);
         assert_eq!(ArgOp::ReclaimComplete { one_fs: false }.min_minor_version(), 1);
         assert_eq!(ArgOp::Seek { stateid: Stateid4::ANONYMOUS, offset: 0, what: DataContent4::Hole }.min_minor_version(), 2);
-        assert_eq!(ArgOp::Removexattr { name: "a".to_owned() }.min_minor_version(), 2);
+        assert_eq!(ArgOp::Removexattr { name: b"a".to_vec() }.min_minor_version(), 2);
         assert_eq!(min_minor_version(OP_BACKCHANNEL_CTL), 1);
         assert_eq!(min_minor_version(OP_RELEASE_LOCKOWNER), 0);
         assert_eq!(min_minor_version(OP_ALLOCATE), 2);

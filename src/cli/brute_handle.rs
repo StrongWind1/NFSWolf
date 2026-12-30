@@ -31,6 +31,9 @@ use crate::cli::target::{self, Source};
 use crate::cli::{GlobalOpts, H_BEHAVIOR, H_TARGET};
 use crate::engine::file_handle::{EscapeResult, FileHandleAnalyzer, FsType};
 use crate::proto::auth::{AuthSys, Credential};
+use nfs_v3::Nfs3Fault;
+use onc_rpc_client::RpcError;
+
 use crate::proto::nfs3::types::{FileHandle, FileType, access};
 use crate::proto::nfs3::{Nfs3Client, PooledNfs3 as _};
 use crate::util::stealth::StealthConfig;
@@ -222,6 +225,11 @@ enum Probe {
     Stale,
     /// Wrong format or other rejection.
     Miss,
+    /// No verdict: no usable reply (a timeout, a failed connection), or a
+    /// status that reports trouble on the server and not a judgement of the
+    /// handle (`JUKEBOX`, `IO`, `SERVERFAULT`). Says nothing about the
+    /// handle, so it must not be counted with the misses.
+    Unanswered,
 }
 
 /// Probe a candidate handle with GETATTR (as uid=0) and classify the result.
@@ -232,15 +240,72 @@ enum Probe {
 /// means the server parsed the handle and looked it up (right format, wrong
 /// object -- keep varying the inode), `is_handle_oracle_miss` means it rejected
 /// the structure outright (wrong format -- varying the inode is wasted work).
+///
+/// Only an answer is evidence. A call that failed in the transport is sent
+/// once more, and if it fails again the candidate is reported as unanswered:
+/// a sweep that quietly counted lost calls as misses could walk past the one
+/// handle it was looking for.
 async fn probe(client: &Nfs3Client, fh: &FileHandle) -> Probe {
-    match client.attrs(fh).await {
+    let mut answer = client.attrs(fh).await;
+    if lost(&answer) {
+        answer = client.attrs(fh).await;
+    }
+    if lost(&answer) {
+        return Probe::Unanswered;
+    }
+    match answer {
         Ok(a) if a.file_type == FileType::Directory => Probe::Dir,
         Ok(_) => Probe::NonDir,
         // The server resolved the handle and then refused the caller, which
         // still confirms the handle is real.
         Err(e) if e.is_permission_denied() => Probe::Denied,
         Err(e) if e.is_stale() => Probe::Stale,
+        // The server did not get as far as judging the handle. JUKEBOX has
+        // already been asked again by the transport by the time it shows here.
+        Err(Nfs3Fault::Status(status)) if status.is_transient() => Probe::Unanswered,
         Err(_) => Probe::Miss,
+    }
+}
+
+/// Unanswered probes in a row after which a sweep stops.
+///
+/// A server that has gone quiet, or answers every candidate with an error of
+/// its own, will not start judging handles on the next one. Each further
+/// probe would only wait out its timeout or its resends.
+const MAX_SILENT_RUN: u32 = 16;
+
+/// Counts unanswered probes in a row.
+#[derive(Default)]
+struct SilentRun(u32);
+
+impl SilentRun {
+    /// Note whether a probe was answered. Returns true when the run of
+    /// unanswered ones is long enough to give the sweep up, and says so.
+    fn gives_up(&mut self, answered: bool, quiet: bool) -> bool {
+        self.0 = if answered { 0 } else { self.0 + 1 };
+        let give_up = self.0 >= MAX_SILENT_RUN;
+        if give_up && !quiet {
+            eprintln!("{}", crate::output::status_err(&format!("{MAX_SILENT_RUN} candidates in a row got no verdict; stopping the sweep")));
+        }
+        give_up
+    }
+}
+
+/// Whether a call got no usable reply: the connection failed or lost step.
+///
+/// An RPC-level rejection is a reply. A server that will not even decode a
+/// handle of the wrong length answers `GARBAGE_ARGS` where Linux answers
+/// `NFS3ERR_BADHANDLE` (Windows Server does), and that candidate is a miss
+/// like any other.
+fn lost<T>(answer: &Result<T, Nfs3Fault<RpcError>>) -> bool {
+    matches!(answer, Err(Nfs3Fault::Rpc(e)) if !e.is_connection_reusable())
+}
+
+/// Say so when candidates went unanswered: the sweep has not ruled those
+/// handles out.
+fn report_unanswered(unanswered: u64, quiet: bool) {
+    if unanswered > 0 && !quiet {
+        eprintln!("{}", crate::output::status_warn(&format!("{unanswered} candidate(s) got no verdict (no reply, or an error of the server's own) and were not tested; run the sweep again to cover them")));
     }
 }
 
@@ -297,6 +362,8 @@ async fn sweep_inodes(client: &Nfs3Client, seed: &FileHandle, _fs: FsType, max_a
     let mut found_root = false;
     let mut extra_hits: Vec<(u64, u32, String)> = Vec::new();
     let mut stale = 0u64;
+    let mut unanswered = 0u64;
+    let mut silent = SilentRun::default();
     let mut tried = 0u64;
 
     let inode_count = inode_end - inode_start + 1;
@@ -324,7 +391,12 @@ async fn sweep_inodes(client: &Nfs3Client, seed: &FileHandle, _fs: FsType, max_a
                 continue;
             };
             tried += 1;
-            match probe(client, &cand.root_handle).await {
+            let verdict = probe(client, &cand.root_handle).await;
+            if silent.gives_up(!matches!(verdict, Probe::Unanswered), quiet) {
+                unanswered += 1;
+                break 'outer;
+            }
+            match verdict {
                 Probe::Dir => {
                     if found_root {
                         extra_hits.push((inode, generation, cand.root_handle.to_hex()));
@@ -344,6 +416,7 @@ async fn sweep_inodes(client: &Nfs3Client, seed: &FileHandle, _fs: FsType, max_a
                 Probe::NonDir => extra_hits.push((inode, generation, cand.root_handle.to_hex())),
                 Probe::Stale => stale += 1,
                 Probe::Miss => {},
+                Probe::Unanswered => unanswered += 1,
             }
             if let Some(ref pb) = pb {
                 pb.set_message(format!("{} hit(s), {} STALE", extra_hits.len() + usize::from(found_root), stale));
@@ -363,6 +436,7 @@ async fn sweep_inodes(client: &Nfs3Client, seed: &FileHandle, _fs: FsType, max_a
     if !quiet {
         eprintln!("{}", crate::output::status_info(&format!("Probed {tried} candidates, {stale} STALE")));
     }
+    report_unanswered(unanswered, quiet);
     found_root
 }
 
@@ -372,6 +446,8 @@ async fn sweep_btrfs(client: &Nfs3Client, seed: &FileHandle, max_attempts: u64, 
     let candidates = FileHandleAnalyzer::construct_btrfs_subvol_handles(seed, max);
     let mut tried = 0u64;
     let mut stale = 0u64;
+    let mut unanswered = 0u64;
+    let mut silent = SilentRun::default();
     let mut found_root = false;
     let mut extra_hits: Vec<(u32, String)> = Vec::new();
     let pb = if quiet {
@@ -388,7 +464,12 @@ async fn sweep_btrfs(client: &Nfs3Client, seed: &FileHandle, max_attempts: u64, 
             break;
         }
         tried += 1;
-        match probe(client, &cand.root_handle).await {
+        let verdict = probe(client, &cand.root_handle).await;
+        if silent.gives_up(!matches!(verdict, Probe::Unanswered), quiet) {
+            unanswered += 1;
+            break;
+        }
+        match verdict {
             Probe::Dir => {
                 if found_root {
                     extra_hits.push((cand.inode_number, cand.root_handle.to_hex()));
@@ -408,6 +489,7 @@ async fn sweep_btrfs(client: &Nfs3Client, seed: &FileHandle, max_attempts: u64, 
             Probe::NonDir => extra_hits.push((cand.inode_number, cand.root_handle.to_hex())),
             Probe::Stale => stale += 1,
             Probe::Miss => {},
+            Probe::Unanswered => unanswered += 1,
         }
         if let Some(ref pb) = pb {
             pb.set_message(format!("{} hit(s), {} STALE", extra_hits.len() + usize::from(found_root), stale));
@@ -426,6 +508,7 @@ async fn sweep_btrfs(client: &Nfs3Client, seed: &FileHandle, max_attempts: u64, 
     if !quiet {
         eprintln!("{}", crate::output::status_info(&format!("Tried {tried} BTRFS subvols, {stale} STALE")));
     }
+    report_unanswered(unanswered, quiet);
     found_root
 }
 
@@ -444,6 +527,8 @@ async fn sweep_inodes_v2(addr: std::net::SocketAddr, seed: &FileHandle, max_atte
     let mut found_root = false;
     let mut extra_hits: Vec<(u64, u32, String)> = Vec::new();
     let mut stale = 0u64;
+    let mut unanswered = 0u64;
+    let mut silent = SilentRun::default();
     let mut tried = 0u64;
 
     let v2_inode_count = inode_end - inode_start + 1;
@@ -473,7 +558,13 @@ async fn sweep_inodes_v2(addr: std::net::SocketAddr, seed: &FileHandle, max_atte
             // Pad/truncate to fixed 32 bytes for NFSv2.
             let fh = Nfs2FileHandle::from_bytes(cand.root_handle.as_bytes());
             tried += 1;
-            match client.getattr(&fh).await {
+            let answer = client.getattr(&fh).await;
+            let answered = !matches!(&answer, Err(nfs_v2::Nfs2Error::Rpc(e)) if !e.is_connection_reusable());
+            if silent.gives_up(answered, quiet) {
+                unanswered += 1;
+                break 'outer;
+            }
+            match answer {
                 Ok(a) => {
                     let hex = cand.root_handle.to_hex();
                     let is_dir = a.ftype == nfs_v2::wire::FType::Directory;
@@ -484,11 +575,10 @@ async fn sweep_inodes_v2(addr: std::net::SocketAddr, seed: &FileHandle, max_atte
                         extra_hits.push((inode, generation, hex));
                     }
                 },
-                Err(e) => {
-                    if matches!(e.status(), Some(nfs_v2::Nfs2Stat::Stale)) {
-                        stale += 1;
-                    }
-                },
+                Err(nfs_v2::Nfs2Error::Status(nfs_v2::Nfs2Stat::Stale)) => stale += 1,
+                // No usable reply: not a miss, and said so at the end.
+                Err(nfs_v2::Nfs2Error::Rpc(e)) if !e.is_connection_reusable() => unanswered += 1,
+                Err(_) => {},
             }
             if let Some(ref pb) = pb {
                 pb.set_message(format!("v2: {} hit(s), {} STALE", extra_hits.len() + usize::from(found_root), stale));
@@ -508,6 +598,7 @@ async fn sweep_inodes_v2(addr: std::net::SocketAddr, seed: &FileHandle, max_atte
     if !quiet {
         eprintln!("{}", crate::output::status_info(&format!("Probed {tried} candidates (v2), {stale} STALE")));
     }
+    report_unanswered(unanswered, quiet);
     found_root
 }
 
@@ -601,6 +692,8 @@ async fn sweep_mask(client: &Nfs3Client, mask: &str, max_attempts: u64, host: &s
     let mut found_any = false;
     let mut hits: Vec<String> = Vec::new();
     let mut stale = 0u64;
+    let mut unanswered = 0u64;
+    let mut silent = SilentRun::default();
     let mut tried = 0u64;
 
     let pb = if quiet {
@@ -617,7 +710,12 @@ async fn sweep_mask(client: &Nfs3Client, mask: &str, max_attempts: u64, host: &s
         let fh = FileHandle::from_bytes(&bytes);
         tried += 1;
 
-        match probe(client, &fh).await {
+        let verdict = probe(client, &fh).await;
+        if silent.gives_up(!matches!(verdict, Probe::Unanswered), quiet) {
+            unanswered += 1;
+            break;
+        }
+        match verdict {
             Probe::Dir => {
                 let hex = fh.to_hex();
                 let rw = writability_hint(client, &fh).await;
@@ -648,6 +746,7 @@ async fn sweep_mask(client: &Nfs3Client, mask: &str, max_attempts: u64, host: &s
             },
             Probe::Stale => stale += 1,
             Probe::Miss => {},
+            Probe::Unanswered => unanswered += 1,
         }
         if let Some(ref pb) = pb {
             let hit_count = hits.len() + usize::from(found_any);
@@ -668,12 +767,42 @@ async fn sweep_mask(client: &Nfs3Client, mask: &str, max_attempts: u64, host: &s
         }
         eprintln!("{}", crate::output::status_info(&format!("Mask sweep complete: {tried} probed, {stale} STALE, {} hit(s)", if found_any { hits.len() + 1 } else { 0 })));
     }
+    report_unanswered(unanswered, quiet);
     Ok(found_any)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sweep stops once enough probes in a row have gone unanswered, and an
+    /// answer in between starts the count again.
+    #[test]
+    fn a_sweep_gives_up_after_a_run_of_silence() {
+        let mut run = SilentRun::default();
+        for _ in 1..MAX_SILENT_RUN {
+            assert!(!run.gives_up(false, true));
+        }
+        assert!(!run.gives_up(true, true), "an answer ends the run");
+        for _ in 1..MAX_SILENT_RUN {
+            assert!(!run.gives_up(false, true));
+        }
+        assert!(run.gives_up(false, true));
+    }
+
+    /// A sweep counts a candidate as tested only when the server answered:
+    /// a status or an RPC-level rejection is an answer, a dead or
+    /// out-of-step connection is not.
+    #[test]
+    fn only_a_transport_failure_is_a_lost_probe() {
+        let answer = |e: RpcError| -> Result<(), Nfs3Fault<RpcError>> { Err(Nfs3Fault::Rpc(e)) };
+        assert!(lost(&answer(RpcError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)))));
+        assert!(lost(&answer(RpcError::UnexpectedXid)));
+        assert!(!lost(&answer(RpcError::GarbageArgs)), "GARBAGE_ARGS is the server refusing the handle's shape");
+        assert!(!lost(&answer(RpcError::ProcUnavail)));
+        assert!(!lost(&Err::<(), _>(Nfs3Fault::<RpcError>::Status(nfs_v3::Nfs3Error::BadHandle))));
+        assert!(!lost(&Ok::<_, Nfs3Fault<RpcError>>(())));
+    }
 
     #[test]
     fn parse_mask_basic() {

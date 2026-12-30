@@ -39,7 +39,7 @@ By default, Linux knfsd requires NFS clients to connect from a privileged source
 
 RFC 2623 sec 2.1 acknowledges that privileged-port checking is "at best an inconvenience" because any root user can bind a low port. The real consequence of `insecure` is lowering the barrier from "attacker needs root somewhere" to "attacker needs any user account."
 
-**Detection**: `nfswolf analyze` sends a MOUNT v3 MNT for each export from source port 1024. If mountd accepts it, the `insecure` option is active and the analyzer reports F-7.2 at Medium; a rejection means `secure` is enforced. The probe is skipped when `--proxy` is set, because the proxy chooses the outbound source port.
+**Detection**: `nfswolf analyze` sends a MOUNT v3 MNT for each export from an unprivileged source port that the system picks (the evidence names it), and undoes a mount it obtains. If mountd accepts it, the `insecure` option is active and the analyzer reports F-7.2 at Medium; a rejection means `secure` is enforced, and a probe that fails any other way is listed under `Not tested`. The probe is skipped when `--proxy` is set, because the proxy chooses the outbound source port. Checked against a server's own `exportfs -v`: the 22 exports with `insecure` out of 65 were the 22 reported.
 
 ---
 

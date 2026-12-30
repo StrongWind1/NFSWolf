@@ -11,7 +11,7 @@ description = "MOUNT protocol (RFC 1094 Appendix A / RFC 1813 Appendix I): versi
 readme = "README.md"
 keywords = ["nfs", "mount", "rpc", "filesystem", "network"]
 categories = ["network-programming", "parser-implementations"]
-include = ["src/**", "README.md"]
+include = ["src/**", "README.md", "NOTICE"]
 
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]
@@ -19,6 +19,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 onc-xdr = { workspace = true }
 onc-rpc-client = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+xdr-oracle = { path = "../xdr-oracle" }
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
 
 [lints]
 workspace = true

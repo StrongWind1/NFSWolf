@@ -83,6 +83,11 @@ fn push_host_section(result: &AnalysisResult, html: &mut String) {
         html.push_str(&html_escape(summary));
         html.push_str("</p>\n");
     }
+    for line in result.untested_lines() {
+        html.push_str("<p class=\"meta\">Not tested: ");
+        html.push_str(&html_escape(&line));
+        html.push_str("</p>\n");
+    }
 
     if result.findings.is_empty() {
         html.push_str("<p class=\"no-findings\">No findings.</p>\n");

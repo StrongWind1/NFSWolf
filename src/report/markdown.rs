@@ -27,6 +27,9 @@ pub(crate) fn render(results: &[AnalysisResult], title: &str, out: &mut dyn Writ
         if let Some(summary) = result.write_probes_summary() {
             writeln!(out, "- **Write probes:** {}", md_escape_text(summary))?;
         }
+        for line in result.untested_lines() {
+            writeln!(out, "- **Not tested:** {}", md_escape_text(&line))?;
+        }
         writeln!(out)?;
 
         if result.findings.is_empty() {

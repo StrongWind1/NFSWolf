@@ -245,7 +245,7 @@ async fn a_directory_delegation_notifies_of_changes() {
     assert_eq!((stateid.other, fh.as_slice()), (delegation.stateid.other, etc.as_slice()));
     let decoded = changes[0].dir_changes().unwrap();
     let [DirNotification::RemoveEntry(entry)] = decoded.as_slice() else { panic!("one removal, got {decoded:?}") };
-    assert_eq!((entry.old_entry.file.as_str(), entry.old_entry_cookie), ("motd", 2));
+    assert_eq!((entry.old_entry.file.as_slice(), entry.old_entry_cookie), (&b"motd"[..], 2));
 
     client.delegreturn(&etc, delegation.stateid).await.unwrap();
     assert_eq!(server.state().count_states(delegations), 0);

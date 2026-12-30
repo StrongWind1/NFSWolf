@@ -1,10 +1,9 @@
 //! NFSv2 client -- [RFC 1094].
 //!
 //! All 18 procedures. The version is long obsolete but still enabled on plenty
-//! of servers, and it is the weakest of the three by a wide margin: no security
-//! negotiation at all (RFC 2623 sec. 2.7), no `ACCESS` procedure for the server
-//! to advise with, and some servers apply `root_squash` on their v3 path but
-//! not their v2 one.
+//! of servers, and it is the weakest of the three by a wide margin: no way to
+//! negotiate a security flavor (RFC 2623 sec. 2.7: the client guesses, or
+//! knows beforehand) and no `ACCESS` procedure for the server to advise with.
 //!
 //! Generic over the transport, like every client in this workspace, so it
 //! carries no connection policy of its own.
@@ -14,7 +13,7 @@ use std::io::Read;
 use onc_rpc_client::RpcTransport;
 use onc_xdr::{Pack, Unpack, Void};
 
-use crate::wire::{AttrStatRes, DirOpArgs, DirOpRes, NFS_PROGRAM, NFS_VERSION, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr, Nfs2Stat, ReadArgs, ReadRes, ReaddirArgs, ReaddirEntry, StatFsRes, WriteArgs, createargs, linkargs, proc, readdirres, readlinkres, renameargs, sattrargs, symlinkargs};
+use crate::wire::{AttrStatRes, DirOpArgs, DirOpRes, MAXDATA, NFS_PROGRAM, NFS_VERSION, Nfs2FileAttr, Nfs2FileHandle, Nfs2SetAttr, Nfs2Stat, ReadArgs, ReadRes, ReaddirArgs, ReaddirEntry, StatFsRes, WriteArgs, createargs, linkargs, proc, readdirres, readlinkres, renameargs, sattrargs, symlinkargs};
 
 /// Client for the `NFSv2` service (program 100003, version 2).
 #[derive(Debug)]
@@ -121,20 +120,36 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn lookup(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
-        let args = DirOpArgs { dir: *dir, name: name.to_owned() };
+    pub async fn lookup(&self, dir: &Nfs2FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
+        let args = DirOpArgs { dir: *dir, name: name.as_ref().to_vec() };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_LOOKUP, &args).await?;
         check_status(res.status)?;
         Ok((res.handle, res.attrs))
     }
 
-    /// `NFSPROC_READLINK` (proc 5)  --  read symbolic link target.
+    /// `NFSPROC_READLINK` (proc 5)  --  read symbolic link target, as text.
+    ///
+    /// The target is a `path`, which is bytes (RFC 1094 sec. 2.3.8). This is
+    /// the reading for display: bytes that are not UTF-8 come back as U+FFFD,
+    /// so the text may not be the target. [`readlink_raw`](Self::readlink_raw)
+    /// returns what the server holds.
     ///
     /// # Errors
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
     pub async fn readlink(&self, fh: &Nfs2FileHandle) -> Result<String, Nfs2Error<T::Error>> {
+        Ok(String::from_utf8_lossy(&self.readlink_raw(fh).await?).into_owned())
+    }
+
+    /// `NFSPROC_READLINK` (proc 5)  --  read symbolic link target, as the
+    /// bytes the server holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers with a non-OK status.
+    pub async fn readlink_raw(&self, fh: &Nfs2FileHandle) -> Result<Vec<u8>, Nfs2Error<T::Error>> {
         let res: readlinkres = self.raw_call(proc::NFSPROC_READLINK, fh).await?;
         check_status(res.status)?;
         Ok(res.data)
@@ -156,6 +171,11 @@ impl<T: RpcTransport> Nfs2Client<T> {
     /// `NFSPROC_WRITE` (proc 8)  --  write data to file.
     /// Response is `attrstat` (RFC 1094 S2.3.9): status + fattr, no file handle.
     ///
+    /// One WRITE, with the data as given. The protocol carries at most
+    /// `MAXDATA` (8192) bytes in one (RFC 1094 sec. 3.5), and what a server
+    /// does with more is its own affair: [`write_all`](Self::write_all)
+    /// splits the data so that none is asked to take it.
+    ///
     /// # Errors
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
@@ -167,14 +187,46 @@ impl<T: RpcTransport> Nfs2Client<T> {
         Ok(res.attrs)
     }
 
+    /// Write `data` at `offset` in as many WRITEs as it takes, none over
+    /// `MAXDATA` (RFC 1094 sec. 3.5). Returns the attributes after the last.
+    ///
+    /// The writes are separate calls: each is atomic (sec. 2.2.9), the whole
+    /// is not, and a failure part way leaves the earlier ones in the file.
+    /// Empty `data` sends one empty WRITE, which changes nothing and still
+    /// has the server check that the caller may write.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when a call gets no reply that decodes, `Nfs2Error::Status` when
+    /// the server answers one with a non-OK status, and `Nfs2Error::TooLarge` when the data would
+    /// end past the last offset the protocol's 32 bits can name; nothing is sent in that case.
+    pub async fn write_all(&self, fh: &Nfs2FileHandle, offset: u32, data: &[u8]) -> Result<Nfs2FileAttr, Nfs2Error<T::Error>> {
+        // In 64 bits: where a `usize` is 32 bits wide the sum could not be
+        // told from one that fits.
+        let too_large = || Nfs2Error::TooLarge { limit: usize::try_from(u32::MAX).unwrap_or(usize::MAX) };
+        let end = u64::from(offset).saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
+        if end > u64::from(u32::MAX) {
+            return Err(too_large());
+        }
+        let mut chunks = data.chunks(MAXDATA);
+        let mut attrs = self.write(fh, offset, chunks.next().unwrap_or_default().to_vec()).await?;
+        let mut at = u64::from(offset);
+        for chunk in chunks {
+            at += MAXDATA as u64;
+            // Every chunk starts before the end, which was checked above.
+            attrs = self.write(fh, u32::try_from(at).map_err(|_| too_large())?, chunk.to_vec()).await?;
+        }
+        Ok(attrs)
+    }
+
     /// `NFSPROC_CREATE` (proc 9)  --  create a file.
     ///
     /// # Errors
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn create(&self, dir: &Nfs2FileHandle, name: &str, attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
-        let combined = createargs { args: DirOpArgs { dir: *dir, name: name.to_owned() }, attrs: *attrs };
+    pub async fn create(&self, dir: &Nfs2FileHandle, name: &(impl AsRef<[u8]> + ?Sized), attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
+        let combined = createargs { args: DirOpArgs { dir: *dir, name: name.as_ref().to_vec() }, attrs: *attrs };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_CREATE, &combined).await?;
         check_status(res.status)?;
         Ok((res.handle, res.attrs))
@@ -186,8 +238,8 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn remove(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
-        let args = DirOpArgs { dir: *dir, name: name.to_owned() };
+    pub async fn remove(&self, dir: &Nfs2FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs2Error<T::Error>> {
+        let args = DirOpArgs { dir: *dir, name: name.as_ref().to_vec() };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_REMOVE, &args).await?;
         check_status(status)
     }
@@ -198,8 +250,8 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn rename(&self, from_dir: &Nfs2FileHandle, from: &str, to_dir: &Nfs2FileHandle, to: &str) -> Result<(), Nfs2Error<T::Error>> {
-        let args = renameargs { from: DirOpArgs { dir: *from_dir, name: from.to_owned() }, to: DirOpArgs { dir: *to_dir, name: to.to_owned() } };
+    pub async fn rename(&self, from_dir: &Nfs2FileHandle, from: &(impl AsRef<[u8]> + ?Sized), to_dir: &Nfs2FileHandle, to: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs2Error<T::Error>> {
+        let args = renameargs { from: DirOpArgs { dir: *from_dir, name: from.as_ref().to_vec() }, to: DirOpArgs { dir: *to_dir, name: to.as_ref().to_vec() } };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_RENAME, &args).await?;
         check_status(status)
     }
@@ -210,8 +262,8 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn link(&self, fh: &Nfs2FileHandle, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
-        let args = linkargs { fh: *fh, to: DirOpArgs { dir: *dir, name: name.to_owned() } };
+    pub async fn link(&self, fh: &Nfs2FileHandle, dir: &Nfs2FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs2Error<T::Error>> {
+        let args = linkargs { fh: *fh, to: DirOpArgs { dir: *dir, name: name.as_ref().to_vec() } };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_LINK, &args).await?;
         check_status(status)
     }
@@ -222,8 +274,8 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn symlink(&self, dir: &Nfs2FileHandle, name: &str, target: &str, attrs: &Nfs2SetAttr) -> Result<(), Nfs2Error<T::Error>> {
-        let args = symlinkargs { from: DirOpArgs { dir: *dir, name: name.to_owned() }, target: target.to_owned(), attrs: *attrs };
+    pub async fn symlink(&self, dir: &Nfs2FileHandle, name: &(impl AsRef<[u8]> + ?Sized), target: &(impl AsRef<[u8]> + ?Sized), attrs: &Nfs2SetAttr) -> Result<(), Nfs2Error<T::Error>> {
+        let args = symlinkargs { from: DirOpArgs { dir: *dir, name: name.as_ref().to_vec() }, target: target.as_ref().to_vec(), attrs: *attrs };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_SYMLINK, &args).await?;
         check_status(status)
     }
@@ -234,8 +286,8 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn mkdir(&self, dir: &Nfs2FileHandle, name: &str, attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
-        let combined = createargs { args: DirOpArgs { dir: *dir, name: name.to_owned() }, attrs: *attrs };
+    pub async fn mkdir(&self, dir: &Nfs2FileHandle, name: &(impl AsRef<[u8]> + ?Sized), attrs: &Nfs2SetAttr) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
+        let combined = createargs { args: DirOpArgs { dir: *dir, name: name.as_ref().to_vec() }, attrs: *attrs };
         let res: DirOpRes = self.raw_call(proc::NFSPROC_MKDIR, &combined).await?;
         check_status(res.status)?;
         Ok((res.handle, res.attrs))
@@ -247,23 +299,58 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn rmdir(&self, dir: &Nfs2FileHandle, name: &str) -> Result<(), Nfs2Error<T::Error>> {
-        let args = DirOpArgs { dir: *dir, name: name.to_owned() };
+    pub async fn rmdir(&self, dir: &Nfs2FileHandle, name: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), Nfs2Error<T::Error>> {
+        let args = DirOpArgs { dir: *dir, name: name.as_ref().to_vec() };
         let status: Nfs2Stat = self.raw_call(proc::NFSPROC_RMDIR, &args).await?;
         check_status(status)
     }
 
-    /// `NFSPROC_READDIR` (proc 16)  --  list directory entries.
+    /// `NFSPROC_READDIR` (proc 16)  --  one page of a directory listing.
+    ///
+    /// `cookie` is zero for the start of the directory, or the cookie of the
+    /// last entry of the page before; `count` is the most bytes of entries
+    /// the reply may hold (RFC 1094 sec. 2.2.17).
     ///
     /// # Errors
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn readdir(&self, dir: &Nfs2FileHandle, cookie: u32, count: u32) -> Result<Vec<ReaddirEntry>, Nfs2Error<T::Error>> {
+    pub async fn readdir(&self, dir: &Nfs2FileHandle, cookie: u32, count: u32) -> Result<DirPage, Nfs2Error<T::Error>> {
         let args = ReaddirArgs { dir: *dir, cookie, count };
         let res: readdirres = self.raw_call(proc::NFSPROC_READDIR, &args).await?;
         check_status(res.status)?;
-        Ok(res.entries)
+        Ok(DirPage { entries: res.entries, eof: res.eof })
+    }
+
+    /// List a directory, page by page, keeping at most `max_entries` entries.
+    ///
+    /// The server is not trusted to end the listing: paging stops at its
+    /// `eof` flag, at `max_entries`, and at a page that cannot be followed
+    /// (an empty one, or one whose last cookie is the cookie it was asked
+    /// with, which would be the same page again). [`Listing::truncated`]
+    /// tells the first ending from the others.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Nfs2Error::Rpc` when a call gets no reply that decodes, and `Nfs2Error::Status`
+    /// when the server answers one with a non-OK status. The pages read before it are lost.
+    pub async fn list_dir(&self, dir: &Nfs2FileHandle, max_entries: usize) -> Result<Listing, Nfs2Error<T::Error>> {
+        let mut entries = Vec::new();
+        let mut cookie = 0u32;
+        loop {
+            let page = self.readdir(dir, cookie, LIST_DIR_COUNT).await?;
+            let next = page.entries.last().map(|e| e.cookie);
+            let room = max_entries.saturating_sub(entries.len());
+            let over = page.entries.len() > room;
+            entries.extend(page.entries.into_iter().take(room));
+            if page.eof && !over {
+                return Ok(Listing { entries, truncated: false });
+            }
+            match next {
+                Some(next) if next != cookie && !over && entries.len() < max_entries => cookie = next,
+                _ => return Ok(Listing { entries, truncated: true }),
+            }
+        }
     }
 
     /// `NFSPROC_STATFS` (proc 17)  --  get filesystem statistics.
@@ -284,10 +371,10 @@ impl<T: RpcTransport> Nfs2Client<T> {
     ///
     /// Returns `Nfs2Error::Rpc` when the call gets no reply that decodes, and `Nfs2Error::Status`
     /// when the server answers with a non-OK status.
-    pub async fn lookup_path(&self, root: &Nfs2FileHandle, path: &str) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
+    pub async fn lookup_path(&self, root: &Nfs2FileHandle, path: &(impl AsRef<[u8]> + ?Sized)) -> Result<(Nfs2FileHandle, Nfs2FileAttr), Nfs2Error<T::Error>> {
         let mut fh = *root;
         let mut attrs = self.getattr(&fh).await?;
-        for component in path.split('/').filter(|c| !c.is_empty()) {
+        for component in path.as_ref().split(|&b| b == b'/').filter(|c| !c.is_empty()) {
             let (next_fh, next_attrs) = self.lookup(&fh, component).await?;
             fh = next_fh;
             attrs = next_attrs;
@@ -305,7 +392,9 @@ impl<T: RpcTransport> Nfs2Client<T> {
     /// treated as EOF.
     ///
     /// Files larger than [`READ_FILE_MAX_BYTES`] fail with
-    /// [`Nfs2Error::TooLarge`].
+    /// [`Nfs2Error::TooLarge`], on the first READ whose attributes report
+    /// such a size: reading up to the limit first would cost tens of
+    /// thousands of calls for a file that is going to be refused.
     ///
     /// # Errors
     ///
@@ -315,14 +404,18 @@ impl<T: RpcTransport> Nfs2Client<T> {
     pub async fn read_file(&self, fh: &Nfs2FileHandle) -> Result<Vec<u8>, Nfs2Error<T::Error>> {
         const CHUNK: u32 = 8_192; // NFSv2 MAXDATA (RFC 1094 S3.5)
         // The server is untrusted: it controls both `attrs.size` and whether each
-        // chunk is non-empty, so neither can be the sole loop bound. Cap the total
-        // so a hostile server reporting a near-4 GiB size cannot drive an
-        // unbounded allocation.
+        // chunk is non-empty, so neither can be the sole loop bound. A size
+        // over the limit is refused as soon as it is reported, and the total
+        // is capped as well, for a server that reports a small size and keeps
+        // sending.
         const MAX_BYTES: usize = READ_FILE_MAX_BYTES;
         let mut data = Vec::new();
         let mut offset: u32 = 0;
         loop {
             let (attrs, chunk) = self.read(fh, offset, CHUNK).await?;
+            if usize::try_from(attrs.size).unwrap_or(usize::MAX) > MAX_BYTES {
+                return Err(Nfs2Error::TooLarge { limit: MAX_BYTES });
+            }
             if chunk.is_empty() {
                 break; // server signalled no more data
             }
@@ -357,6 +450,30 @@ impl<T: RpcTransport> Nfs2Client<T> {
             })
             .map_err(Nfs2Error::Rpc)
     }
+}
+
+/// The reply size [`Nfs2Client::list_dir`] asks READDIR for: `MAXDATA`, the
+/// most one NFSv2 reply carries (RFC 1094 sec. 3.5).
+const LIST_DIR_COUNT: u32 = 8192;
+
+/// One reply to READDIR (RFC 1094 sec. 2.2.17).
+#[derive(Debug, Clone)]
+pub struct DirPage {
+    /// The entries, in the server's order. The cookie of the last one asks
+    /// for the page after this.
+    pub entries: Vec<ReaddirEntry>,
+    /// The server's word that no entries follow these.
+    pub eof: bool,
+}
+
+/// A directory listing from [`Nfs2Client::list_dir`].
+#[derive(Debug, Clone)]
+pub struct Listing {
+    /// The entries, in the server's order.
+    pub entries: Vec<ReaddirEntry>,
+    /// The listing stopped before the server said it had ended: at the
+    /// caller's limit, or at a page that could not be followed.
+    pub truncated: bool,
 }
 
 /// Largest file [`Nfs2Client::read_file`] will assemble in memory.

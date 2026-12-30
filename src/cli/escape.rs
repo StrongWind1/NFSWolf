@@ -122,6 +122,10 @@ const MAX_CHILDREN_PER_EXPORT: usize = 10;
 /// Combined cap on novel DUMP paths (Channels 4+5 of Phase 1a).
 const MAX_DUMP_NOVEL_PATHS: usize = 10;
 
+/// Most names read from a candidate root directory to judge whether it is the
+/// root of a file system. A real one has a few dozen.
+const MAX_ROOT_NAMES: usize = 1024;
+
 /// Timeout for individual NFSv4 RPC calls on the direct (pool-free) client.
 /// Prevents hangs against half-open firewalls that accept TCP but never reply.
 const V4_RPC_TIMEOUT: Duration = Duration::from_secs(5);
@@ -614,25 +618,23 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
         None
     };
 
-    // Children from v3 export boundary (READDIRPLUS, first 10)
-    if let Some(ref v3_fh) = v3_handle {
-        stealth.wait().await;
-        if let Ok(page) = v3.list_dir_page(v3_fh, 0, nfs_v3::wire::cookieverf3::default()).await {
-            let mut count = 0usize;
-            for entry in &page.entries {
-                if count >= MAX_CHILDREN_PER_EXPORT {
-                    break;
-                }
-                if entry.name == "." || entry.name == ".." {
-                    continue;
-                }
-                if let Some(ref child_fh) = entry.handle {
-                    let label = format!("READDIRPLUS v3 child '{}' from {export_path}", entry.name);
-                    if seen.insert(child_fh.as_bytes().to_vec()) {
-                        seeds.push(EscapeSeed { handle: child_fh.clone(), source: label, is_root: false, nfs_version: Some(3) });
-                    }
-                    count += 1;
-                }
+    // Children from v3 export boundary, first 10. READDIRPLUS hands most of
+    // them over with their handles. The ones it sends bare are looked up, and
+    // they are the ones most worth having: on the Linux server a bare entry is
+    // a mount point, and its handle is a seed on another file system. A server
+    // with no READDIRPLUS is listed with READDIR and every child looked up.
+    if let Some(ref v3_fh) = v3_handle
+        && let Ok(listing) = v3.list_dir_capped(v3_fh, MAX_ROOT_NAMES).await
+    {
+        let mut children: Vec<_> = listing.value.into_iter().filter(|e| e.name != "." && e.name != "..").take(MAX_CHILDREN_PER_EXPORT).collect();
+        // A call that gets no reply ends the fill; the children completed
+        // before it are still seeds.
+        drop(v3.fill_entries(v3_fh, &mut children, MAX_CHILDREN_PER_EXPORT).await);
+        for entry in &children {
+            let Some(ref child_fh) = entry.handle else { continue };
+            let label = format!("v3 child '{}' from {export_path}", crate::shell::name::escape(&entry.raw_name));
+            if seen.insert(child_fh.as_bytes().to_vec()) {
+                seeds.push(EscapeSeed { handle: child_fh.clone(), source: label, is_root: false, nfs_version: Some(3) });
             }
         }
     }
@@ -642,19 +644,19 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
         let (_, _, v2_client) = make_v2_client_with_hostname(addr, export_path, globals.uid, globals.gid, &globals.aux_gids, stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         let v2_fh = nfs_v2::wire::Nfs2FileHandle::from_bytes(v1_fh.as_bytes());
         stealth.wait().await;
-        if let Ok(entries) = v2_client.readdir(&v2_fh, 0, 8192).await {
+        if let Ok(page) = v2_client.readdir(&v2_fh, 0, 8192).await {
             let mut count = 0usize;
-            for entry in &entries {
+            for entry in &page.entries {
                 if count >= MAX_CHILDREN_PER_EXPORT {
                     break;
                 }
-                if entry.name == "." || entry.name == ".." {
+                if entry.name == b"." || entry.name == b".." {
                     continue;
                 }
                 stealth.wait().await;
                 if let Ok((child, _)) = v2_client.lookup(&v2_fh, &entry.name).await {
                     let child_fh = FileHandle::from_bytes(&child.0);
-                    let label = format!("READDIR+LOOKUP v2 child '{}' from {export_path}", entry.name);
+                    let label = format!("READDIR+LOOKUP v2 child '{}' from {export_path}", crate::shell::name::escape(&entry.name));
                     if seen.insert(child_fh.as_bytes().to_vec()) {
                         seeds.push(EscapeSeed { handle: child_fh, source: label, is_root: false, nfs_version: Some(2) });
                     }
@@ -667,18 +669,18 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
     // Children from v4 handle (READDIR + LOOKUP, first 10)
     if let Some(ref v4_fh) = v4_handle {
         let pooled_v4 = make_v4_pooled_client(addr, export_path, stealth.clone(), nfs_port, globals);
-        if let Ok(dir_names) = pooled_v4.list_dir(v4_fh.as_bytes()).await {
+        if let Ok(dir_names) = pooled_v4.list_dir_raw(v4_fh.as_bytes()).await {
             let mut count = 0usize;
             for name in &dir_names {
                 if count >= MAX_CHILDREN_PER_EXPORT {
                     break;
                 }
-                if name == "." || name == ".." {
+                if name == b"." || name == b".." {
                     continue;
                 }
                 if let Ok((child_fh, _)) = pooled_v4.lookup(v4_fh.as_bytes(), name).await {
                     let fh = FileHandle::from_bytes(&child_fh);
-                    let label = format!("READDIR+LOOKUP v4 child '{name}' from {export_path}");
+                    let label = format!("READDIR+LOOKUP v4 child '{}' from {export_path}", crate::shell::name::escape(name));
                     if seen.insert(fh.as_bytes().to_vec()) {
                         seeds.push(EscapeSeed { handle: fh, source: label, is_root: false, nfs_version: Some(4) });
                     }
@@ -692,7 +694,12 @@ async fn acquire_handles_for_export(host: &str, export_path: &str, addr: SocketA
 // --- Phase 1c: Protocol-specific handle sources ---
 
 /// Single-shot sources that don't iterate over exports or chain upward.
-async fn protocol_singles(host: &str, addr: SocketAddr, stealth: &StealthConfig, _nfs_port: u16, globals: &GlobalOpts, seeds: &mut Vec<EscapeSeed>, seen: &mut HashSet<Vec<u8>>) {
+///
+/// The three NFSv2/v3 probes here go straight to the NFS port. Built without
+/// one, the pooled client would first MOUNT `/` to learn it, and these are
+/// the handles that exist to be had without MOUNT: on a server that refuses
+/// that mount they would never be tried.
+async fn protocol_singles(host: &str, addr: SocketAddr, stealth: &StealthConfig, nfs_port: u16, globals: &GlobalOpts, seeds: &mut Vec<EscapeSeed>, seen: &mut HashSet<Vec<u8>>) {
     // PUTROOTFH + GETFH (NFSv4 pseudo-root)
     if let Ok(mut client) = make_v4_direct_client(addr, globals).await {
         client = client.with_stealth(stealth.clone());
@@ -721,7 +728,7 @@ async fn protocol_singles(host: &str, addr: SocketAddr, stealth: &StealthConfig,
 
     // WebNFS public v3: zero-length handle, test via LOOKUP "."
     {
-        let (_, _, v3_client) = make_client_with_hostname(addr, "/", 0, 0, &[], stealth.clone(), &globals.connect_opts(), globals.nfs_port, &globals.hostname);
+        let (_, _, v3_client) = make_client_with_hostname(addr, "/", 0, 0, &[], stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         let public_v3 = FileHandle::from_bytes(&[]);
         stealth.wait().await;
         if v3_client.resolve(&public_v3, ".").await.is_ok() && seen.insert(Vec::new()) {
@@ -731,7 +738,7 @@ async fn protocol_singles(host: &str, addr: SocketAddr, stealth: &StealthConfig,
 
     // WebNFS public v2: all-zero 32 bytes, test via GETATTR
     {
-        let (_, _, v2_client) = make_v2_client_with_hostname(addr, "/", 0, 0, &[], stealth.clone(), &globals.connect_opts(), globals.nfs_port, &globals.hostname);
+        let (_, _, v2_client) = make_v2_client_with_hostname(addr, "/", 0, 0, &[], stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         let public_v2 = nfs_v2::wire::Nfs2FileHandle([0u8; 32]);
         stealth.wait().await;
         if v2_client.getattr(&public_v2).await.is_ok() {
@@ -744,7 +751,7 @@ async fn protocol_singles(host: &str, addr: SocketAddr, stealth: &StealthConfig,
 
     // NFSPROC_ROOT v2
     {
-        let (_, _, v2_client) = make_v2_client_with_hostname(addr, "/", 0, 0, &[], stealth.clone(), &globals.connect_opts(), globals.nfs_port, &globals.hostname);
+        let (_, _, v2_client) = make_v2_client_with_hostname(addr, "/", 0, 0, &[], stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         stealth.wait().await;
         if let Ok(Some(root_fh)) = v2_client.root().await {
             let fh = FileHandle::from_bytes(&root_fh.0);
@@ -827,7 +834,7 @@ async fn upward_chain_v4_lookup_dotdot(client: &mut crate::proto::nfs4::compound
 
     let mut current = start.as_bytes().to_vec();
     for depth in 1..=MAX_TRAVERSAL_DEPTH {
-        let ops = vec![ArgOp::Putfh(current.clone()), ArgOp::Lookup("..".to_owned()), ArgOp::Getfh];
+        let ops = vec![ArgOp::Putfh(current.clone()), ArgOp::Lookup(b"..".to_vec()), ArgOp::Getfh];
         let Ok(Ok(res)) = tokio::time::timeout(V4_RPC_TIMEOUT, client.compound(ops)).await else { break };
         if res.status != 0 {
             break;
@@ -1152,12 +1159,13 @@ async fn list_tree_top_children(tt: &VerifiedTreeTop, addr: SocketAddr, export: 
     let uid = tt.uid;
     let gid = tt.gid;
 
-    // Prefer v3 (READDIRPLUS returns names + handles in one call)
+    // Prefer v3. Only the names are wanted, so a server without READDIRPLUS
+    // is listed with READDIR just as well.
     if tt.v3_confirmed {
         let (_, _, v3) = make_client_with_hostname(addr, export, uid, gid, &globals.aux_gids, stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         stealth.wait().await;
-        if let Ok(page) = v3.list_dir_page(fh, 0, nfs_v3::wire::cookieverf3::default()).await {
-            return page.entries.iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name.clone()).collect();
+        if let Ok(entries) = v3.list_dir(fh, MAX_ROOT_NAMES).await {
+            return entries.iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name.clone()).collect();
         }
     }
 
@@ -1175,8 +1183,10 @@ async fn list_tree_top_children(tt: &VerifiedTreeTop, addr: SocketAddr, export: 
         let (_, _, v2) = make_v2_client_with_hostname(addr, export, uid, gid, &globals.aux_gids, stealth.clone(), &globals.connect_opts(), Some(nfs_port), &globals.hostname);
         let v2_fh = nfs_v2::wire::Nfs2FileHandle::from_bytes(fh.as_bytes());
         stealth.wait().await;
-        if let Ok(entries) = v2.readdir(&v2_fh, 0, 8192).await {
-            return entries.iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name.clone()).collect();
+        if let Ok(listing) = v2.list_dir(&v2_fh, MAX_ROOT_NAMES).await {
+            // These names are only matched against the well-known ones of a
+            // root file system, so text is enough.
+            return listing.entries.iter().filter(|e| e.name != b"." && e.name != b"..").map(|e| String::from_utf8_lossy(&e.name).into_owned()).collect();
         }
     }
 
@@ -1192,8 +1202,13 @@ enum SquashProbe {
     Readable,
     /// Permission denied -- identity is squashed or file is inaccessible.
     Denied,
-    /// File not found or other non-permission error.
+    /// The file is not there, or the server refused for a reason that is
+    /// not about permission.
     NotFound,
+    /// No answer to go by: the call got no reply, or the server reported
+    /// trouble of its own (`JUKEBOX`, `IO`, `SERVERFAULT`). The identity may
+    /// or may not be squashed.
+    NoVerdict,
 }
 
 /// Probe the export's squash mode and write access to classify its `AccessRank`.
@@ -1221,8 +1236,9 @@ async fn probe_access_rank(tt: &VerifiedTreeTop, addr: SocketAddr, export: &str,
 
         let squash = match root_probe {
             SquashProbe::Readable => {
-                // Root can read shadow -> no_root_squash
-                let rw = check_write_access_v3(&v3_root, fh, stealth).await;
+                // Root can read shadow -> no_root_squash. Without an answer
+                // about writing, the read-only rank is the one already shown.
+                let rw = check_write_access_v3(&v3_root, fh, stealth).await.unwrap_or(false);
                 return if rw { AccessRank::NoSquashRw } else { AccessRank::NoSquashRo };
             },
             SquashProbe::Denied => {
@@ -1232,17 +1248,21 @@ async fn probe_access_rank(tt: &VerifiedTreeTop, addr: SocketAddr, export: &str,
                 let user_probe = try_read_file_v3(&v3_user, fh, &["etc", "shadow"]).await;
                 match user_probe {
                     SquashProbe::Denied => "all_squash",
-                    SquashProbe::Readable | SquashProbe::NotFound => "root_squash",
+                    SquashProbe::Readable => "root_squash",
+                    // Root was refused, and the other identity gave nothing
+                    // to compare that with. Either squash mode looks like
+                    // this, so neither is claimed.
+                    SquashProbe::NotFound | SquashProbe::NoVerdict => "unknown",
                 }
             },
-            SquashProbe::NotFound => {
-                // etc/shadow not found -- can't determine squash mode from shadow
+            SquashProbe::NotFound | SquashProbe::NoVerdict => {
+                // etc/shadow not found, or no answer -- can't determine squash mode from shadow
                 // Fall through to write-access check with Unknown squash classification
                 "unknown"
             },
         };
 
-        let rw = check_write_access_v3(&v3_root, fh, stealth).await;
+        let Some(rw) = check_write_access_v3(&v3_root, fh, stealth).await else { return AccessRank::Unknown };
         return match (squash, rw) {
             ("root_squash", true) => AccessRank::RootSquashRw,
             ("root_squash", false) => AccessRank::RootSquashRo,
@@ -1266,10 +1286,11 @@ async fn probe_access_rank(tt: &VerifiedTreeTop, addr: SocketAddr, export: &str,
                 let user_probe = try_read_file_v4(&v4_user, fh.as_bytes(), &["etc", "shadow"]).await;
                 return match user_probe {
                     SquashProbe::Readable => AccessRank::RootSquashRw,
-                    _ => AccessRank::AllSquash,
+                    SquashProbe::Denied => AccessRank::AllSquash,
+                    SquashProbe::NotFound | SquashProbe::NoVerdict => AccessRank::Unknown,
                 };
             },
-            SquashProbe::NotFound => {},
+            SquashProbe::NotFound | SquashProbe::NoVerdict => {},
         }
     }
 
@@ -1282,14 +1303,22 @@ async fn try_read_file_v3(client: &Nfs3Client, dir: &FileHandle, components: &[&
     for &name in components {
         match client.resolve(&current, name).await {
             Ok((child, _)) => current = child,
-            Err(ref e) if e.is_permission_denied() => return SquashProbe::Denied,
-            Err(_) => return SquashProbe::NotFound,
+            Err(ref e) => return squash_verdict_v3(e),
         }
     }
     match client.read_at(&current, 0, 1).await {
         Ok(_) => SquashProbe::Readable,
-        Err(ref e) if e.is_permission_denied() => SquashProbe::Denied,
-        Err(_) => SquashProbe::NotFound,
+        Err(ref e) => squash_verdict_v3(e),
+    }
+}
+
+/// What a failed LOOKUP or READ says about the identity that made it.
+fn squash_verdict_v3<E>(fault: &nfs_v3::Nfs3Fault<E>) -> SquashProbe {
+    match fault.status() {
+        Some(status) if status.is_permission_denied() => SquashProbe::Denied,
+        Some(status) if status.is_transient() => SquashProbe::NoVerdict,
+        Some(_) => SquashProbe::NotFound,
+        None => SquashProbe::NoVerdict,
     }
 }
 
@@ -1299,14 +1328,26 @@ async fn try_read_file_v4(client: &crate::proto::nfs4::Nfs4Client, dir: &[u8], c
     for &name in components {
         match client.lookup(&current, name).await {
             Ok((child, _)) => current = child,
-            Err(ref e) if e.is_permission_denied() => return SquashProbe::Denied,
-            Err(_) => return SquashProbe::NotFound,
+            Err(ref e) => return squash_verdict_v4(e),
         }
     }
     match client.read_chunk(&current, 0, 1).await {
         Ok(_) => SquashProbe::Readable,
-        Err(ref e) if e.is_permission_denied() => SquashProbe::Denied,
-        Err(_) => SquashProbe::NotFound,
+        Err(ref e) => squash_verdict_v4(e),
+    }
+}
+
+/// What a failed LOOKUP or READ says about the identity that made it, over
+/// NFSv4: a status that is neither a refusal nor the server's own trouble
+/// (`NFS4ERR_NOENT` among them) is "not found"; no status at all is no
+/// verdict.
+fn squash_verdict_v4<E>(error: &nfs_v4::Nfs4Error<E>) -> SquashProbe {
+    if error.is_permission_denied() {
+        SquashProbe::Denied
+    } else if error.is_transient() || error.nfs_status().is_none() {
+        SquashProbe::NoVerdict
+    } else {
+        SquashProbe::NotFound
     }
 }
 
@@ -1314,13 +1355,11 @@ async fn try_read_file_v4(client: &crate::proto::nfs4::Nfs4Client, dir: &[u8], c
 ///
 /// Advisory only (RFC 1813 sec. 3.3.4) but a reliable indicator of export-level
 /// ro vs rw since export flags are enforced server-side before file permissions.
-async fn check_write_access_v3(client: &Nfs3Client, dir: &FileHandle, stealth: &StealthConfig) -> bool {
+/// `None` when the server gave no answer: that is not "read-only".
+async fn check_write_access_v3(client: &Nfs3Client, dir: &FileHandle, stealth: &StealthConfig) -> Option<bool> {
     stealth.wait().await;
     let mask = nfs_v3::wire::ACCESS3_MODIFY | nfs_v3::wire::ACCESS3_EXTEND;
-    match client.check_access(dir, mask).await {
-        Ok(granted) => granted & mask != 0,
-        Err(_) => false,
-    }
+    client.check_access(dir, mask).await.ok().map(|granted| granted & mask != 0)
 }
 
 /// Build an NFSv4 pooled client with specific uid/gid (for squash probing).
@@ -1348,7 +1387,7 @@ fn report_console(host: &str, exports: &[DiscoveredExport], stats: &EscapeStats,
         println!();
         println!("  {}", "Exports discovered:".bold());
         for exp in exports {
-            println!("    {:30} [{}]", exp.path, exp.sources.join(", "));
+            println!("    {:30} [{}]", crate::output::sanitize_terminal(&exp.path), exp.sources.join(", "));
         }
     }
 
@@ -1392,7 +1431,8 @@ fn report_console(host: &str, exports: &[DiscoveredExport], stats: &EscapeStats,
             AccessRank::AllSquash => "  all_squash".dimmed().to_string(),
             AccessRank::Unknown => String::new(),
         };
-        println!("    {tag}  {}  via {}   [{}]{uid_str}{access_str}", tt.candidate.label, tt.candidate.seed_source.dimmed(), versions.join(" "));
+        // Labels and sources carry export paths, which are the server's strings.
+        println!("    {tag}  {}  via {}   [{}]{uid_str}{access_str}", crate::output::sanitize_terminal(&tt.candidate.label), crate::output::sanitize_terminal(&tt.candidate.seed_source).dimmed(), versions.join(" "));
         println!("         handle: {}", tt.candidate.handle.to_hex().cyan());
         println!("         {}", att.annotation.dimmed());
 

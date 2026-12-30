@@ -112,6 +112,36 @@ The ladder prunes itself based on mode bits: if `mode & 0o007 == 0`, the observe
 
 Tab completion works for both command names and remote file/directory paths. The shell maintains a directory cache that is refreshed after every `cd`, so Tab produces accurate results without an extra round trip on the first press.
 
+### Names that are not text
+
+A file name on an NFS server is a string of bytes. NFSv2 and NFSv3 name no character set for it, and NFSv4, which prefers UTF-8, lets a server accept names that are not (RFC 7530 sec. 12.8). A share that was filled from Latin-1 or Shift-JIS clients holds names that are not valid UTF-8, and a hostile server can send whatever it likes.
+
+The shell keeps every name as the bytes the server sent, and shows names, paths and link targets in printable ASCII only:
+
+| In the name | Shown as |
+|-------------|----------|
+| A byte from `0x20` to `0x7E` | itself |
+| A backslash | `\\` |
+| Any other byte, and a `/` inside a name | `\xNN` |
+
+```text
+nfswolf:/> ls
+-rw-r--r--   1000   1000    4  2026-12-30 01:12:09  caf\xc3\xa9
+-rw-r--r--   1000   1000    4  2026-12-30 01:12:09  cafe\xcc\x81
+-rw-r--r--   1000   1000    2  2026-12-30 01:11:40  my file
+-rw-r--r--   1000   1000    2  2026-12-30 01:11:40  p\xd0\xb0sswd
+nfswolf:/> cat cafe\xcc\x81
+nfswolf:/> mv my\x20file renamed
+```
+
+Valid UTF-8 is escaped too, on purpose. A terminal draws the first two names above identically (an `e` with an acute accent, precomposed in one and decomposed in the other), and draws the last one as `passwd` (its `a` is Cyrillic); a soft hyphen, a word joiner or a tag character in a name draws as nothing at all. No list of such characters is complete, so the shell does not keep one: what is listed is each name's bytes, and typing what is listed names that file and no other. The cost is that a name in another script is listed as hex.
+
+Typing is lenient. Text that is not an escape is taken as its UTF-8 bytes, so `cat café` and `find 日本` work as typed, and the prompt, `pwd` and the output of `find`, `stat` and `grep` then show the path in the listed form. Nothing else is an escape: a backslash followed by anything but `\` or `xNN` is a backslash. Commands that take one path read the rest of the line, so a space in a name needs no escape there; commands that take two paths split on white space, so write the space as `\x20`. Tab completion inserts names in the listed form, spaces included. `find` and `secrets-scan` match a name's bytes, not the text it is shown as. The same form works in `-c` commands and scripts.
+
+`get` and `get -r` save a file under the remote name's own bytes on Unix. On other systems the local name is percent-encoded so that no reserved character, trailing dot or device name reaches the local file system. The FUSE mount (`nfswolf mount`) passes names between the kernel and the server untouched.
+
+Export paths are still text. An export whose path is not UTF-8 is listed with replacement characters by `scan` and `analyze` and cannot be named on the command line; reach it with `--handle`.
+
 ### Readline key bindings
 
 Standard readline key bindings are supported: Ctrl-A (beginning of line), Ctrl-E (end of line), Ctrl-R (reverse history search), Ctrl-W (delete word), up/down arrow (history navigation).

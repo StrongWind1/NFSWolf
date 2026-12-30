@@ -17,6 +17,7 @@
   <a href="#usage">Usage</a> &bull;
   <a href="#api-reference">API reference</a> &bull;
   <a href="#protocol-coverage">Protocol coverage</a> &bull;
+  <a href="#verification">Verification</a> &bull;
   <a href="#safety-and-hardening">Safety</a>
 </p>
 
@@ -80,15 +81,17 @@ The MOUNT client lives in [`nfs-mount`](../nfs-mount). `nfs_v3::MountClient` is 
 | `FileHandle` | Opaque file handle with hex encode/decode and equality |
 | `FileAttrs` | Domain-level file attributes (type, mode, size, uid, gid, times) |
 | `FileType` | File type enum (regular, directory, symlink, block/char, fifo, socket) |
-| `DirEntryPlus` | Directory listing entry: fileid, name, cookie, and optional attributes and handle |
-| `DirEntry` | Deprecated: no method returns it |
-| `DirPage` | A page of directory entries from READDIRPLUS |
+| `DirEntryPlus` | Directory listing entry: fileid, name (for display, and as the bytes sent), cookie, and optional attributes and handle |
+| `DirEntry` | READDIR entry: fileid, name and cookie |
+| `DirPage` / `NamePage` | A page of directory entries from READDIRPLUS / READDIR |
 | `FsInfo` / `FsStat` | Filesystem info and space statistics |
+| `PathConf` | The six PATHCONF values: link and name limits, truncation, chown restriction, case handling |
+| `SpecialFile` | What `make_node` creates: character or block device, socket, FIFO |
 | `NfsTime` | Seconds + nanoseconds |
 | `ReadChunk` | Result from a READ operation |
 | `WriteAck` | Result from a WRITE operation |
 | `WriteStable` | Write stability level (Unstable, DataSync, FileSync) |
-| `CreateMode` | Deprecated: no method accepts it; pass a `createhow3` to the raw `create()` |
+| `CreateMode` | Deprecated: no method accepts it; use `create_file`, `create_file_guarded` or `create_file_exclusive` |
 | `HexError` | Invalid hex string error |
 | `access` module | Access-bit constants: `READ`, `LOOKUP`, `MODIFY`, `EXTEND`, `DELETE`, `EXECUTE` |
 
@@ -108,11 +111,34 @@ All 22 NFSv3 procedures ([RFC 1813] sec. 3.3): `NULL`, `GETATTR`, `SETATTR`, `LO
 
 MOUNT v3 ([RFC 1813] appendix I), which supplies the root file handle before NFS operations begin, is implemented in `nfs-mount`; the `MountClient` alias and the `wire::mount` module re-export it here.
 
+The domain API covers every procedure too, and what the RFC leaves to the client:
+
+| Procedure | Domain method | Client behaviour |
+| --- | --- | --- |
+| `LOOKUP` | `resolve`, `walk` | Names are bytes: every method takes `&str` or `&[u8]` |
+| `READDIRPLUS`, `READDIR` | `list_dir`, `list_dir_capped`, `list_dir_filled`, `fill_entries`, `list_dir_page`, `list_names_page` | Pages with the cookie and its verifier; lists with `READDIR` when the server answers `READDIRPLUS` with `NFS3ERR_NOTSUPP`; starts over once after `NFS3ERR_BAD_COOKIE`; bounded by the caller's cap. `list_dir_filled` completes the entries that came without attributes or a handle with a `LOOKUP` each, which is also how a mount point on a Linux server is seen |
+| `READ` | `read_at`, `read_all`, `read_all_capped` | A short read is not end-of-file; bounded by the caller's cap |
+| `WRITE`, `COMMIT` | `write_at`, `commit_range`, `commit_verifier` | The count written and the write verifier are returned for the caller to act on |
+| `CREATE` | `create_file`, `create_file_guarded`, `create_file_exclusive` | One method per mode; the exclusive one takes the verifier |
+| `SETATTR` | `set_attrs`, `set_attrs_guarded` | The ctime guard; the attributes after the change |
+| `MKNOD` | `make_node` | Devices, sockets and FIFOs by `SpecialFile` |
+| the rest | `attrs`, `check_access`, `read_link`, `read_link_raw`, `create_dir`, `create_symlink`, `unlink`, `remove_dir`, `rename_entry`, `hard_link`, `stat_fs`, `info_fs`, `path_conf`, `ping` | |
+
+`NFS3ERR_JUKEBOX` asks for a request to be sent again ([RFC 1813] sec. 2.6). The client retries nothing itself, but it tells the transport, through `RpcTransport::call_checked`, which replies ask for that and only for requests that are safe to send twice; a transport with a retry policy acts on it, and `DirectTransport` sends every call once.
+
+Not covered: the lock manager of [RFC 1813] appendix II. WebNFS ([RFC 2054]) needs nothing of its own here: the public file handle is an empty `FileHandle`, and a multi-component `LOOKUP` is a `resolve` whose name is the path; the canonical and native path escapes of sec. 6.1 are the caller's to write.
+
+## Verification
+
+- **Against the RFC.** The test suite carries the XDR definitions of [RFC 1813] (`tests/xdr/rfc1813-nfsv3.x`: 142 definitions and the procedure table) and uses the workspace's XDR interpreter. Every argument structure this crate encodes and every result it decodes, on success and on failure and in every union arm, is checked against what the RFC's own definition produces, field by field.
+- **End to end.** The client runs against an in-process NFSv3 server behind the transport seam. The server reads every request through the RFC's XDR and checks its own replies against it, so a malformed message in either direction fails the test. It pages directories, can lack `READDIRPLUS`, lets cookies go stale, and reads and writes short.
+- **Against a real server.** `tests/integration/live.rs` runs against the export named by `NFS_TEST_HOST` and `NFS_TEST_EXPORT`: MOUNT, everything that can be read without changing anything (including both ways of listing in small pages, which must agree), and, in a directory named by `NFS_TEST_WRITE_DIR`, the three create modes, unstable writes and `COMMIT`, the `SETATTR` guard, links, `MKNOD`, a name that is not UTF-8 and a listing of several pages. The read-only tests have passed against Linux knfsd (kernels 6.8 and 6.12) and Windows Server, the write cycle against knfsd 6.8. The tests are ignored unless asked for.
+
 ## Safety and hardening
 
 Two protocol properties are load-bearing for security work:
 
-**File handles are bearer tokens.** A handle obtained under one credential keeps working under any other ([RFC 1813] sec. 2.6). The server does not re-check how you got it. Handles can be reused across identity switches, and a handle constructed rather than looked up is just as valid.
+**File handles are bearer tokens.** A handle obtained under one credential keeps working under any other. A server that checks its export list only at mount time does not re-check how you got it, so a stolen or guessed handle gets past that check ([RFC 2623] sec. 2.6). Handles can be reused across identity switches, and a handle constructed rather than looked up is just as valid.
 
 **`ACCESS` is advisory.** The server answers what it believes the caller may do and is not required to be right ([RFC 1813] sec. 3.3.4). Confirm by attempting the actual operation.
 
@@ -120,8 +146,8 @@ Two protocol properties are load-bearing for security work:
 
 | Predicate | Purpose |
 | --- | --- |
-| `is_transient()` | I/O, JUKEBOX, SERVERFAULT -- should trip a circuit breaker |
-| `is_permission_denied()` | PERM, ACCES -- expected during identity probing, must not trip breaker |
+| `is_transient()` | I/O, JUKEBOX, SERVERFAULT -- trouble on the server, not a decision about the request; only JUKEBOX asks for a retry |
+| `is_permission_denied()` | PERM, ACCES -- expected during identity probing |
 | `is_handle_oracle_hit()` | STALE (70) -- right format, wrong inode/generation |
 | `is_handle_oracle_miss()` | BADHANDLE (10001) -- wrong format entirely |
 
@@ -142,10 +168,12 @@ onc-xdr-derive
 
 ## Provenance
 
-Derived from [Vaiz/nfs3](https://github.com/Vaiz/nfs3) (Unlicense / public domain). See [NOTICE](NOTICE).
+Derived from [Vaiz/nfs3](https://github.com/Vaiz/nfs3) (Unlicense / public domain). The test suite includes the XDR definitions printed in RFC 1813. See [NOTICE](NOTICE).
 
 ## License
 
 [Apache License 2.0](../../LICENSE)
 
 [RFC 1813]: https://www.rfc-editor.org/rfc/rfc1813
+[RFC 2054]: https://www.rfc-editor.org/rfc/rfc2054
+[RFC 2623]: https://www.rfc-editor.org/rfc/rfc2623

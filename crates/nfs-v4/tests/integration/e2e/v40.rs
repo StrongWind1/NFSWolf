@@ -28,7 +28,7 @@ async fn the_namespace_is_walked_by_lookup() {
     let hostname = client.lookup_from_fh(&etc, &["hostname"]).await.unwrap();
     assert_eq!(client.lookup_fh(&["etc", "hostname"]).await.unwrap(), hostname);
     assert_eq!(client.lookupp(&etc).await.unwrap(), root);
-    assert_eq!(client.lookup_from_fh(&etc, &[]).await.unwrap(), etc, "no components: the handle given, and no round trip");
+    assert_eq!(client.lookup_from_fh(&etc, &[] as &[&str]).await.unwrap(), etc, "no components: the handle given, and no round trip");
 
     let (fh, info) = client.lookup(&etc, "hostname").await.unwrap();
     assert_eq!(fh, hostname);
@@ -169,6 +169,119 @@ async fn names_are_created_renamed_linked_and_removed() {
     let _cinfo = client.remove(&root, "work").await.unwrap();
     assert!(client.remove(&root, "work").await.expect_err("gone").is_not_found());
     assert!(client.getattr(&dir).await.expect_err("the handle outlived the directory").is_stale());
+    server.assert_clean();
+}
+
+/// A name no UTF-8 string spells: `caf`, Latin-1 e-acute, and 0xFF, which
+/// UTF-8 never uses.
+const NOT_UTF8: &[u8] = b"caf\xe9\xff";
+/// [`NOT_UTF8`] as it is shown: each invalid byte replaced by U+FFFD.
+const NOT_UTF8_SHOWN: &str = "caf\u{fffd}\u{fffd}";
+/// A second such name, for RENAME and LINK.
+const ALSO_NOT_UTF8: &[u8] = b"\xff\xfe.txt";
+/// A link target that is not UTF-8, and how it is shown.
+const TARGET_NOT_UTF8: &[u8] = b"/tmp/\xe9\xff";
+const TARGET_NOT_UTF8_SHOWN: &str = "/tmp/\u{fffd}\u{fffd}";
+
+/// A server that keeps names as uninterpreted bytes (RFC 7530 sec. 12.3)
+/// holds a name that is not UTF-8 like any other and matches it octet by
+/// octet (sec. 12.8). The client must send such a name as given and hand
+/// one back as listed: a file is created, listed, looked up, opened, linked,
+/// renamed and removed by its bytes, and the name shown in its place names
+/// nothing.
+#[tokio::test]
+async fn a_name_that_is_not_utf8_is_used_byte_for_byte() {
+    let server = server();
+    let client = direct(&server);
+    let root = client.get_root_fh().await.unwrap();
+    let (dir, _) = client.mkdir(&root, "bytes").await.unwrap();
+    let owner = client.establish("bytes-client", "0.0.0.0.0.0").await.unwrap();
+
+    // Create: the server stores the name as the bytes sent, not as text
+    // made from them.
+    let (new, _info) = client.open(&owner, &dir, OpenRequest::create_new(NOT_UTF8, Fattr4::default())).await.unwrap();
+    let _written = client.write_via_open(&new, 0, StableHow4::FileSync, b"payload").await.unwrap();
+    client.close_file(&owner, &new).await.unwrap();
+    assert_eq!(server.file(&[b"bytes".as_slice(), NOT_UTF8]), b"payload");
+    assert_eq!(server.resolve(&["bytes", NOT_UTF8_SHOWN]), None, "the name was not replaced on the way out");
+
+    // List: `raw_name` is the bytes, `name` the form for display.
+    let entries = client.readdir_plus(&dir).await.unwrap();
+    let [entry] = entries.as_slice() else { panic!("one entry, got {entries:?}") };
+    assert_eq!(entry.raw_name, NOT_UTF8);
+    assert_eq!(entry.name, NOT_UTF8_SHOWN);
+    assert_eq!(entry.fh.as_deref(), Some(new.fh.as_slice()));
+    assert_eq!(client.list_dir_raw(&dir).await.unwrap(), [NOT_UTF8]);
+    assert_eq!(client.list_dir(&dir).await.unwrap(), [NOT_UTF8_SHOWN]);
+    let (page, _verifier, eof) = client.readdir(&dir, 0, [0; 8], 4096, 65_536, AttrRequest::empty()).await.unwrap();
+    assert_eq!((page.len(), page[0].name.as_slice(), eof), (1, NOT_UTF8, true));
+
+    // Look up: the listed bytes find the file, alone or in a path. The
+    // name as shown is a different name, and no file has it.
+    let (found, info) = client.lookup(&dir, &entry.raw_name).await.unwrap();
+    assert_eq!((found.as_slice(), info.size), (new.fh.as_slice(), Some(7)));
+    assert_eq!(client.lookup_from_fh(&dir, &[NOT_UTF8]).await.unwrap(), found);
+    assert_eq!(client.lookup_fh(&[b"bytes".as_slice(), NOT_UTF8]).await.unwrap(), found);
+    assert!(client.lookup(&dir, &entry.name).await.expect_err("the name as shown").is_not_found());
+    assert!(!client.secinfo(&dir, NOT_UTF8).await.unwrap().is_empty());
+    assert!(client.secinfo(&dir, NOT_UTF8_SHOWN).await.expect_err("the name as shown").is_not_found());
+
+    // Open by name, through the whole-file helpers.
+    assert_eq!(client.read_file(&owner, &dir, NOT_UTF8).await.unwrap().0, b"payload");
+    let info = client.write_file(&owner, &dir, NOT_UTF8, b"rewritten").await.unwrap();
+    assert_eq!(info.size, Some(9));
+    assert!(client.open_read(&owner, &dir, NOT_UTF8_SHOWN).await.expect_err("the name as shown").is_not_found());
+
+    // A second name for the file, then the first renamed away.
+    let _cinfo = client.link(&found, &dir, ALSO_NOT_UTF8).await.unwrap();
+    assert_eq!(client.lookup_from_fh(&dir, &[ALSO_NOT_UTF8]).await.unwrap(), found);
+    let _cinfo = client.remove(&dir, ALSO_NOT_UTF8).await.unwrap();
+    let (source, target) = client.rename(&dir, NOT_UTF8, &dir, ALSO_NOT_UTF8).await.unwrap();
+    assert!(source.after > source.before && target.after > target.before);
+    assert!(client.lookup(&dir, NOT_UTF8).await.expect_err("renamed away").is_not_found());
+    assert_eq!(client.list_dir_raw(&dir).await.unwrap(), [ALSO_NOT_UTF8]);
+    assert_eq!(server.file(&[b"bytes".as_slice(), ALSO_NOT_UTF8]), b"rewritten");
+
+    // Remove: by the bytes, and only by them.
+    assert!(client.remove(&dir, "\u{fffd}\u{fffd}.txt").await.expect_err("the name as shown").is_not_found());
+    let _cinfo = client.remove(&dir, ALSO_NOT_UTF8).await.unwrap();
+    assert!(client.list_dir_raw(&dir).await.unwrap().is_empty());
+    assert_eq!(server.resolve(&[b"bytes".as_slice(), ALSO_NOT_UTF8]), None);
+    server.assert_clean();
+}
+
+/// A link's contents are opaque to the server and need not be UTF-8
+/// (RFC 7530 sec. 12.4): a target comes back as the bytes it was given,
+/// whether the client made the link or found it.
+#[tokio::test]
+async fn a_link_target_that_is_not_utf8_is_read_byte_for_byte() {
+    let server = server();
+    {
+        let mut state = server.state();
+        let _ = state.fs.add(ROOT, "found", crate::mock::Kind::Symlink(TARGET_NOT_UTF8.to_vec()), 0o777);
+    }
+    let client = direct(&server);
+    let root = client.get_root_fh().await.unwrap();
+
+    // One the server already had.
+    let found = client.lookup_fh(&["found"]).await.unwrap();
+    assert_eq!(client.readlink_raw(&found).await.unwrap(), TARGET_NOT_UTF8);
+    assert_eq!(client.readlink(&found).await.unwrap(), TARGET_NOT_UTF8_SHOWN);
+
+    // One the client makes, under a name that is not UTF-8 either.
+    let (made, _) = client.symlink(&root, NOT_UTF8, TARGET_NOT_UTF8).await.unwrap();
+    assert_eq!(client.getattr(&made).await.unwrap().ftype, Some(Nfs4FileType::Symlink));
+    assert_eq!(client.readlink_raw(&made).await.unwrap(), TARGET_NOT_UTF8);
+    assert_eq!(client.readlink(&made).await.unwrap(), TARGET_NOT_UTF8_SHOWN);
+    {
+        let state = server.state();
+        let node = state.fs.node(state.fs.resolve(&[NOT_UTF8]).expect("the link, by its bytes")).expect("a node");
+        assert!(matches!(&node.kind, crate::mock::Kind::Symlink(target) if target == TARGET_NOT_UTF8), "{:?}", node.kind);
+    }
+
+    // A target that is text still reads as text.
+    assert_eq!(client.readlink(&client.lookup_fh(&["link"]).await.unwrap()).await.unwrap(), "/etc/hostname");
+    let _cinfo = client.remove(&root, NOT_UTF8).await.unwrap();
     server.assert_clean();
 }
 

@@ -5,6 +5,7 @@
 //! behavior lives in `v2::V2Ops`, `v3::V3Ops` and `v4::V4Ops`.
 
 pub(crate) mod complete;
+pub(crate) mod name;
 pub(crate) mod ops;
 pub(crate) mod transfer;
 pub(crate) mod v2;
@@ -229,7 +230,7 @@ impl<O: ShellOps> NfsShell<O> {
     /// offer), but it is logged rather than silently dropped so `-vv` shows it.
     pub(crate) async fn refresh_tab_cache(&self) {
         let entries = match self.ops.list_dir(&self.cwd).await {
-            Ok(es) => es.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name).collect(),
+            Ok(es) => es.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.raw).collect(),
             Err(e) => {
                 tracing::debug!(error = %format!("{e:#}"), "tab-completion cache refresh: directory listing failed");
                 Vec::new()
@@ -253,7 +254,7 @@ impl<O: ShellOps> NfsShell<O> {
     pub(crate) async fn prime_tab_cache(&self) {
         match self.ops.list_dir(&self.cwd).await {
             Ok(es) => {
-                let entries = es.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.name).collect();
+                let entries = es.into_iter().filter(|e| e.name != "." && e.name != "..").map(|e| e.raw).collect();
                 if let Ok(mut cache) = self.tab_cache.lock() {
                     cache.cwd = self.cwd.as_bytes().to_vec();
                     cache.entries = entries;
@@ -414,8 +415,8 @@ impl<O: ShellOps> NfsShell<O> {
                         },
                     }
                 } else {
-                    let name = p.rsplit('/').find(|s| !s.is_empty()).unwrap_or(p).to_owned();
-                    vec![ShellEntry { name, info: Some(info), handle: Some(fh) }]
+                    let last = p.rsplit('/').find(|s| !s.is_empty()).unwrap_or(p);
+                    vec![ShellEntry::new(name::unescape(last), Some(info), Some(fh))]
                 }
             },
         };
@@ -519,7 +520,7 @@ impl<O: ShellOps> NfsShell<O> {
             return;
         }
 
-        match self.ops.lookup_path(&start_fh, rel).await {
+        match self.ops.lookup_path(&start_fh, &name::components(rel)).await {
             Ok((fh, info)) => {
                 if info.file_type != ShellFileType::Directory {
                     eprintln!("{}", format!("cd: {target}: not a directory").red());
@@ -551,9 +552,12 @@ impl<O: ShellOps> NfsShell<O> {
             eprintln!("{}", "usage: find <pattern>".yellow());
             return;
         }
-        let pattern_lower = pattern.to_ascii_lowercase();
+        // Matched against the name's bytes: the pattern may be typed in the
+        // name's own script or with escapes, and the listed text has
+        // escapes in it that a pattern must not match by accident.
+        let wanted = name::unescape(pattern);
         let filter = |entry: &ShellEntry, path: &str| -> Option<String> {
-            if entry.name.to_ascii_lowercase().contains(&pattern_lower) {
+            if name::contains_ignore_ascii_case(&entry.raw, &wanted) {
                 let tc = entry.info.as_ref().map_or('?', |a| a.file_type.letter());
                 Some(colorize_name(path, tc))
             } else {
@@ -610,10 +614,10 @@ impl<O: ShellOps> NfsShell<O> {
 
         match info.file_type {
             ShellFileType::Regular => {
-                grep_file(&self.ops, &fh, info.size, target, pattern, case_insensitive, show_line_numbers).await;
+                grep_file(&self.ops, &fh, info.size, &name::canonical_path(target), pattern, case_insensitive, show_line_numbers).await;
             },
             ShellFileType::Directory => {
-                let base = if target == "." { self.cwd_path.clone() } else { target.to_owned() };
+                let base = if target == "." { self.cwd_path.clone() } else { name::canonical_path(target) };
                 let pb = ProgressBar::new_spinner();
                 pb.set_style(ProgressStyle::default_spinner().template("{spinner} searched {pos} files").unwrap_or_else(|_| ProgressStyle::default_spinner()));
                 grep_walk(&self.ops, fh, base, pattern, case_insensitive, show_line_numbers, recursive, &pb).await;
@@ -710,16 +714,19 @@ impl<O: ShellOps> NfsShell<O> {
         // /home/test/` writes /home/test/passwd (not a write into a directory
         // path, which fails). Mirrors `cp` / `scp` semantics.
         let local_is_dir = Path::new(local).is_dir();
-        let dest = resolve_get_dest(remote, local, local_is_dir);
+        let Some(dest) = resolve_get_dest(remote, local, local_is_dir) else {
+            eprintln!("{}", format!("get: {remote} has no name to save it under; give the local path").red());
+            return;
+        };
+        let (dest, shown) = (dest.as_path(), name::show_local(&dest));
         if !local.is_empty() && (local.ends_with('/') || local_is_dir) {
-            eprintln!("{}", format!("get: {local} is a directory -> saving as {dest}").yellow());
+            eprintln!("{}", format!("get: {local} is a directory -> saving as {shown}").yellow());
         }
-        let dest = dest.as_str();
 
         if recursive && info.file_type == ShellFileType::Directory {
             let mp = MultiProgress::new();
             match download_tree(&self.ops, &fh, dest, &mp, &transfer::tree_budget()).await {
-                Ok(bytes) => println!("{}", format!("saved {bytes} bytes -> {dest}/").green()),
+                Ok(bytes) => println!("{}", format!("saved {bytes} bytes -> {shown}/").green()),
                 Err(e) => eprintln!("{}", format!("get -r: {e}").red()),
             }
         } else {
@@ -732,7 +739,7 @@ impl<O: ShellOps> NfsShell<O> {
             };
             match download_file(&self.ops, &fh, info.size, dest, dl_pb.as_ref(), &transfer::single_file_budget()).await {
                 Ok((bytes, hash)) => {
-                    println!("{}", format!("saved {bytes} bytes -> {dest}  sha256:{hash}").green());
+                    println!("{}", format!("saved {bytes} bytes -> {shown}  sha256:{hash}").green());
                     if let Some(ref expected) = verify_hash {
                         if hash.eq_ignore_ascii_case(expected) {
                             println!("{}", "sha256 verified".green());
@@ -1097,7 +1104,7 @@ impl<O: ShellOps> NfsShell<O> {
             },
         };
         match self.ops.getattr(&fh).await {
-            Ok(info) => print_stat(if name.is_empty() { "." } else { name }, &info),
+            Ok(info) => print_stat(&if name.is_empty() { ".".to_owned() } else { name::canonical_path(name) }, &info),
             Err(e) => eprintln!("{}", format!("stat: {e}").red()),
         }
     }
@@ -1116,7 +1123,8 @@ impl<O: ShellOps> NfsShell<O> {
             },
         };
         match self.ops.readlink(&fh).await {
-            Ok(target) => println!("{target}"),
+            // The target is whatever the server holds: bytes, shown escaped.
+            Ok(target) => println!("{}", name::escape_path(&target)),
             Err(e) => eprintln!("{}", format!("readlink: {e}").red()),
         }
     }
@@ -1140,7 +1148,7 @@ impl<O: ShellOps> NfsShell<O> {
             },
         };
 
-        match self.ops.symlink(&parent_fh, &link_filename, target).await {
+        match self.ops.symlink(&parent_fh, &link_filename, &name::unescape(target)).await {
             Ok(()) => println!("{}", format!("{linkname} -> {target}").green()),
             Err(e) => eprintln!("{}", format!("symlink: {e}").red()),
         }
@@ -1365,8 +1373,7 @@ impl<O: ShellOps> NfsShell<O> {
     async fn cmd_secrets_scan(&self) {
         eprintln!("{}", "[*] scanning for secrets and credentials...".blue());
         let filter = |entry: &ShellEntry, path: &str| -> Option<String> {
-            let lower = entry.name.to_ascii_lowercase();
-            if SECRET_PATTERNS.iter().any(|pat| lower.contains(pat)) {
+            if SECRET_PATTERNS.iter().any(|pat| name::contains_ignore_ascii_case(&entry.raw, pat.as_bytes())) {
                 let size = entry.info.as_ref().map_or(0, |a| a.size);
                 let mode = entry.info.as_ref().map_or(0, |a| a.mode);
                 // nfsd_permission() allows READ on execute-only regular files
@@ -1534,7 +1541,7 @@ impl<O: ShellOps> NfsShell<O> {
                 eprintln!("{}", "  hit depth cap -- stopping".yellow());
                 break;
             }
-            let Ok((parent, _)) = self.ops.lookup_path(&current, "..").await else {
+            let Ok((parent, _)) = self.ops.lookup(&current, b"..").await else {
                 break;
             };
             if parent == current {
@@ -1577,13 +1584,14 @@ impl<O: ShellOps> NfsShell<O> {
 
                 let child_handle = if let Some(ref h) = entry.handle {
                     h.clone()
-                } else if let Ok((h, _)) = self.ops.lookup(&item.handle, &entry.name).await {
+                } else if let Ok((h, _)) = self.ops.lookup(&item.handle, &entry.raw).await {
                     h
                 } else {
                     continue;
                 };
 
-                let full = format!("{}/{}", item.path.trim_end_matches('/'), entry.name);
+                // A label only: the walk goes by handle.
+                let full = format!("{}/{}", item.path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
 
                 if let Ok(children) = self.ops.list_dir(&child_handle).await {
                     let count = children.iter().filter(|e| e.name != "." && e.name != "..").count();
@@ -1783,23 +1791,27 @@ impl<O: ShellOps> NfsShell<O> {
     ///
     /// Paths starting with '/' are resolved from the export root (bearer token reuse
     /// per RFC 1094 sec. 2.3.3). Relative paths start from the current directory.
+    ///
+    /// The path is text as typed, in the escaped form of `name`: it is split
+    /// on `/` and each component turned into the bytes it stands for.
     async fn lookup_path(&self, path: &str) -> anyhow::Result<(ShellHandle, ShellFileInfo)> {
         let start = if path.starts_with('/') { &self.export_root } else { &self.cwd };
-        self.ops.lookup_path(start, path).await
+        self.ops.lookup_path(start, &name::components(path)).await
     }
 
     /// Resolve a path into (`parent_dir_fh`, filename) for create/rename/remove operations.
-    async fn resolve_parent(&self, path: &str) -> anyhow::Result<(ShellHandle, String)> {
+    /// The file name comes back as the bytes to send.
+    async fn resolve_parent(&self, path: &str) -> anyhow::Result<(ShellHandle, Vec<u8>)> {
         match path.rfind('/') {
-            None => Ok((self.cwd.clone(), path.to_owned())),
+            None => Ok((self.cwd.clone(), name::unescape(path))),
             Some(pos) => {
                 let parent_str = if pos == 0 { "/" } else { &path[..pos] };
-                let name = path[pos + 1..].to_owned();
-                if name.is_empty() {
+                let last = &path[pos + 1..];
+                if last.is_empty() {
                     anyhow::bail!("path must not end with '/'");
                 }
                 let (fh, _) = self.lookup_path(parent_str).await?;
-                Ok((fh, name))
+                Ok((fh, name::unescape(last)))
             },
         }
     }
@@ -1875,6 +1887,12 @@ impl<O: ShellOps> NfsShell<O> {
             println!("  verifier                   probe write verifier (reboot oracle, RFC 1813 S3.3.21, RFC 7530 S16.3)");
         }
         println!();
+        println!("{}", "Names:".bold().underline());
+        println!("  A remote name is bytes, shown in printable ASCII only: every other byte as \\xNN");
+        println!("  and a backslash as \\\\, so names that draw alike are listed apart.");
+        println!("  Type a name as listed (cat caf\\xc3\\xa9.txt) or in its own script.");
+        println!("  Where a command takes two paths, write a space in a name as \\x20 (Tab does).");
+        println!();
         println!("{}", "Local:".bold().underline());
         println!("  lcd [dir]   lls [dir]   lpwd   lmkdir <dir>");
         println!();
@@ -1895,8 +1913,8 @@ impl<O: ShellOps> NfsShell<O> {
 /// Returns `(bytes_written, sha256_hex)`.  The SHA-256 is computed over the
 /// full downloaded content and printed alongside the byte count so the operator
 /// has an instant integrity reference for report evidence chains.
-async fn download_file<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, dest_path: &str, pb: Option<&ProgressBar>, budget: &transfer::Budget) -> anyhow::Result<(u64, String)> {
-    let file = std::fs::File::create(dest_path).map_err(|e| anyhow::anyhow!("create {dest_path}: {e}"))?;
+async fn download_file<O: ShellOps>(ops: &O, fh: &ShellHandle, size_hint: u64, dest_path: &Path, pb: Option<&ProgressBar>, budget: &transfer::Budget) -> anyhow::Result<(u64, String)> {
+    let file = std::fs::File::create(dest_path).map_err(|e| anyhow::anyhow!("create {}: {e}", name::show_local(dest_path)))?;
     // Hash and write on a blocking thread so both overlap the READs in flight.
     let (tx, rx) = tokio::sync::mpsc::channel(transfer::SINK_QUEUE);
     let writer = tokio::task::spawn_blocking(move || write_and_hash(file, rx));
@@ -1942,24 +1960,29 @@ async fn upload_data<O: ShellOps>(ops: &O, fh: &ShellHandle, data: &[u8], start_
 /// fetched [`transfer::TREE_PARALLEL_FILES`] at a time, their READs sharing
 /// `budget`; subdirectories follow one after another. Shows a single spinner
 /// per directory. Returns total bytes downloaded.
-fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_root: &'a str, mp: &'a MultiProgress, budget: &'a transfer::Budget) -> Pin<Box<dyn Future<Output = anyhow::Result<u64>> + Send + 'a>> {
+fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_root: &'a Path, mp: &'a MultiProgress, budget: &'a transfer::Budget) -> Pin<Box<dyn Future<Output = anyhow::Result<u64>> + Send + 'a>> {
     Box::pin(async move {
-        std::fs::create_dir_all(local_root).map_err(|e| anyhow::anyhow!("mkdir {local_root}: {e}"))?;
+        std::fs::create_dir_all(local_root).map_err(|e| anyhow::anyhow!("mkdir {}: {e}", name::show_local(local_root)))?;
 
         let bar = mp.add(ProgressBar::new_spinner());
         bar.set_style(ProgressStyle::default_spinner().template("{spinner} {msg}").unwrap_or_else(|_| ProgressStyle::default_spinner()));
-        bar.set_message(local_root.to_owned());
+        bar.set_message(name::show_local(local_root));
         let bar = &bar;
 
         let entries = ops.list_dir(dir_fh).await?;
         let mut subdirs = Vec::new();
         let mut files = Vec::new();
         for entry in &entries {
-            if !is_safe_local_name(&entry.name) {
-                tracing::warn!("skipping entry with unsafe server-supplied name {:?} (path-traversal guard)", entry.name);
+            // The local name is made from the entry's bytes, not from its
+            // text: two names that differ only in bytes that are not UTF-8
+            // are two files, and must not be written over each other.
+            let Some(local_name) = name::to_local(&entry.raw) else {
+                if entry.name != "." && entry.name != ".." {
+                    tracing::warn!("skipping entry with unsafe server-supplied name {:?} (path-traversal guard)", entry.name);
+                }
                 continue;
-            }
-            let local_entry = format!("{local_root}/{}", entry.name);
+            };
+            let local_entry = local_root.join(local_name);
             if entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Directory) {
                 if let Some(ref fh) = entry.handle {
                     subdirs.push((fh, local_entry));
@@ -1968,10 +1991,10 @@ fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_roo
                 files.push(async move {
                     let fh = match &entry.handle {
                         Some(fh) => fh.clone(),
-                        None => match ops.lookup(dir_fh, &entry.name).await {
+                        None => match ops.lookup(dir_fh, &entry.raw).await {
                             Ok((fh, _)) => fh,
                             Err(e) => {
-                                tracing::warn!("skip {}: {e}", entry.name);
+                                tracing::warn!("skip {:?}: {e}", entry.name);
                                 return 0;
                             },
                         },
@@ -1979,7 +2002,7 @@ fn download_tree<'a, O: ShellOps>(ops: &'a O, dir_fh: &'a ShellHandle, local_roo
                     let size = entry.info.as_ref().map_or(0, |a| a.size);
                     match download_file(ops, &fh, size, &local_entry, None, budget).await {
                         Ok((bytes, _hash)) => {
-                            bar.set_message(local_entry);
+                            bar.set_message(entry.name.clone());
                             bar.inc(1);
                             bytes
                         },
@@ -2031,8 +2054,9 @@ fn upload_tree<'a, O: ShellOps>(ops: &'a O, local_dir: &'a Path, remote_fh: &'a 
                 continue;
             }
             files.push(async move {
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
+                // The remote name is the local one's bytes, shown escaped.
+                let remote_name = name::from_local(&entry.file_name());
+                let name_str = name::escape(&remote_name);
                 #[cfg(unix)]
                 let file_mode = entry.metadata().map_or(0o644, |m| m.permissions().mode() & 0o7777);
                 #[cfg(not(unix))]
@@ -2044,7 +2068,7 @@ fn upload_tree<'a, O: ShellOps>(ops: &'a O, local_dir: &'a Path, remote_fh: &'a 
                         return 0;
                     },
                 };
-                let file_fh = match ops.create_file(remote_fh, name_str.as_ref(), file_mode).await {
+                let file_fh = match ops.create_file(remote_fh, &remote_name, file_mode).await {
                     Ok(fh) => fh,
                     Err(e) => {
                         tracing::warn!("create {name_str}: {e}");
@@ -2053,7 +2077,7 @@ fn upload_tree<'a, O: ShellOps>(ops: &'a O, local_dir: &'a Path, remote_fh: &'a 
                 };
                 match upload_data(ops, &file_fh, &data, 0, budget).await {
                     Ok(n) => {
-                        bar.set_message(name_str.into_owned());
+                        bar.set_message(name_str);
                         bar.inc(1);
                         n
                     },
@@ -2067,13 +2091,13 @@ fn upload_tree<'a, O: ShellOps>(ops: &'a O, local_dir: &'a Path, remote_fh: &'a 
 
         let mut total: u64 = transfer::run_concurrently(transfer::TREE_PARALLEL_FILES, files).await.into_iter().sum();
         for entry in subdirs {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
+            let remote_name = name::from_local(&entry.file_name());
+            let name_str = name::escape(&remote_name);
             #[cfg(unix)]
             let dir_mode = entry.metadata().map_or(0o755, |m| m.permissions().mode() & 0o7777);
             #[cfg(not(unix))]
             let dir_mode = 0o755;
-            let sub_fh = match ops.mkdir(remote_fh, name_str.as_ref(), dir_mode).await {
+            let sub_fh = match ops.mkdir(remote_fh, &remote_name, dir_mode).await {
                 Ok(fh) => fh,
                 Err(e) => {
                     tracing::warn!("mkdir {name_str}: {e}");
@@ -2146,7 +2170,8 @@ where
             if entry.name == "." || entry.name == ".." {
                 continue;
             }
-            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), entry.name);
+            // A label for the scanners' output; the walk itself goes by handle.
+            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
             pb.inc(1);
             if let Some(line) = filter(entry, &full_path) {
                 pb.suspend(|| println!("{line}"));
@@ -2222,7 +2247,8 @@ fn grep_walk<'a, O: ShellOps>(ops: &'a O, handle: ShellHandle, base_path: String
             if entry.name == "." || entry.name == ".." {
                 continue;
             }
-            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), entry.name);
+            // A label for the matches printed; the walk itself goes by handle.
+            let full_path = format!("{}/{}", base_path.trim_end_matches('/'), crate::output::sanitize_terminal(&entry.name));
             let is_dir = entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Directory);
             let is_file = entry.info.as_ref().is_some_and(|a| a.file_type == ShellFileType::Regular);
             if is_file && let Some(ref fh) = entry.handle {
@@ -2238,19 +2264,6 @@ fn grep_walk<'a, O: ShellOps>(ops: &'a O, handle: ShellHandle, base_path: String
             }
         }
     })
-}
-
-/// Validate that a server-supplied directory-entry name is safe to use as a
-/// single local path component during recursive download (`get -r`).
-///
-/// The NFS server is untrusted (threat model): directory-entry names come
-/// verbatim from the READDIRPLUS reply, so a hostile server can return a name
-/// like `../../../etc/cron.d/pwn` to escape the operator's chosen download root
-/// -- a zip-slip-class arbitrary local file write (and remote code execution
-/// when nfswolf runs under sudo). Accept only a lone, normal path component:
-/// reject empty, `.`, `..`, an embedded path separator, or a NUL byte.
-fn is_safe_local_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
 /// Common credential/secret filename patterns to flag during a secrets scan.
@@ -2300,12 +2313,16 @@ fn format_mode(mode: u32) -> String {
 }
 
 /// Colorize a directory entry name by type.
+///
+/// The name is the server's, so it is made safe to print first: `ls`, `tree`
+/// and `find` all print through here.
 fn colorize_name(name: &str, tc: char) -> String {
+    let name = crate::output::sanitize_terminal(name);
     match tc {
         'd' => name.blue().bold().to_string(),
         'l' => name.cyan().to_string(),
         'b' | 'c' => name.yellow().to_string(),
-        _ => name.to_owned(),
+        _ => name,
     }
 }
 
@@ -2327,14 +2344,17 @@ fn print_stat(name: &str, a: &ShellFileInfo) {
 
 /// Build a display path by appending `target` to `cwd`.
 ///
-/// Handles `..` (pop last component) and strips trailing slashes.
+/// Handles `..` (pop last component) and strips trailing slashes. Each
+/// component is put in the one form names are shown in, however it was
+/// typed: `caf\u{e9}`, `caf\xC3\xA9` and `caf\xc3\xa9` are the same
+/// directory and give the same prompt.
 fn build_path(cwd: &str, target: &str) -> String {
-    let mut components: Vec<&str> = cwd.split('/').filter(|c| !c.is_empty()).collect();
+    let mut components: Vec<String> = cwd.split('/').filter(|c| !c.is_empty()).map(str::to_owned).collect();
     for part in target.split('/').filter(|c| !c.is_empty()) {
         if part == ".." {
-            _ = components.pop();
+            drop(components.pop());
         } else if part != "." {
-            components.push(part);
+            components.push(name::escape(&name::unescape(part)));
         }
     }
     if components.is_empty() { "/".to_owned() } else { format!("/{}", components.join("/")) }
@@ -2356,15 +2376,19 @@ fn split2(line: &str) -> (&str, &str) {
 /// (existing, or written with a trailing `/`) the basename is appended so
 /// `get /etc/passwd /home/test/` lands at `/home/test/passwd`; otherwise `local`
 /// is used verbatim. Mirrors `cp` / `scp` destination semantics.
-fn resolve_get_dest(remote: &str, local: &str, local_is_dir: bool) -> String {
-    let basename = remote.rsplit('/').find(|s| !s.is_empty()).unwrap_or(remote);
+///
+/// The basename is the remote name's bytes made into a local file name
+/// (`name::to_local`), the same as `get -r` names what it downloads. `None`
+/// means the remote path has no last component that can be one (`/`, `..`):
+/// the local name has to be given.
+fn resolve_get_dest(remote: &str, local: &str, local_is_dir: bool) -> Option<std::path::PathBuf> {
+    let basename = || name::to_local(&name::unescape(remote.rsplit('/').find(|s| !s.is_empty())?));
     if local.is_empty() {
-        basename.to_owned()
+        basename().map(Into::into)
     } else if local.ends_with('/') || local_is_dir {
-        let dir = local.trim_end_matches('/');
-        if dir.is_empty() { format!("/{basename}") } else { format!("{dir}/{basename}") }
+        Some(Path::new(local).join(basename()?))
     } else {
-        local.to_owned()
+        Some(local.into())
     }
 }
 
@@ -2449,7 +2473,8 @@ fn parse_ls_args(raw: &str) -> (LsSort, bool, bool, &str) {
 
 /// Compare two `ShellEntry` values for stable `ls` sorting (version-neutral).
 fn ls_cmp_shell(a: &ShellEntry, b: &ShellEntry, sort: LsSort) -> std::cmp::Ordering {
-    let name_ord = a.name.cmp(&b.name);
+    // By the bytes, so the order does not depend on how a name is shown.
+    let name_ord = a.raw.cmp(&b.raw);
     match sort {
         LsSort::Name => name_ord,
         LsSort::Inode => {
@@ -2556,15 +2581,6 @@ fn parse_uid_gid(spec: &str) -> (Option<u32>, Option<u32>) {
 // last / lastb / lastlog rendering
 // =============================================================================
 
-/// Replace terminal control characters in untrusted log-record strings before
-/// display. wtmp/btmp/lastlog content (user/line/host fields) comes from a file
-/// on the UNTRUSTED NFS server, so embedded ANSI escapes or newlines must not
-/// reach the operator's terminal (cursor/colour manipulation, column-layout
-/// corruption). C0 controls, DEL, and C1 controls collapse to '.'.
-fn sanitize_term(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { '.' } else { c }).collect()
-}
-
 /// Format a wtmp `tv_sec` for the `last` / `lastb` / `lastlog` columns.
 ///
 /// Util-linux 2.42 last.c uses `ctime(3)` ("Mon Apr 28 22:15:00 2026") -- we
@@ -2634,7 +2650,7 @@ fn render_last(recs: &[UtmpRecord], max_recs: Option<usize>) {
             },
         };
         // Column layout follows util-linux last.c `list()` printf with full-time format.
-        println!("{:<8.8} {:<12.12} {:<16.16} {:<19} - {:<25} {}", sanitize_term(&entry.user), sanitize_term(&entry.line), sanitize_term(&entry.host), login, logout, length);
+        println!("{:<8.8} {:<12.12} {:<16.16} {:<19} - {:<25} {}", crate::output::sanitize_terminal(&entry.user), crate::output::sanitize_terminal(&entry.line), crate::output::sanitize_terminal(&entry.host), login, logout, length);
         count += 1;
     }
     if count == 0 {
@@ -2656,9 +2672,9 @@ fn render_lastb(recs: &[UtmpRecord], max_recs: Option<usize>) {
         if matches!(r.ut_type, UtType::Empty) {
             continue;
         }
-        let host = sanitize_term(&pick_host(r));
-        let user = if r.user.is_empty() { "(unknown)".to_owned() } else { sanitize_term(&r.user) };
-        println!("{:<8.8} {:<12.12} {:<16.16} {:<24} (failed login)", user, sanitize_term(&r.line), host, fmt_ctime(r.tv_sec));
+        let host = crate::output::sanitize_terminal(&pick_host(r));
+        let user = if r.user.is_empty() { "(unknown)".to_owned() } else { crate::output::sanitize_terminal(&r.user) };
+        println!("{:<8.8} {:<12.12} {:<16.16} {:<24} (failed login)", user, crate::output::sanitize_terminal(&r.line), host, fmt_ctime(r.tv_sec));
         count += 1;
     }
     if count == 0 {
@@ -2675,7 +2691,7 @@ fn render_lastlog(recs: &[LastlogRecord], uid_to_user: &[(u32, String)]) {
         }
         let user = uid_to_user.iter().find(|(u, _)| *u == r.uid).map_or_else(|| format!("uid={}", r.uid), |(_, n)| n.clone());
         let when = fmt_ctime(r.ll_time);
-        println!("{:<16} {:<8.8} {:<24.24} {}", sanitize_term(&user), sanitize_term(&r.ll_line), sanitize_term(&r.ll_host), when);
+        println!("{:<16} {:<8.8} {:<24.24} {}", crate::output::sanitize_terminal(&user), crate::output::sanitize_terminal(&r.ll_line), crate::output::sanitize_terminal(&r.ll_host), when);
         shown += 1;
     }
     if shown == 0 {
@@ -2829,58 +2845,77 @@ fn fmt_duration(secs: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_safe_local_name, resolve_get_dest};
+    use std::path::PathBuf;
 
-    #[test]
-    fn safe_local_name_accepts_normal_entries() {
-        assert!(is_safe_local_name("passwd"));
-        assert!(is_safe_local_name(".hidden"));
-        assert!(is_safe_local_name("..."));
-        assert!(is_safe_local_name("file.tar.gz"));
+    use super::{colorize_name, resolve_get_dest};
+
+    fn dest(remote: &str, local: &str, local_is_dir: bool) -> Option<PathBuf> {
+        resolve_get_dest(remote, local, local_is_dir)
     }
 
+    /// `ls`, `tree` and `find` print names through `colorize_name`. A name is
+    /// the server's, and must not be able to drive the operator's terminal.
     #[test]
-    fn safe_local_name_rejects_traversal_and_separators() {
-        // A hostile server controls READDIRPLUS entry names; these must never
-        // reach std::fs during `get -r` (path-traversal / zip-slip guard).
-        assert!(!is_safe_local_name(""));
-        assert!(!is_safe_local_name("."));
-        assert!(!is_safe_local_name(".."));
-        assert!(!is_safe_local_name("../etc/passwd"));
-        assert!(!is_safe_local_name("../../root/.ssh/authorized_keys"));
-        assert!(!is_safe_local_name("sub/dir"));
-        assert!(!is_safe_local_name("/etc/cron.d/pwn"));
-        assert!(!is_safe_local_name("a\0b"));
+    fn a_listed_name_cannot_carry_terminal_controls() {
+        for tc in ['-', 'd', 'l', 'c'] {
+            let shown = colorize_name("\x1b[2Jowned\r\nforged line\u{9b}31m", tc);
+            // The colour codes colorize_name adds are the only escapes left.
+            let plain = shown.replace("\x1b[1;34m", "").replace("\x1b[36m", "").replace("\x1b[33m", "").replace("\x1b[0m", "");
+            assert!(!plain.chars().any(char::is_control), "{tc}: {plain:?}");
+            assert!(plain.contains("owned") && plain.contains("forged line"));
+        }
     }
 
     #[test]
     fn get_dest_uses_basename_when_local_empty() {
-        assert_eq!(resolve_get_dest("/etc/passwd", "", false), "passwd");
-        assert_eq!(resolve_get_dest("passwd", "", false), "passwd");
+        assert_eq!(dest("/etc/passwd", "", false), Some(PathBuf::from("passwd")));
+        assert_eq!(dest("passwd", "", false), Some(PathBuf::from("passwd")));
     }
 
     #[test]
     fn get_dest_keeps_plain_local_filename() {
-        assert_eq!(resolve_get_dest("/etc/passwd", "/home/test/out", false), "/home/test/out");
-        assert_eq!(resolve_get_dest("/etc/passwd", "copy", false), "copy");
+        assert_eq!(dest("/etc/passwd", "/home/test/out", false), Some(PathBuf::from("/home/test/out")));
+        assert_eq!(dest("/etc/passwd", "copy", false), Some(PathBuf::from("copy")));
     }
 
     #[test]
     fn get_dest_appends_basename_for_trailing_slash() {
         // `get /etc/passwd /home/test/` -> /home/test/passwd  (the reported bug).
-        assert_eq!(resolve_get_dest("/etc/passwd", "/home/test/", false), "/home/test/passwd");
-        assert_eq!(resolve_get_dest("/etc/passwd", "/", false), "/passwd");
+        assert_eq!(dest("/etc/passwd", "/home/test/", false), Some(PathBuf::from("/home/test/passwd")));
+        assert_eq!(dest("/etc/passwd", "/", false), Some(PathBuf::from("/passwd")));
     }
 
     #[test]
     fn get_dest_appends_basename_for_existing_dir() {
         // `local` exists as a directory even without a trailing slash.
-        assert_eq!(resolve_get_dest("/etc/shadow", "/home/test", true), "/home/test/shadow");
+        assert_eq!(dest("/etc/shadow", "/home/test", true), Some(PathBuf::from("/home/test/shadow")));
     }
 
     #[test]
     fn get_dest_handles_trailing_slash_on_remote() {
         // Directory remote: basename is the last non-empty component.
-        assert_eq!(resolve_get_dest("/var/log/", "", false), "log");
+        assert_eq!(dest("/var/log/", "", false), Some(PathBuf::from("log")));
+    }
+
+    /// The saved name is the remote name's bytes, not the text it was typed
+    /// as, and a path with no usable last component has none.
+    #[test]
+    fn get_dest_is_named_by_the_remote_bytes() {
+        assert_eq!(dest("dir/my\\x20file", "", false), Some(PathBuf::from("my file")));
+        assert_eq!(dest("a\\\\b", "out/", false), Some(PathBuf::from(if cfg!(unix) { "out/a\\b" } else { "out/a%5cb" })));
+        for nameless in ["/", "..", "a/..", "."] {
+            assert_eq!(dest(nameless, "", false), None, "{nameless}");
+            assert_eq!(dest(nameless, "out/", false), None, "{nameless}");
+        }
+        // A local file name that is given is used as it is.
+        assert_eq!(dest("/", "out", false), Some(PathBuf::from("out")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn get_dest_keeps_bytes_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let saved = dest("/srv/caf\\xe9", "", false).expect("a name");
+        assert_eq!(saved.as_os_str().as_bytes(), b"caf\xe9");
     }
 }

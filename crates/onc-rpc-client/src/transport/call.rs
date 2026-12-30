@@ -33,6 +33,27 @@ pub trait RpcTransport: Send + Sync {
         C: Pack + Send + Sync,
         R: Unpack;
 
+    /// Issue a call whose reply may itself ask for the call to be made again.
+    ///
+    /// Some protocols answer "not yet, ask again" inside a reply that is a
+    /// success as far as RPC is concerned: NFSv3's `NFS3ERR_JUKEBOX` is one
+    /// (RFC 1813 sec. 2.6). The protocol client knows which replies those are
+    /// and which requests are safe to send twice, and says so through `again`.
+    /// Whether to act on it, how often and after how long is the transport's
+    /// decision, because retrying is policy.
+    ///
+    /// The default sends the call once and returns what comes back, `again`
+    /// unconsulted, so a transport with no retry policy needs nothing more. A
+    /// transport that has one sends the call again, as a new call with a new
+    /// transaction ID, while `again` returns true for the reply.
+    fn call_checked<C, R>(&self, prog: u32, vers: u32, procedure: u32, args: &C, _again: fn(&R) -> bool) -> impl Future<Output = Result<R, Self::Error>> + Send
+    where
+        C: Pack + Send + Sync,
+        R: Unpack,
+    {
+        self.call(prog, vers, procedure, args)
+    }
+
     /// Issue one call under a different credential, restoring the transport's
     /// own credential afterwards.
     ///
