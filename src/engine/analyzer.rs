@@ -1826,6 +1826,13 @@ async fn run_amplification_check(portmap: &PortmapClient, addr: SocketAddr, port
 /// the public handle gives away.
 const WEBNFS_SHADOW_PATHS: [(&str, &[u8]); 3] = [("relative to the public directory", b"etc/shadow"), ("absolute from the server's root", b"/etc/shadow"), ("native", b"\x80/etc/shadow")];
 
+/// Whether a reply verifier is the token a server with RPC-with-TLS answers
+/// the AUTH_TLS probe with: AUTH_NONE, with the eight bytes "STARTTLS" as its
+/// body (RFC 9289 sec. 4.1).
+fn is_starttls(verf: Option<&onc_rpc_client::rpc::opaque_auth<'_>>) -> bool {
+    verf.is_some_and(|v| v.flavor == onc_rpc_client::rpc::auth_flavor::AUTH_NULL && v.body.as_ref() == b"STARTTLS")
+}
+
 /// One line of evidence for a multi-component LOOKUP that succeeded.
 fn webnfs_lookup_evidence(form: &str, path: &[u8], attrs: Option<(u32, u32, u32, u64)>) -> String {
     let shown = crate::shell::name::escape_path(path);
@@ -3375,29 +3382,30 @@ async fn check_auth_tls(addr: SocketAddr, nfs_port: u16, nfs_served: bool, findi
 
     // RFC 9289 sec. 4.1: a NULL call whose credential is AUTH_TLS with an
     // empty body, and whose verifier is an empty AUTH_NONE. A server that
-    // supports RPC-with-TLS accepts it and answers with an AUTH_NONE reply
+    // supports RPC-with-TLS answers MSG_ACCEPTED with an AUTH_NONE reply
     // verifier whose body is the 8-byte token "STARTTLS". Any other answer,
     // including a plain accepted NULL, means it does not.
     let cred = opaque_auth { flavor: auth_flavor::AUTH_TLS, body: Opaque::borrowed(&[]) };
     let mut client = RpcClient::new_with_auth(TokioIo::new(stream), cred, opaque_auth::default());
-    let accepted: Result<Result<onc_xdr::Void, _>, _> = tokio::time::timeout(timeout, client.call(100_003, 3, 0, &onc_xdr::Void)).await;
-    match accepted {
-        Ok(Ok(_)) => {},
+    let outcome: Result<Result<onc_xdr::Void, _>, _> = tokio::time::timeout(timeout, client.call(100_003, 3, 0, &onc_xdr::Void)).await;
+    let turned_down = match outcome {
+        Ok(Ok(_)) => None,
         // A reply that is not MSG_ACCEPTED is a server without RPC-with-TLS
         // (same section); one that does not know the flavor rejects the
         // credential.
         Ok(Err(RpcError::Auth(_) | RpcError::RpcMismatch { .. })) => return,
-        // An accepted reply carries the token whatever its accept_stat (same
-        // section), and only the verifier of a successful one is read below:
-        // a server that turns the NFSv3 NULL down for its program or version
-        // has not been asked about TLS.
+        // An accepted reply carries the token "even if the Reply's
+        // accept_stat is not SUCCESS" (same section). The probe is an NFSv3
+        // NULL, which a server that speaks NFSv4 alone turns down for its
+        // version, and that reply still answers the question.
+        Ok(Err(e @ (RpcError::ProgUnavail | RpcError::ProgMismatch { .. } | RpcError::ProcUnavail | RpcError::GarbageArgs | RpcError::SystemErr))) => Some(e.to_string()),
         Ok(Err(e)) => return gap(format!("the AUTH_TLS probe, an NFSv3 NULL call, failed: {e}")),
         Err(_) => return gap("the AUTH_TLS probe got no answer in time".to_owned()),
-    }
-    let starttls = client.reply_verf.as_ref().is_some_and(|v| v.flavor == auth_flavor::AUTH_NULL && v.body.as_ref() == b"STARTTLS");
-    if !starttls {
+    };
+    if !is_starttls(client.reply_verf.as_ref()) {
         return;
     }
+    let evidence = turned_down.map_or_else(|| "AUTH_TLS NULL accepted with the STARTTLS reply verifier".to_owned(), |why| format!("AUTH_TLS NULL answered with the STARTTLS reply verifier (the NFSv3 NULL itself was turned down: {why})"));
 
     findings.push(make_finding(
         &FindingSpec {
@@ -3408,7 +3416,7 @@ async fn check_auth_tls(addr: SocketAddr, nfs_port: u16, nfs_served: bool, findi
                    Note: TLS encrypts the wire but AUTH_SYS inside TLS still allows \
                    credential forging (RFC 9289 S6.3). Mutual TLS authentication is \
                    RECOMMENDED but not required.",
-            evidence: "AUTH_TLS NULL accepted with the STARTTLS reply verifier",
+            evidence: &evidence,
             remediation: "Enable mutual TLS authentication to bind client identity \
                           to the TLS certificate. Use RPCSEC_GSS(krb5p) for full \
                           user-level authentication.",
