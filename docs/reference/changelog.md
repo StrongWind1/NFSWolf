@@ -8,6 +8,14 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 
 **Pipelined shell transfers, NFSv4 correctness fixes, and network flags honored everywhere. The next release is 2.0.0 because of breaking `nfs-v4` and `nfs-v3` library API changes.**
 
+- Keep 16 calls in flight in the shell's tree commands (`find`, `tree`, `grep -r`, `get -r`, `put -r` and the scans), 32 to a server whose replies take 5 ms or more, with output in the same order as before: `find` over 1,011 directories with a 10 ms round trip takes 0.6 s instead of 10.7 s on NFSv3 and 32 s on NFSv4.2
+- Search files as they are read in `grep`: a binary costs one READ, memory does not grow with the file, and a file over 256 MiB is searched instead of skipped
+- Transfer whole trees at once in `get -r` and `put -r`, read the local file as it is sent in `put`, and create NFSv4 files in parallel (`put -r` of 10,000 files over NFSv4.2 with a 10 ms round trip: 270 s to 23 s)
+- List directories in pages of the size the server prefers and, over NFSv4, in one round trip for a directory that fits in a page; look up the entries of NFSv2 and READDIR-only listings 16 at a time
+- Fix multi-second stalls after about twenty shell commands in a row: a reserved source port in TIME_WAIT is bound again (`onc-rpc-client` sets `SO_REUSEADDR` in `connect_with_port`)
+- Make `--delay` and `--jitter` hold the shell to one call in flight; transfers used to send several per delay period
+- Report on stderr how many files or directories a tree command could not read, where they were skipped silently; `get -r` and `put -r` go on past them
+- Add `Nfs3Client::with_dir_page_size` to `nfs-v3` and `Nfs4Client::list_dir_around` to `nfs-v4`
 - Add NFSv4.1 and 4.2 to the `nfs-v4` library, with one `Nfs4Client` for all three minor versions: sessions with slot tables and recovery, backchannel callbacks, delegations, pNFS layouts (files, flexible files, block, SCSI, objects), server-side copy and clone, sparse files, space reservation and extended attributes
 - Add `--nfs-version 4.1` and `4.2` to `shell` and `mount`: the session is opened, kept alive and closed by the tool, shared by every identity the credential ladder tries, and detected automatically on a server that has no NFSv4.0 (Windows Server)
 - Fall back to an NFSv4.1 session in the NFSv4 probes of `scan`, `analyze` and version detection when a server has no NFSv4.0, so its pseudo-filesystem exports and NFSv4 findings are no longer missed; the SECINFO_NO_NAME and GETDEVICELIST probes now run in a session, as the protocol requires
