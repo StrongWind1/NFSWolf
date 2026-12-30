@@ -216,6 +216,12 @@ pub(crate) struct HandleProbeResult {
     pub v1_bypass: bool,
     /// MOUNT v3 error message (for F-1.6 finding evidence).
     pub v3_error: Option<String>,
+    /// The server refused the test GETATTR on a handle MOUNT gave with
+    /// `AUTH_TOOWEAK`: the credential's flavor is not enough for NFS
+    /// operations there (RFC 5531 sec. 9). That is F-1.8, and it is learned
+    /// here because such a handle passes no test and the export then takes
+    /// the path where nothing else would ask.
+    pub too_weak: bool,
 }
 
 impl HandleProbeResult {
@@ -261,18 +267,22 @@ pub(crate) async fn acquire_and_test_handles(mount: &NfsMountClient, _nfs3: &Nfs
     dedup_variants(&mut variants);
 
     if variants.is_empty() {
-        return HandleProbeResult { tested: Vec::new(), auth_flavors, v1_bypass, v3_error };
+        return HandleProbeResult { tested: Vec::new(), auth_flavors, v1_bypass, v3_error, too_weak: false };
     }
 
     // Block 3: test each variant against NFSv3 GETATTR.
     let mut tested = Vec::with_capacity(variants.len());
+    let mut too_weak = false;
     for variant in variants {
         stealth.wait().await;
         // A handle the server refuses on permission grounds is still one it
         // recognises.
         let v3_ok_flag = match probe_nfs3.attrs(&variant.handle).await {
             Ok(_) => true,
-            Err(e) => e.is_permission_denied(),
+            Err(e) => {
+                too_weak |= refused_as_too_weak(&e);
+                e.is_permission_denied()
+            },
         };
         tested.push(TestedHandle { variant, v3_ok: v3_ok_flag });
     }
@@ -288,7 +298,15 @@ pub(crate) async fn acquire_and_test_handles(mount: &NfsMountClient, _nfs3: &Nfs
         drop(mount.unmount_v1(addr, export).await);
     }
 
-    HandleProbeResult { tested, auth_flavors, v1_bypass, v3_error }
+    HandleProbeResult { tested, auth_flavors, v1_bypass, v3_error, too_weak }
+}
+
+/// Whether a call was refused because its credential's flavor is too weak
+/// for the server (`AUTH_TOOWEAK`, RFC 5531 sec. 9): the RPC layer turning
+/// the flavor down before the request reaches NFS.
+pub(crate) fn refused_as_too_weak(fault: &nfs_v3::Nfs3Fault<onc_rpc_client::RpcError>) -> bool {
+    use onc_rpc_client::rpc::auth_stat;
+    matches!(fault, nfs_v3::Nfs3Fault::Rpc(onc_rpc_client::RpcError::Auth(stat)) if *stat == auth_stat::AUTH_TOOWEAK)
 }
 
 #[cfg(test)]

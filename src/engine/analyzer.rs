@@ -652,7 +652,14 @@ impl Analyzer {
             // Write tests (squash probes) require v3 and are skipped.
             tracing::debug!(export = %entry.path, "No v3 handle; trying NFSv4 LOOKUP fallback");
             ea.auth_methods = probe.auth_flavors.iter().map(|&f| crate::proto::auth::flavor_name(f)).collect();
+            let before = untested.len();
             self.no_v3_handle(config, &entry.path, v3_served, v4_served, !probe.tested.is_empty(), untested);
+            // The one thing a handle that passed no test can still have
+            // shown: the server turned the credential's flavor down.
+            if probe.too_weak {
+                findings.push(auth_tooweak_finding(&entry.path));
+                forget(untested, before, &["F-1.8"]);
+            }
             self.analyze_export_v4_fallback(config, addr, entry, v4_served, findings, untested, &mut ea).await;
             return ea;
         };
@@ -3251,6 +3258,28 @@ async fn check_nfs4_xattrs(addr: SocketAddr, nfs_port: u16, export_path: &str, f
     ));
 }
 
+/// The F-1.8 finding: the server refused an AUTH_SYS GETATTR on a handle
+/// MOUNT gave with `AUTH_TOOWEAK`.
+fn auth_tooweak_finding(export_path: &str) -> Finding {
+    make_finding(
+        &FindingSpec {
+            id: "F-1.8",
+            title: "NFS operations reject AUTH_SYS (Kerberos enforced at NFS layer)",
+            desc: "MOUNT accepted AUTH_SYS and returned a valid handle, but the NFS \
+                       server rejected a GETATTR with AUTH_TOOWEAK (RFC 5531 S9). The \
+                       server enforces stronger authentication (Kerberos) at the NFS \
+                       operation level even though MOUNT does not. AUTH_SYS attacks \
+                       (F-1.1 through F-1.7) will fail against this export.",
+            evidence: &format!("GETATTR on {export_path} returned AUTH_TOOWEAK"),
+            remediation: "Positive security indicator. Consider also requiring \
+                              Kerberos for MOUNT (sec=krb5 on the export) to prevent \
+                              handle disclosure via AUTH_SYS MNT.",
+            export: Some(export_path),
+        },
+        Severity::Info,
+    )
+}
+
 // --- AUTH_TOOWEAK oracle (RFC 5531 S9) ---
 
 /// Probe whether the server enforces stronger auth than AUTH_SYS at the NFS
@@ -3265,29 +3294,9 @@ async fn check_nfs4_xattrs(addr: SocketAddr, nfs_port: u16, export_path: &str, f
 /// an RPC-level refusal included. Only a GETATTR with no reply to go by
 /// leaves the question open, and is recorded as not tested.
 async fn check_auth_tooweak(nfs3: &Nfs3Client, root_fh: &FileHandle, export_path: &str, findings: &mut Vec<Finding>, untested: &mut Vec<Untested>) {
-    use onc_rpc_client::rpc::auth_stat;
-
     let Err(fault) = nfs3.attrs(root_fh).await else { return };
-    if let Nfs3Fault::Rpc(RpcError::Auth(stat)) = &fault
-        && *stat == auth_stat::AUTH_TOOWEAK
-    {
-        findings.push(make_finding(
-            &FindingSpec {
-                id: "F-1.8",
-                title: "NFS operations reject AUTH_SYS (Kerberos enforced at NFS layer)",
-                desc: "MOUNT accepted AUTH_SYS and returned a valid handle, but the NFS \
-                           server rejected a GETATTR with AUTH_TOOWEAK (RFC 5531 S9). The \
-                           server enforces stronger authentication (Kerberos) at the NFS \
-                           operation level even though MOUNT does not. AUTH_SYS attacks \
-                           (F-1.1 through F-1.7) will fail against this export.",
-                evidence: &format!("GETATTR on {export_path} returned AUTH_TOOWEAK"),
-                remediation: "Positive security indicator. Consider also requiring \
-                                  Kerberos for MOUNT (sec=krb5 on the export) to prevent \
-                                  handle disclosure via AUTH_SYS MNT.",
-                export: Some(export_path),
-            },
-            Severity::Info,
-        ));
+    if crate::cli::probe::refused_as_too_weak(&fault) {
+        findings.push(auth_tooweak_finding(export_path));
     } else if let Nfs3Fault::Rpc(e) = &fault
         && !rpc_refused(e)
     {
@@ -4535,6 +4544,22 @@ async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `AUTH_TOOWEAK` is the RPC layer turning the flavor down; a status, any
+    /// other refusal and a lost reply are something else.
+    #[test]
+    fn a_too_weak_refusal_is_told_from_other_failures() {
+        use crate::cli::probe::refused_as_too_weak;
+        use onc_rpc_client::rpc::auth_stat;
+        assert!(refused_as_too_weak(&Nfs3Fault::Rpc(RpcError::Auth(auth_stat::AUTH_TOOWEAK))));
+        assert!(!refused_as_too_weak(&Nfs3Fault::Rpc(RpcError::Auth(auth_stat::AUTH_BADCRED))));
+        assert!(!refused_as_too_weak(&Nfs3Fault::Rpc(RpcError::ProgUnavail)));
+        assert!(!refused_as_too_weak(&Nfs3Fault::Status(Nfs3Error::Acces)));
+
+        let finding = auth_tooweak_finding("/srv/krb");
+        assert_eq!((finding.id.as_str(), finding.export.as_deref()), ("F-1.8", Some("/srv/krb")));
+        assert!(finding.evidence.contains("/srv/krb") && finding.evidence.contains("AUTH_TOOWEAK"));
+    }
 
     /// Only a LOOKUP that got into the export, or was turned away for its
     /// flavor, says anything about the flavor.
