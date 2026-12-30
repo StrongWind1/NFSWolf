@@ -611,6 +611,9 @@ mod wire_tests {
     /// Delay on every call: a LAN-scale round trip.
     const LATENCY: Duration = Duration::from_millis(1);
 
+    /// Names in the fake server's one directory.
+    const LISTED: u32 = 40;
+
     fn attrs(size: usize) -> Nfs2FileAttr {
         let t = Timeval { seconds: 0, useconds: 0 };
         Nfs2FileAttr { ftype: FType::Regular, mode: 0o644, nlink: 1, uid: 0, gid: 0, size: u32::try_from(size).unwrap(), blocksize: 4096, rdev: 0, blocks: 0, fsid: 1, fileid: 2, atime: t, mtime: t, ctime: t }
@@ -645,6 +648,26 @@ mod wire_tests {
                 file[start..start + data.len()].copy_from_slice(data);
                 let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
                 let _ = attrs(file.len()).pack(&mut out).unwrap();
+            },
+            // LOOKUP (RFC 1094 sec. 2.2.5): status, handle, attributes.
+            4 => {
+                let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
+                out.extend_from_slice(&[7u8; FHSIZE]);
+                let _ = attrs(1).pack(&mut out).unwrap();
+            },
+            // READDIR (RFC 1094 sec. 2.2.17): status, then for each entry
+            // a marker, file ID, name and cookie, then no marker and
+            // end-of-directory. One page of LISTED names.
+            16 => {
+                let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
+                for i in 0..LISTED {
+                    let _ = 1u32.pack(&mut out).unwrap();
+                    let _ = (100 + i).pack(&mut out).unwrap();
+                    let _ = Opaque::borrowed(format!("f{i:02}").as_bytes()).pack(&mut out).unwrap();
+                    let _ = (i + 1).pack(&mut out).unwrap();
+                }
+                let _ = 0u32.pack(&mut out).unwrap();
+                let _ = 1u32.pack(&mut out).unwrap();
             },
             _ => {
                 let _ = Nfs2Stat::Ok.pack(&mut out).unwrap();
@@ -788,5 +811,20 @@ mod wire_tests {
         eprintln!("NFSv2 1 MiB put over RPC, {LATENCY:?} per call: one at a time {sequential:?}, pipelined {pipelined:?}");
         assert_eq!(*server.file.lock().unwrap(), data);
         assert!(pipelined * 2 < sequential, "pipelined {pipelined:?} vs one at a time {sequential:?}");
+    }
+
+    /// NFSv2 has no READDIRPLUS: a listing is a READDIR and then a LOOKUP
+    /// for every name. Sent one after another they cost a round trip each.
+    #[tokio::test]
+    async fn nfs2_listing_looks_its_entries_up_several_at_a_time() {
+        use crate::shell::ops::ShellOps as _;
+        let (addr, server) = start(Vec::new()).await;
+        let ops = ops(addr);
+        let entries = ops.list_dir(&ShellHandle(vec![0; FHSIZE])).await.expect("list");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        let want: Vec<String> = (0..LISTED).map(|i| format!("f{i:02}")).collect();
+        assert_eq!(names, want, "in the order of the listing");
+        assert!(entries.iter().all(|e| e.handle.is_some() && e.info.is_some()), "every entry was looked up");
+        assert_eq!(server.peak.load(Ordering::SeqCst), transfer::MAX_PIPELINE_DEPTH, "LOOKUPs must overlap on the wire");
     }
 }

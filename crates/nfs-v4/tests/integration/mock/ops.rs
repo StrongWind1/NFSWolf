@@ -275,6 +275,8 @@ pub struct State {
     pub violations: Vec<String>,
     /// Every COMPOUND run, in order.
     pub log: Vec<Compound>,
+    /// The `maxcount` of every READDIR run, in order.
+    pub readdir_maxcounts: Vec<u32>,
     /// The client's replies to callbacks.
     pub cb_replies: Vec<Args>,
     /// What the client reported with LAYOUTERROR, LAYOUTSTATS, LAYOUT_WCC
@@ -352,6 +354,7 @@ impl State {
             knobs: Knobs::default(),
             violations: Vec::new(),
             log: Vec::new(),
+            readdir_maxcounts: Vec::new(),
             cb_replies: Vec::new(),
             reports: Vec::new(),
             clients40: HashMap::new(),
@@ -1293,7 +1296,8 @@ impl State {
         Ok(self.cinfo(before, dir).bitmap(&set).done())
     }
 
-    fn readdir(&self, ctx: &Ctx, op: &Op<'_>) -> OpRes {
+    fn readdir(&mut self, ctx: &Ctx, op: &Op<'_>) -> OpRes {
+        self.readdir_maxcounts.push(op.u32("maxcount"));
         let dir = self.cur_dir(ctx)?;
         let verifier = self.change(dir).to_be_bytes();
         let cookie = op.u64("cookie");

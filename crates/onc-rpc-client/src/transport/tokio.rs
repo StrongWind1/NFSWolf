@@ -87,3 +87,60 @@ impl Connector for TokioConnector {
         Ok(TokioIo::new(stream))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncReadExt as _;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// A local port nothing is using: the system picks it, and it is given
+    /// back at once.
+    async fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("address").port()
+    }
+
+    /// A listener that keeps every connection until its peer closes it.
+    async fn listener() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("address");
+        drop(tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                drop(tokio::spawn(async move {
+                    let mut sink = [0u8; 16];
+                    while sock.read(&mut sink).await.is_ok_and(|read| read > 0) {}
+                }));
+            }
+        }));
+        addr
+    }
+
+    /// The side that closes a connection first keeps its port in TIME_WAIT
+    /// for a minute. A client with a small range of source ports to choose
+    /// from has to be able to use one again before that.
+    #[tokio::test]
+    async fn a_source_port_is_bound_again_right_after_its_connection_closed() {
+        let addr = listener().await;
+        let port = free_port().await;
+        for round in 0..3 {
+            let io = TokioConnector.connect_with_port(addr, port).await.unwrap_or_else(|e| panic!("round {round}: {e}"));
+            drop(io);
+            // Let the close finish on both sides, so the port is in
+            // TIME_WAIT and not half-way there.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A port a live connection to the same destination is using cannot
+    /// carry a second one. Callers are told the port is in use, which is
+    /// what they move to the next port for.
+    #[tokio::test]
+    async fn a_source_port_with_a_live_connection_is_in_use() {
+        let addr = listener().await;
+        let port = free_port().await;
+        let _held = TokioConnector.connect_with_port(addr, port).await.expect("first connection");
+        let second = TokioConnector.connect_with_port(addr, port).await;
+        assert_eq!(second.err().map(|e| e.kind()), Some(std::io::ErrorKind::AddrInUse));
+    }
+}

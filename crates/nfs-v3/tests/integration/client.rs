@@ -64,6 +64,26 @@ async fn a_directory_is_listed_across_pages() {
     assert_eq!(f03.handle.as_ref(), Some(&looked_up));
 }
 
+/// The reply size asked for per page is the client's setting: `maxcount`
+/// of READDIRPLUS with an eighth of it as `dircount`, and `count` of READDIR
+/// (RFC 1813 sec. 3.3.17 and 3.3.16). A page is a round trip, so a caller
+/// that knows the server's `dtpref` asks for that.
+#[tokio::test]
+async fn a_page_is_asked_for_at_the_clients_size() {
+    let c = client(Behaviour::default());
+    assert_eq!(c.dir_page_size(), nfs_v3::DEFAULT_DIR_PAGE);
+    let _ = c.list_dir_capped(&root(), 100).await.expect("list");
+    assert_eq!(c.transport().page_sizes(), [(8192, 65_536)]);
+
+    // A server without READDIRPLUS is asked for the same size by READDIR.
+    let c = client(Behaviour { readdirplus: false, ..Behaviour::default() }).with_dir_page_size(524_288);
+    assert_eq!(c.dir_page_size(), 524_288);
+    let _ = c.list_dir_capped(&root(), 100).await.expect("list");
+    assert_eq!(c.transport().page_sizes(), [(65_536, 524_288), (0, 524_288)]);
+    let _ = c.list_names_page(&root(), 0, cookieverf3::default()).await.expect("page");
+    assert_eq!(c.transport().page_sizes().last(), Some(&(0, 524_288)));
+}
+
 /// One page, by hand: the cookie and verifier it returns continue it.
 #[tokio::test]
 async fn a_page_returns_what_continues_it() {

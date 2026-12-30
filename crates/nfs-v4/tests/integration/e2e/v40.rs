@@ -128,6 +128,81 @@ async fn directories_are_listed_page_by_page() {
     server.assert_clean();
 }
 
+/// A listing as a shell shows it has `.` and `..`, which READDIR leaves out
+/// (RFC 7530 sec. 16.24.4): the directory's own attributes and its parent
+/// come in the COMPOUND that carries the first page.
+#[tokio::test]
+async fn a_directory_is_listed_with_itself_and_its_parent_in_one_compound() {
+    let server = server();
+    {
+        let mut state = server.state();
+        let many = state.fs.add_dir(ROOT, "many");
+        for i in 0..100 {
+            let _ = state.fs.add_file(many, &format!("f{i:03}"), b"x");
+        }
+        state.knobs.readdir_page = 40;
+    }
+    let client = direct(&server);
+    let root = client.get_root_fh().await.unwrap();
+    let many = client.lookup_fh(&["many"]).await.unwrap();
+    let before = server.state().ops_seen().len();
+
+    let listing = client.list_dir_around(&many, 524_288).await.unwrap();
+    assert_eq!(listing.entries.len(), 100);
+    assert_eq!((listing.entries[0].name.as_str(), listing.entries[99].name.as_str()), ("f000", "f099"));
+    assert_eq!(listing.entries[0].fh.as_deref(), Some(client.lookup_from_fh(&many, &["f000"]).await.unwrap().as_slice()));
+    assert_eq!(listing.this.as_ref().and_then(|info| info.ftype), Some(Nfs4FileType::Directory));
+    let (parent, parent_info) = listing.parent.expect("the parent");
+    assert_eq!(parent, root);
+    assert_eq!(parent_info.and_then(|info| info.ftype), Some(Nfs4FileType::Directory));
+    {
+        let state = server.state();
+        // Everything in the first COMPOUND, then the two pages that follow.
+        let seen = &state.ops_seen()[before..before + 3];
+        assert_eq!(seen[0], ["PUTFH", "GETATTR", "READDIR", "LOOKUPP", "GETFH", "GETATTR"]);
+        assert_eq!((&seen[1], &seen[2]), (&vec!["PUTFH", "READDIR"], &vec!["PUTFH", "READDIR"]));
+        // Every page was asked for at the caller's size.
+        assert_eq!(state.readdir_maxcounts, [524_288; 3]);
+    }
+
+    // At the top of the namespace there is no parent: LOOKUPP fails, and
+    // the listing before it in the COMPOUND stands.
+    let top = client.list_dir_around(&root, 65_536).await.unwrap();
+    assert!(top.parent.is_none());
+    assert!(top.this.is_some());
+    let mut names: Vec<&str> = top.entries.iter().map(|e| e.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["data", "empty", "etc", "link", "many"]);
+
+    // What cannot be listed is an error, not an empty listing.
+    let file = client.lookup_fh(&["etc", "hostname"]).await.unwrap();
+    assert_eq!(client.list_dir_around(&file, 65_536).await.expect_err("not a directory").nfs_status(), Some(Nfs4Status::NotDir));
+    server.assert_clean();
+}
+
+/// A server that finds the page too large for its reply is asked again at
+/// the size every server takes.
+#[tokio::test]
+async fn a_page_the_server_finds_too_large_is_asked_for_again_smaller() {
+    let server = server();
+    server.state().knobs.failures.push(("OP_READDIR".to_owned(), Nfs4Status::RepTooBig.as_u32(), 1));
+    let client = direct(&server);
+    let root = client.get_root_fh().await.unwrap();
+    let listing = client.list_dir_around(&root, 1 << 20).await.unwrap();
+    assert_eq!(listing.entries.len(), 4);
+    {
+        let state = server.state();
+        // The READDIR that was refused, then the one that was answered:
+        // only that one reached the directory, at the default size.
+        assert_eq!(state.ops_seen().iter().filter(|ops| ops.contains(&"READDIR")).count(), 2);
+        assert_eq!(state.readdir_maxcounts, [nfs_v4::DEFAULT_DIR_PAGE]);
+    }
+    // Asked for at the default size, there is nothing smaller to try.
+    server.state().knobs.failures.push(("OP_READDIR".to_owned(), Nfs4Status::RepTooBig.as_u32(), 1));
+    assert_eq!(client.list_dir_around(&root, nfs_v4::DEFAULT_DIR_PAGE).await.expect_err("too big").nfs_status(), Some(Nfs4Status::RepTooBig));
+    server.assert_clean();
+}
+
 #[tokio::test]
 async fn names_are_created_renamed_linked_and_removed() {
     let server = server();
