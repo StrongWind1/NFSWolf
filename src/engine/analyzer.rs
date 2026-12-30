@@ -2577,13 +2577,19 @@ fn emit_secinfo_findings(entries: &[nfs_v4::SecInfoEntry], source: &str, export_
     let has_auth_sys = raw_flavors.contains(&1);
 
     if has_auth_sys && !has_kerberos {
+        // The oracle tries AUTH_NONE and AUTH_SYS and nothing else: it shows
+        // that AUTH_SYS is accepted, and nothing about RPCSEC_GSS.
+        let what_was_seen = if source == WRONGSEC_ORACLE {
+            format!("A LOOKUP into export {export_path} made with AUTH_SYS (flavor 1) succeeded. No flavor list could be read, so whether RPCSEC_GSS (flavor 6) is offered as well is not known.")
+        } else {
+            format!("NFSv4 {source} for export {export_path} returns AUTH_SYS (flavor 1) with no RPCSEC_GSS (flavor 6).")
+        };
         findings.push(make_finding(
             &FindingSpec {
                 id: "F-3.4",
                 title: "NFSv4 export accepts AUTH_SYS with no Kerberos (TLS downgrade not enforced)",
                 desc: &format!(
-                    "NFSv4 {source} for export {export_path} returns AUTH_SYS (flavor 1) \
-                     with no RPCSEC_GSS (flavor 6). An attacker can spoof arbitrary UID/GID \
+                    "{what_was_seen} An attacker can spoof arbitrary UID/GID \
                      credentials via NFSv4 COMPOUND without Kerberos. \
                      RFC 9289 S1: NFS-over-TLS and RPCSEC_GSS are opt-in and rarely deployed.",
                 ),
@@ -2696,10 +2702,24 @@ async fn check_nfs4_secinfo(addr: SocketAddr, nfs_port: u16, export_path: &str, 
     }
     let ops = b.secinfo(secinfo_name).build();
 
-    let res = match in_time(tokio::time::timeout(timeout, client.compound(ops)).await, "SECINFO") {
+    let mut res = match in_time(tokio::time::timeout(timeout, client.compound(ops.clone())).await, "SECINFO") {
         Ok(res) => res,
         Err(why) => return not_tested(untested, &SECINFO_CHECKS, Some(export_path), &why),
     };
+
+    // The anonymous credential was turned away for its flavor before the
+    // server got to the question: Linux knfsd checks the flavor against the
+    // directory SECINFO is asked in, and AUTH_NONE is seldom allowed there.
+    // A client that meets NFS4ERR_WRONGSEC tries the other flavors it has
+    // (RFC 7530 S3.3.2 and S16.31.5); AUTH_SYS is the other one here. Without
+    // this the export's flavors were never read on such a server, and the
+    // oracle below stood in for them.
+    if res.status == NFS4ERR_WRONGSEC
+        && let Ok(mut sys_client) = connect_nfs4_root(addr, nfs_port, proxy, hostname, stealth, timeout).await
+        && let Ok(sys_res) = in_time(tokio::time::timeout(timeout, sys_client.compound(ops)).await, "SECINFO")
+    {
+        res = sys_res;
+    }
 
     if res.status == 0 {
         let entries = res.results.last().and_then(|op| if let ResOpData::SecFlavors(f) = &op.data { Some(f.as_slice()) } else { None });
@@ -2763,15 +2783,37 @@ async fn secinfo_last_resort(nfs4_addr: SocketAddr, export_path: &str, component
     }
 }
 
+/// `NFS4ERR_WRONGSEC` (RFC 7530 S13.1.6): the flavor of the request is not one
+/// the server accepts for the object.
+const NFS4ERR_WRONGSEC: u32 = 10016;
+
+/// The name [`emit_secinfo_findings`] is given as its source when the flavors
+/// come from [`wrongsec_flavor_oracle`] and not from a flavor list.
+const WRONGSEC_ORACLE: &str = "WRONGSEC oracle";
+
+/// What a LOOKUP into an export under one flavor shows about that flavor.
+///
+/// The server checks the flavor against the export when the LOOKUP reaches
+/// it. `NFS4ERR_WRONGSEC` is that check failing and success is that check
+/// passing. Any other status ended the COMPOUND somewhere else, on the way
+/// there or for another reason (no such entry, no search permission on a
+/// parent, the server's own trouble), and says nothing about the flavor.
+const fn oracle_verdict(status: u32) -> Option<bool> {
+    match status {
+        0 => Some(true),
+        NFS4ERR_WRONGSEC => Some(false),
+        _ => None,
+    }
+}
+
 /// Use `NFS4ERR_WRONGSEC` (status 10016) as a negative auth flavor oracle.
 ///
 /// When SECINFO and `SECINFO_NO_NAME` both fail to return flavor lists, we can
 /// still infer accepted auth flavors by connecting with each flavor's credential
-/// and attempting PUTROOTFH + LOOKUP(export components). The server returns
-/// `NFS4ERR_WRONGSEC` (10016, RFC 7530 S13.1.6) when the flavor is rejected,
-/// and success (or any other error) when the flavor is accepted for this export.
+/// and attempting PUTROOTFH + LOOKUP(export components): see
+/// [`oracle_verdict`] for what each outcome shows.
 ///
-/// Returns whether the AUTH_SYS probe was answered. Without that answer the
+/// Returns whether the AUTH_SYS probe reached a verdict. Without one the
 /// oracle has shown nothing about F-3.4, the one finding it can raise.
 async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, components: &[&str], findings: &mut Vec<Finding>, proxy: Option<&str>, hostname: &str, stealth: &StealthConfig, timeout: std::time::Duration) -> bool {
     use crate::proto::nfs4::compound::Nfs4DirectClient;
@@ -2808,12 +2850,9 @@ async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, compon
 
         let probe_result = tokio::time::timeout(timeout, probe_client.compound(b.build())).await;
         let Ok(Ok(res)) = probe_result else { continue };
+        let Some(accepted) = oracle_verdict(res.status) else { continue };
         sys_answered |= flavor == 1;
-
-        // NFS4ERR_WRONGSEC (10016) means this flavor is explicitly rejected.
-        // Any other status (including success=0, permission errors, etc.) means
-        // the server accepted this auth flavor for the export.
-        if res.status != 10016 {
+        if accepted {
             accepted_flavors.push(flavor);
         }
     }
@@ -2826,7 +2865,7 @@ async fn wrongsec_flavor_oracle(nfs4_addr: SocketAddr, export_path: &str, compon
     // shared finding-emission logic can process them uniformly.
     let entries: Vec<nfs_v4::SecInfoEntry> = accepted_flavors.iter().map(|&f| nfs_v4::SecInfoEntry { flavor: f, gss_oid: None, gss_qop: None, gss_service: None }).collect();
 
-    emit_secinfo_findings(&entries, "WRONGSEC oracle", export_path, findings);
+    emit_secinfo_findings(&entries, WRONGSEC_ORACLE, export_path, findings);
     sys_answered
 }
 
@@ -4488,6 +4527,32 @@ async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a LOOKUP that got into the export, or was turned away for its
+    /// flavor, says anything about the flavor.
+    #[test]
+    fn the_wrongsec_oracle_reads_two_statuses_and_no_others() {
+        assert_eq!(oracle_verdict(0), Some(true));
+        assert_eq!(oracle_verdict(NFS4ERR_WRONGSEC), Some(false));
+        // NOENT, ACCESS, PERM, DELAY, SERVERFAULT, STALE: the COMPOUND ended
+        // somewhere else.
+        for status in [2, 13, 1, 10008, 10006, 70] {
+            assert_eq!(oracle_verdict(status), None, "{status}");
+        }
+    }
+
+    /// From the oracle, F-3.4 says what was seen and does not claim that
+    /// Kerberos is absent; from a flavor list it does.
+    #[test]
+    fn f_3_4_from_the_oracle_does_not_claim_kerberos_is_absent() {
+        let sys = [nfs_v4::SecInfoEntry { flavor: 1, gss_oid: None, gss_qop: None, gss_service: None }];
+        let mut findings = Vec::new();
+        emit_secinfo_findings(&sys, WRONGSEC_ORACLE, "/srv", &mut findings);
+        emit_secinfo_findings(&sys, "SECINFO", "/srv", &mut findings);
+        assert_eq!(findings.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["F-3.4", "F-3.4"]);
+        assert!(findings[0].description.contains("is not known") && !findings[0].description.contains("with no RPCSEC_GSS"));
+        assert!(findings[1].description.contains("with no RPCSEC_GSS (flavor 6)"));
+    }
 
     /// A climb to the top of the pseudo-filesystem finds none of a root
     /// file system's contents, and is not an escape; the directory an export
