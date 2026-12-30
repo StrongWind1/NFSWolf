@@ -116,7 +116,7 @@ mod tests {
         addr
     }
 
-    /// The side that closes a connection first keeps its port in TIME_WAIT
+    /// The side that closes a connection first keeps its port in `TIME_WAIT`
     /// for a minute. A client with a small range of source ports to choose
     /// from has to be able to use one again before that.
     #[tokio::test]
