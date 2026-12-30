@@ -27,6 +27,8 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Breaking (`nfs-v4`): every `component4` and `linktext4` is `Vec<u8>`; `CreateType4::LnkRaw` is removed; add `readlink_raw`, `list_dir_raw`, `listxattrs_raw` and `raw_name` on `Nfs4DirEntry`
 - Fix NFSv2 over FUSE: `touch` set times to 1970, a truncate past 4 GiB was reported as done, a FIFO was listed as a character device 255:255, and device numbers past 255 were misread
 - Tell a refusal by its status in the NFSv2 and NFSv4 credential ladders, not by the error text
+- Fix F-7.2 being tested on a server's first export only (the probe rebound source port 1024), F-2.11 firing on every Linux export for climbing the pseudo-filesystem, F-3.4 being decided by a probe that read any failure as acceptance, F-3.8 missing NFSv4-only servers, and F-1.8 never reaching the servers that answer `AUTH_TOOWEAK`
+- Record every `analyze` check that ends without a verdict, not only three of them
 - Fix `scan` pinning its MOUNT client to a UDP-registered port when the portmapper answers over UDP only, which lost the export list on some runs
 - Rewrite Unicode bidirectional controls, zero-width characters and line separators in everything printed from a server, so a name cannot be drawn as another
 - Try the absolute and native path forms of a WebNFS multi-component LOOKUP (RFC 2054 Section 6.1) when the public handle answers
