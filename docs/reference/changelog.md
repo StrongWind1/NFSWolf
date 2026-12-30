@@ -21,7 +21,7 @@ All notable changes to nfswolf are documented here. Versions follow [Semantic Ve
 - Resend on `NFS3ERR_JUKEBOX` in the pooled transport for every subcommand, for the requests that are safe to send twice; `RpcTransport::call_checked` carries the predicate
 - Classify escape probes by status instead of error text (an NFSv4 denial was never recognised), and stop reporting `root_squash`, "read-only" or "access denied" from a failed call
 - Make `escape`'s WebNFS and `NFSPROC_ROOT` seeds connect without MOUNT, and send a real multi-component LOOKUP in the NFSv2 public-handle check
-- Carry file names and link targets as bytes from the wire to the shell and the FUSE mount, over NFSv2, NFSv3 and NFSv4: a name that is not UTF-8 is shown and typed with `\xNN` escapes, and is no longer lost or mistaken for another
+- Carry file names and link targets as bytes from the wire to the shell and the FUSE mount, over NFSv2, NFSv3 and NFSv4: the shell lists names in printable ASCII with `\xNN` for every other byte, so a name that is not UTF-8 is no longer lost and names that draw alike are listed apart
 - Name files saved by `get` and `get -r` by the remote name's bytes on Unix, and by a percent-encoded name elsewhere that no reserved character or device name survives
 - Breaking (`nfs-v2`): names and link targets are `Vec<u8>` in the wire types, and `readdir` returns `DirPage` with the `eof` flag; add `list_dir`, `write_all`, `readlink_raw`, `Nfs2SetAttr::UNCHANGED`, `Timeval::server_time` and `Nfs2FileAttr::is_fifo`
 - Breaking (`nfs-v4`): every `component4` and `linktext4` is `Vec<u8>`; `CreateType4::LnkRaw` is removed; add `readlink_raw`, `list_dir_raw`, `listxattrs_raw` and `raw_name` on `Nfs4DirEntry`

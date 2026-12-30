@@ -43,7 +43,7 @@ RFC 1094 Section 3.5 defines `MAXDATA = 8192`. Each READ or WRITE carries at mos
 
 ### Names without a character set
 
-A `filename` and a `path` are XDR strings (RFC 1094 Sections 2.3.7 and 2.3.8), and the RFC names no character set for them: a name is whatever bytes the server's file system holds. A share filled from Latin-1 clients has names that are not valid UTF-8. nfswolf keeps names as bytes from the wire to the shell, where a byte that is not printable UTF-8 is shown and typed as `\xNN` (see [Names that are not text](../../usage/shell.md#names-that-are-not-text)).
+A `filename` and a `path` are XDR strings (RFC 1094 Sections 2.3.7 and 2.3.8), and the RFC names no character set for them: a name is whatever bytes the server's file system holds. A share filled from Latin-1 clients has names that are not valid UTF-8. nfswolf keeps names as bytes from the wire to the shell, where every byte outside printable ASCII is shown as `\xNN` (see [Names that are not text](../../usage/shell.md#names-that-are-not-text)).
 
 ### What the RFC leaves to convention
 

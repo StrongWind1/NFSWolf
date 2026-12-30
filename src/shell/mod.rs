@@ -552,9 +552,12 @@ impl<O: ShellOps> NfsShell<O> {
             eprintln!("{}", "usage: find <pattern>".yellow());
             return;
         }
-        let pattern_lower = pattern.to_ascii_lowercase();
+        // Matched against the name's bytes: the pattern may be typed in the
+        // name's own script or with escapes, and the listed text has
+        // escapes in it that a pattern must not match by accident.
+        let wanted = name::unescape(pattern);
         let filter = |entry: &ShellEntry, path: &str| -> Option<String> {
-            if entry.name.to_ascii_lowercase().contains(&pattern_lower) {
+            if name::contains_ignore_ascii_case(&entry.raw, &wanted) {
                 let tc = entry.info.as_ref().map_or('?', |a| a.file_type.letter());
                 Some(colorize_name(path, tc))
             } else {
@@ -611,10 +614,10 @@ impl<O: ShellOps> NfsShell<O> {
 
         match info.file_type {
             ShellFileType::Regular => {
-                grep_file(&self.ops, &fh, info.size, target, pattern, case_insensitive, show_line_numbers).await;
+                grep_file(&self.ops, &fh, info.size, &name::canonical_path(target), pattern, case_insensitive, show_line_numbers).await;
             },
             ShellFileType::Directory => {
-                let base = if target == "." { self.cwd_path.clone() } else { target.to_owned() };
+                let base = if target == "." { self.cwd_path.clone() } else { name::canonical_path(target) };
                 let pb = ProgressBar::new_spinner();
                 pb.set_style(ProgressStyle::default_spinner().template("{spinner} searched {pos} files").unwrap_or_else(|_| ProgressStyle::default_spinner()));
                 grep_walk(&self.ops, fh, base, pattern, case_insensitive, show_line_numbers, recursive, &pb).await;
@@ -1101,7 +1104,7 @@ impl<O: ShellOps> NfsShell<O> {
             },
         };
         match self.ops.getattr(&fh).await {
-            Ok(info) => print_stat(if name.is_empty() { "." } else { name }, &info),
+            Ok(info) => print_stat(&if name.is_empty() { ".".to_owned() } else { name::canonical_path(name) }, &info),
             Err(e) => eprintln!("{}", format!("stat: {e}").red()),
         }
     }
@@ -1370,8 +1373,7 @@ impl<O: ShellOps> NfsShell<O> {
     async fn cmd_secrets_scan(&self) {
         eprintln!("{}", "[*] scanning for secrets and credentials...".blue());
         let filter = |entry: &ShellEntry, path: &str| -> Option<String> {
-            let lower = entry.name.to_ascii_lowercase();
-            if SECRET_PATTERNS.iter().any(|pat| lower.contains(pat)) {
+            if SECRET_PATTERNS.iter().any(|pat| name::contains_ignore_ascii_case(&entry.raw, pat.as_bytes())) {
                 let size = entry.info.as_ref().map_or(0, |a| a.size);
                 let mode = entry.info.as_ref().map_or(0, |a| a.mode);
                 // nfsd_permission() allows READ on execute-only regular files
@@ -1886,8 +1888,9 @@ impl<O: ShellOps> NfsShell<O> {
         }
         println!();
         println!("{}", "Names:".bold().underline());
-        println!("  A remote name is bytes. One that is not printable UTF-8 is shown, and typed, with");
-        println!("  \\xNN for each such byte and \\\\ for a backslash:  cat caf\\xe9.txt");
+        println!("  A remote name is bytes, shown in printable ASCII only: every other byte as \\xNN");
+        println!("  and a backslash as \\\\, so names that draw alike are listed apart.");
+        println!("  Type a name as listed (cat caf\\xc3\\xa9.txt) or in its own script.");
         println!("  Where a command takes two paths, write a space in a name as \\x20 (Tab does).");
         println!();
         println!("{}", "Local:".bold().underline());
@@ -2341,14 +2344,17 @@ fn print_stat(name: &str, a: &ShellFileInfo) {
 
 /// Build a display path by appending `target` to `cwd`.
 ///
-/// Handles `..` (pop last component) and strips trailing slashes.
+/// Handles `..` (pop last component) and strips trailing slashes. Each
+/// component is put in the one form names are shown in, however it was
+/// typed: `caf\u{e9}`, `caf\xC3\xA9` and `caf\xc3\xa9` are the same
+/// directory and give the same prompt.
 fn build_path(cwd: &str, target: &str) -> String {
-    let mut components: Vec<&str> = cwd.split('/').filter(|c| !c.is_empty()).collect();
+    let mut components: Vec<String> = cwd.split('/').filter(|c| !c.is_empty()).map(str::to_owned).collect();
     for part in target.split('/').filter(|c| !c.is_empty()) {
         if part == ".." {
-            _ = components.pop();
+            drop(components.pop());
         } else if part != "." {
-            components.push(part);
+            components.push(name::escape(&name::unescape(part)));
         }
     }
     if components.is_empty() { "/".to_owned() } else { format!("/{}", components.join("/")) }
@@ -2467,7 +2473,8 @@ fn parse_ls_args(raw: &str) -> (LsSort, bool, bool, &str) {
 
 /// Compare two `ShellEntry` values for stable `ls` sorting (version-neutral).
 fn ls_cmp_shell(a: &ShellEntry, b: &ShellEntry, sort: LsSort) -> std::cmp::Ordering {
-    let name_ord = a.name.cmp(&b.name);
+    // By the bytes, so the order does not depend on how a name is shown.
+    let name_ord = a.raw.cmp(&b.raw);
     match sort {
         LsSort::Name => name_ord,
         LsSort::Inode => {

@@ -9,19 +9,28 @@
 //! and then name a different file or none.
 //!
 //! So a name travels as bytes, and has one escaped text form for both
-//! directions:
+//! directions, written in printable ASCII and nothing else:
 //!
-//! * printable UTF-8 stands for itself;
+//! * a byte from 0x20 to 0x7E stands for itself;
 //! * a backslash is written `\\`;
-//! * every other byte is written `\xNN`: a control character, a byte that
-//!   is not part of valid UTF-8, a `/` inside a name, which in a typed path
-//!   would otherwise end the component, and the Unicode characters that
-//!   hide themselves or reorder the text around them
-//!   ([`hides_or_reorders`](crate::output::hides_or_reorders)).
+//! * every other byte is written `\xNN`, and so is a `/` inside a name,
+//!   which in a typed path would otherwise end the component.
 //!
 //! [`escape`] writes that form and [`unescape`] reads it back to the same
-//! bytes. The form holds no control character, so it is also what makes a
-//! server's name safe to print.
+//! bytes.
+//!
+//! Valid UTF-8 is escaped like any other byte above 0x7E, on purpose. Text
+//! that is drawn cannot be trusted to show what is there: the precomposed
+//! and the decomposed spelling of an accented letter draw alike and are
+//! different names, a Cyrillic `a` draws like a Latin one, and a soft
+//! hyphen, a word joiner or a tag character draws as nothing at all. No list
+//! of such characters is ever complete. An allow-list of printable ASCII is,
+//! and it makes every listing show each name's bytes exactly, in a form
+//! that typed back is that name and no other. The price is that a name in
+//! another script is listed as hex.
+//!
+//! Reading stays lenient: typed text that is not an escape is taken as its
+//! UTF-8 bytes, so a name can still be typed in its own script.
 
 use std::fmt::Write as _;
 
@@ -58,26 +67,40 @@ pub(crate) fn escape_path(raw: &[u8]) -> String {
 
 fn escape_with(raw: &[u8], also: Also) -> String {
     let mut out = String::with_capacity(raw.len());
-    let hex = |out: &mut String, bytes: &[u8]| {
-        for byte in bytes {
-            let _ = write!(out, "\\x{byte:02x}");
-        }
-    };
-    for chunk in raw.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            let slash = c == '/' && also != Also::Nothing;
-            let space = c.is_whitespace() && also == Also::SlashAndSpace;
-            if c == '\\' {
+    for &byte in raw {
+        let escaped = match byte {
+            b'\\' => {
                 out.push_str("\\\\");
-            } else if c.is_control() || crate::output::hides_or_reorders(c) || slash || space {
-                hex(&mut out, c.encode_utf8(&mut [0; 4]).as_bytes());
-            } else {
-                out.push(c);
-            }
+                continue;
+            },
+            b'/' => also != Also::Nothing,
+            b' ' => also == Also::SlashAndSpace,
+            0x21..=0x7e => false,
+            _ => true,
+        };
+        if escaped {
+            let _ = write!(out, "\\x{byte:02x}");
+        } else {
+            out.push(char::from(byte));
         }
-        hex(&mut out, chunk.invalid());
     }
     out
+}
+
+/// A typed path in the form paths are shown in: every component read and
+/// written again, so that however a path was typed it is printed one way,
+/// in printable ASCII. The slashes stay where they were.
+pub(crate) fn canonical_path(typed: &str) -> String {
+    typed.split('/').map(|component| escape(&unescape(component))).collect::<Vec<_>>().join("/")
+}
+
+/// Whether `haystack` holds `needle`, comparing ASCII letters without regard
+/// to case and every other byte exactly.
+///
+/// Names are matched as bytes, not as the text they are shown as: the text
+/// has `\xNN` in it, which a pattern like `xe` would match by accident.
+pub(crate) fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || haystack.windows(needle.len()).any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// The bytes a typed name stands for.
@@ -311,10 +334,54 @@ mod tests {
 
     #[test]
     fn plain_names_are_themselves() {
-        for name in ["passwd", ".bashrc", "r\u{e9}sum\u{e9}.txt", "\u{65e5}\u{672c}\u{8a9e}", "a b", "."] {
+        for name in ["passwd", ".bashrc", "id_rsa.pub", "a b", "~!@#$%^&*()_+{}|:<>?", "."] {
             assert_eq!(escape(name.as_bytes()), name);
             assert_eq!(unescape(name), name.as_bytes());
         }
+    }
+
+    /// Names that draw alike are listed apart, and a character that draws
+    /// as nothing is listed. Each of these pairs is two different files.
+    #[test]
+    fn names_that_look_alike_are_listed_apart() {
+        // An accented letter, precomposed and decomposed.
+        assert_eq!(escape("caf\u{e9}".as_bytes()), "caf\\xc3\\xa9");
+        assert_eq!(escape("cafe\u{301}".as_bytes()), "cafe\\xcc\\x81");
+        // A Cyrillic a, a soft hyphen, a word joiner, a no-break space, a
+        // tag character and a filler, none of which a terminal tells from
+        // `passwd` or from nothing.
+        assert_eq!(escape("p\u{430}sswd".as_bytes()), "p\\xd0\\xb0sswd");
+        assert_eq!(escape("pass\u{ad}wd".as_bytes()), "pass\\xc2\\xadwd");
+        assert_eq!(escape("pass\u{2060}wd".as_bytes()), "pass\\xe2\\x81\\xa0wd");
+        assert_eq!(escape("pass\u{a0}wd".as_bytes()), "pass\\xc2\\xa0wd");
+        assert_eq!(escape("safe\u{e0041}.txt".as_bytes()), "safe\\xf3\\xa0\\x81\\x81.txt");
+        assert_eq!(escape("x\u{3164}".as_bytes()), "x\\xe3\\x85\\xa4");
+        // Typed in its own script, a name is still its UTF-8 bytes.
+        assert_eq!(unescape("\u{65e5}\u{672c}\u{8a9e}.txt"), "\u{65e5}\u{672c}\u{8a9e}.txt".as_bytes());
+        assert_eq!(escape("\u{65e5}".as_bytes()), "\\xe6\\x97\\xa5");
+    }
+
+    /// A path is printed one way however it was typed.
+    #[test]
+    fn a_typed_path_is_shown_in_one_form() {
+        for typed in ["/srv/caf\u{e9}/x", "/srv/caf\\xC3\\xA9/x", "/srv/caf\\xc3\\xa9/x"] {
+            assert_eq!(canonical_path(typed), "/srv/caf\\xc3\\xa9/x");
+        }
+        assert_eq!(canonical_path("a/../b/"), "a/../b/");
+        assert_eq!(canonical_path("."), ".");
+        assert_eq!(canonical_path("my file"), "my file");
+    }
+
+    /// A pattern is matched against a name's bytes: letters without regard
+    /// to case, and never against the escapes the name is shown with.
+    #[test]
+    fn a_pattern_is_matched_against_the_bytes() {
+        assert!(contains_ignore_ascii_case(b"ID_RSA.pub", b"id_rsa"));
+        assert!(contains_ignore_ascii_case(b"anything", b""));
+        assert!(!contains_ignore_ascii_case(b"id", b"id_rsa"));
+        // Shown as `caf\xc3\xa9`, which holds the text "xc3"; the name does not.
+        assert!(!contains_ignore_ascii_case("caf\u{e9}".as_bytes(), b"xc3"));
+        assert!(contains_ignore_ascii_case("caf\u{e9}.TXT".as_bytes(), "f\u{e9}.txt".as_bytes()));
     }
 
     /// Whatever the bytes, the escaped form reads back to them, holds no
@@ -341,7 +408,7 @@ mod tests {
         for raw in &names {
             for shown in [escape(raw), escape_typed(raw), escape_path(raw)] {
                 assert_eq!(&unescape(&shown), raw, "{shown:?}");
-                assert!(!shown.chars().any(|c| c.is_control() || crate::output::hides_or_reorders(c)), "{shown:?}");
+                assert!(shown.bytes().all(|b| (0x20..=0x7e).contains(&b)), "{shown:?}");
             }
             assert!(!escape_typed(raw).chars().any(char::is_whitespace));
             // A name is one component of a typed path, whatever it holds.
