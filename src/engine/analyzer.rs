@@ -4010,9 +4010,15 @@ async fn check_nfs_acl(addr: SocketAddr, nfs_port: u16, export_fh: &FileHandle, 
 /// subdirectory, repeated LOOKUPP eventually reaches the filesystem root,
 /// bypassing the export boundary without MOUNT. The check walks LOOKUPP until
 /// the handle stabilises (root is its own parent) or the server denies the
-/// request at the boundary. A successful traversal of 1+ levels proves the
-/// export is a subdirectory AND the server does not enforce export boundaries
-/// on LOOKUPP.
+/// request at the boundary.
+///
+/// Climbing is not the finding. Every NFSv4 server publishes a path of
+/// directories from its root down to each export, the pseudo-filesystem
+/// (RFC 7530 S7.3), and LOOKUPP from an export walks back up it by design:
+/// on Linux the top of that climb shows the one name that leads to the
+/// exports and nothing else of the server's `/`. The finding is raised when
+/// the top of the climb shows the contents of a real root file system
+/// ([`root_contents_seen`]).
 ///
 /// The server declining the LOOKUPP is the boundary holding. An export that
 /// could not be reached, and a climb cut short before its first step by a
@@ -4064,9 +4070,14 @@ async fn check_nfs4_lookupp_escape(addr: SocketAddr, nfs_port: u16, export_path:
         return;
     }
 
-    // Verify root by looking up well-known directories.
-    let verified = nfs4_verify_root(&mut client, &current_fh).await;
-    let evidence = format!("LOOKUPP traversed {depth} levels above the export boundary. Root {}.", if verified { "confirmed (LOOKUP etc/bin/usr succeeded)" } else { "not positively confirmed" });
+    // What the top of the climb shows. Only a real root is an escape: the
+    // pseudo-filesystem's own top is where every NFSv4 client starts.
+    let seen = nfs4_root_contents(&mut client, &current_fh, export_path).await;
+    if !root_contents_seen(&seen) {
+        tracing::debug!(%export_path, depth, ?seen, "LOOKUPP climbed within the published namespace; no root file system contents at its top");
+        return;
+    }
+    let evidence = format!("LOOKUPP traversed {depth} levels above the export boundary; at the top, LOOKUP found {}.", seen.join(", "));
 
     findings.push(make_finding(
         &FindingSpec {
@@ -4192,19 +4203,43 @@ async fn check_nfs4_cross_export(addr: SocketAddr, nfs_port: u16, export_path: &
     ));
 }
 
-/// Verify an NFSv4 file handle points to the filesystem root by sending
-/// LOOKUP for well-known top-level entries (etc, bin, usr, var, lib).
-async fn nfs4_verify_root(client: &mut crate::proto::nfs4::compound::Nfs4DirectClient, fh: &[u8]) -> bool {
+/// Paths that exist on a Unix root file system, two components each and in
+/// five different top-level directories.
+const ROOT_PROBES: [[&str; 2]; 5] = [["etc", "passwd"], ["bin", "sh"], ["usr", "bin"], ["var", "log"], ["lib", "modules"]];
+
+/// The [`ROOT_PROBES`] that can tell a real root from a pseudo-filesystem
+/// when climbing from `export_path`.
+///
+/// A pseudo-filesystem shows a top-level directory only when an export lies
+/// under it, so the directory the export itself lies under proves nothing
+/// and is left out.
+fn root_probes_for(export_path: &str) -> Vec<[&'static str; 2]> {
+    let own_top = export_path.trim_start_matches('/').split('/').next().unwrap_or_default();
+    ROOT_PROBES.into_iter().filter(|[top, _]| *top != own_top).collect()
+}
+
+/// Whether what was found at the top of a LOOKUPP climb is a real root file
+/// system: paths under two different top-level directories. One could be a
+/// second export that happens to live under a system directory; two is the
+/// server's own tree.
+fn root_contents_seen(found: &[String]) -> bool {
+    found.len() >= 2
+}
+
+/// Look the [`root_probes_for`] `export_path` up from `fh`, each in one
+/// COMPOUND, and return the ones that exist, as `top/name`.
+async fn nfs4_root_contents(client: &mut crate::proto::nfs4::compound::Nfs4DirectClient, fh: &[u8], export_path: &str) -> Vec<String> {
     use crate::proto::nfs4::types::ArgOp;
-    for name in ["etc", "bin", "usr", "var", "lib"] {
-        let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Lookup(name.as_bytes().to_vec()), ArgOp::Getfh];
+    let mut found = Vec::new();
+    for [top, name] in root_probes_for(export_path) {
+        let ops = vec![ArgOp::Putfh(fh.to_vec()), ArgOp::Lookup(top.as_bytes().to_vec()), ArgOp::Lookup(name.as_bytes().to_vec()), ArgOp::Getfh];
         if let Ok(res) = client.compound(ops).await
             && res.status == 0
         {
-            return true;
+            found.push(format!("{top}/{name}"));
         }
     }
-    false
+    found
 }
 
 // --- Finding construction ---
@@ -4453,6 +4488,22 @@ async fn probe_v4_flat_namespace(addr: SocketAddr, nfs_port: u16, proxy: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A climb to the top of the pseudo-filesystem finds none of a root
+    /// file system's contents, and is not an escape; the directory an export
+    /// lies under cannot be the proof that one was.
+    #[test]
+    fn a_lookupp_climb_is_an_escape_only_onto_a_real_root() {
+        assert!(!root_contents_seen(&[]));
+        assert!(!root_contents_seen(&["usr/bin".to_owned()]));
+        assert!(root_contents_seen(&["etc/passwd".to_owned(), "usr/bin".to_owned()]));
+
+        assert_eq!(root_probes_for("/srv/nfs/data").len(), 5);
+        let under_etc = root_probes_for("/etc/exported");
+        assert_eq!(under_etc.len(), 4);
+        assert!(under_etc.iter().all(|[top, _]| *top != "etc"));
+        assert_eq!(root_probes_for("/var").len(), 4);
+    }
 
     /// The three path forms are the ones RFC 2054 sec. 6.1 defines, and the
     /// evidence shows a path's bytes in a form safe to print.
